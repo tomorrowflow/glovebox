@@ -261,9 +261,9 @@ class O365CalendarSource:
                     events.append(event)
         # Both views list the same entries, so an entry of no known kind is one entry however
         # many views show it, and still counts if only the zone view does. The views are read
-        # one after the other, so an entry may be in one only: a timed event passed over in the
-        # zone view, or an all-day one in the UTC view, that the other view does not have as
-        # that kind was never read, and its time is not known.
+        # one after the other: a timed entry the zone view passed over, or an all-day one the
+        # UTC view passed over, that the other view did not read as that kind changed between
+        # the reads. It was never read, and its time is not known.
         unmatched = (passed_over[1] - read_as[0]) | (passed_over[0] - read_as[1])
         skipped = failed + max(unreadable) + len(unmatched)
         return SourceCalendar(
