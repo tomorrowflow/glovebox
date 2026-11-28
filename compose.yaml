@@ -32,6 +32,9 @@ services:
       # token with this value (only its digest is stored); the test token is that value.
       GLOVEBOX_FIXTURE_TOKEN: ${GLOVEBOX_TEST_TOKEN:?run scripts/env.py up to create the env file}
       GLOVEBOX_DB: /data/glovebox.db
+      # The pinned clock `env.py up` writes to .env, so the fixture cast (dated January
+      # 2026) is inside the gate's 30-day window; empty leaves the clock real.
+      GLOVEBOX_FIXED_NOW: ${GLOVEBOX_FIXED_NOW:-}
       # A host's Docker client may inject proxy variables into containers; the
       # stand-ins must be reached directly.
       NO_PROXY: standins,localhost,127.0.0.1

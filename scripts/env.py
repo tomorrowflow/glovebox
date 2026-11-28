@@ -51,11 +51,34 @@ TEST_USER = "glovebox-test"
 TEST_PROJECT = "glovebox-test"
 GATE_PORT = 8765
 TOKEN_VAR = "GLOVEBOX_TEST_TOKEN"
+CLOCK_VAR = "GLOVEBOX_FIXED_NOW"
+# The clock the fixture stacks pin the gate to. The cast is dated January 2026 and the gate
+# measures its 30-day window from its clock, so on a real clock it serves nothing. This is
+# after the cast's last mail and message (6 January) and before its first calendar event
+# (7 January), so the mail window holds all of the mail and the look-ahead all of the events.
+FIXTURE_NOW = "2026-01-06T18:00:00Z"
 TIMER = "glovebox-test-env.timer"
 SERVICE = "glovebox-test-env.service"
 TIERS = ("throwaway", "test")
 STACK_SERVICES = ("gate", "standins")
 INITIALIZE_ID = 1  # the JSON-RPC id of the initialize request `check` sends
+INITIALIZE_REQUEST: dict[str, object] = {
+    "jsonrpc": "2.0",
+    "id": INITIALIZE_ID,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "glovebox-env-check", "version": "0"},
+    },
+}
+LIST_ITEMS_ID = 2  # the id of the `list_items` call that follows it on a local stack
+LIST_ITEMS_REQUEST: dict[str, object] = {
+    "jsonrpc": "2.0",
+    "id": LIST_ITEMS_ID,
+    "method": "tools/call",
+    "params": {"name": "list_items", "arguments": {"limit": 1}},
+}
 # The gate settings `up` does not install but the runner passes on; they belong to the release.
 GATE_SETTINGS = ("GLOVEBOX_HOST", "GLOVEBOX_PORT", "GLOVEBOX_ALLOWED_HOSTS")
 GATE_PATH = "/mcp"  # where the gate serves MCP; `check --url` adds it to an origin-only URL
@@ -147,6 +170,22 @@ def ensure_env_file(path: Path) -> bool:
         return False
     finally:
         temporary.unlink()
+    return True
+
+
+def pin_fixture_clock() -> bool:
+    """Add the pinned clock to the env file unless it already has the setting.
+
+    The fixture stacks need it (see FIXTURE_NOW), and an env file made before the pin existed
+    has none. A setting the operator wrote, even an empty one that clears it, is left alone.
+    Production never runs from this env file, so it never gets the pin.
+    """
+    if CLOCK_VAR in read_env_file(keep_empty=True):
+        return False
+    text = ENV_FILE.read_text()
+    with ENV_FILE.open("a") as handle:
+        handle.write("\n" if text and not text.endswith("\n") else "")
+        handle.write(f"{CLOCK_VAR}={FIXTURE_NOW}\n")
     return True
 
 
@@ -429,11 +468,14 @@ def native_standins_status() -> str:
     return "missing" if outcomes == {"unreachable"} else "unhealthy"
 
 
+def native_gate_url() -> str:
+    env = native_env()
+    return f"http://{authority(native_publish_host(env), native_gate_port(env))}{GATE_PATH}"
+
+
 def native_status() -> tuple[str, str]:
     """The gate's status word, probed where it listens, and the stand-ins', over loopback."""
-    env = native_env()
-    url = f"http://{authority(native_publish_host(env), native_gate_port(env))}{GATE_PATH}"
-    return probe_gate(url, read_token(TOKEN_VAR)), native_standins_status()
+    return probe_gate(native_gate_url(), read_token(TOKEN_VAR)), native_standins_status()
 
 
 def native_seed() -> bool:
@@ -559,6 +601,8 @@ def command_up(args: argparse.Namespace) -> int:
     tier = resolve_tier(args.tier)
     if ensure_env_file(ENV_FILE):
         print("up: created .env with a new test token")
+    if pin_fixture_clock():
+        print("up: pinned the fixture clock in .env")
     if backend(tier) == "native":
         if native_up() != 0:
             return 1
@@ -603,42 +647,74 @@ def command_serve(args: argparse.Namespace) -> int:
     return serve(args.service, [str(SCRIPT), "serve", args.service, "--tier", tier])
 
 
-def probe_gate(url: str, token: str | None) -> str:
-    """Send an MCP initialize request; return ok, unreachable or unhealthy."""
-    payload = {
-        "jsonrpc": "2.0",
-        "id": INITIALIZE_ID,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": {"name": "glovebox-env-check", "version": "0"},
-        },
-    }
+def post_message(
+    url: str, token: str | None, payload: dict[str, object], session: str | None = None
+) -> tuple[str, str | None, list[object]]:
+    """POST one JSON-RPC message to the gate.
+
+    Returns ok, unreachable or unhealthy, the session id the gate answered with and the
+    JSON messages of its reply.
+    """
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    if session:
+        headers["Mcp-Session-Id"] = session
     try:
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
-            return "unhealthy"
+            return "unhealthy", None, []
         request = urllib.request.Request(
             url, data=json.dumps(payload).encode(), headers=headers, method="POST"
         )
         with urllib.request.urlopen(request, timeout=10) as response:
             body = response.read(65536).decode("utf-8", "replace")
+            return "ok", response.headers.get("Mcp-Session-Id"), _messages(body)
     except urllib.error.HTTPError:
-        return "unhealthy"
+        return "unhealthy", None, []
     except (urllib.error.URLError, OSError):
-        return "unreachable"
+        return "unreachable", None, []
     except (http.client.HTTPException, ValueError):
         # A reply that is not valid HTTP, or a URL that does not parse.
+        return "unhealthy", None, []
+
+
+def probe_gate(url: str, token: str | None) -> str:
+    """Send an MCP initialize request; return ok, unreachable or unhealthy."""
+    state, _, messages = post_message(url, token, INITIALIZE_REQUEST)
+    if state != "ok":
+        return state
+    return "ok" if any(_is_initialize_reply(message) for message in messages) else "unhealthy"
+
+
+def probe_fixture_items(url: str, token: str | None) -> str:
+    """Ask the gate for one item: ok, empty (the fixture account serves none) or unhealthy.
+
+    An empty gate answers every request, so `probe_gate` alone reports it healthy.
+    """
+    state, session, messages = post_message(url, token, INITIALIZE_REQUEST)
+    if state != "ok" or not any(_is_initialize_reply(message) for message in messages):
         return "unhealthy"
-    return (
-        "ok" if any(_is_initialize_reply(message) for message in _messages(body)) else "unhealthy"
-    )
+    post_message(url, token, {"jsonrpc": "2.0", "method": "notifications/initialized"}, session)
+    state, _, messages = post_message(url, token, LIST_ITEMS_REQUEST, session)
+    items = next((found for found in map(_listed_items, messages) if found is not None), None)
+    if state != "ok" or items is None:
+        return "unhealthy"
+    return "ok" if items else "empty"
+
+
+def _listed_items(message: object) -> list[object] | None:
+    """The items of a successful `list_items` reply, or None for any other message."""
+    if not isinstance(message, dict) or message.get("id") != LIST_ITEMS_ID:
+        return None
+    result = message.get("result")
+    content = result.get("structuredContent") if isinstance(result, dict) else None
+    if not isinstance(content, dict) or content.get("error") != "none":
+        return None
+    items = content.get("items")
+    return items if isinstance(items, list) else None
 
 
 def _parse_json(text: str) -> object | None:
@@ -728,14 +804,16 @@ def gate_url(url: str) -> str:
 
 def command_check(args: argparse.Namespace) -> int:
     standins = "ok"
+    items = None  # asked of a local stack only: a gate at --url serves the operator's accounts
     if args.url is not None:
         gate = probe_gate(gate_url(args.url), os.environ.get(args.token_env))
     else:
         tier = resolve_tier(args.tier)
+        token = read_token(TOKEN_VAR)
         if backend(tier) == "native":
+            url = native_gate_url()
             gate, standins = native_status()
         else:
-            token = read_token(TOKEN_VAR)
             status = stack_status(tier)
             standins = status["standins"]
             url = local_gate_url(tier)
@@ -745,9 +823,13 @@ def command_check(args: argparse.Namespace) -> int:
                 gate = "unreachable"
             else:
                 gate = probe_gate(url, token)
+        if url is not None and gate == "ok" and standins == "ok":
+            items = probe_fixture_items(url, token)
         print(f"standins: {standins}")
     print(f"gate: {gate}")
-    healthy = gate == "ok" and standins == "ok"
+    if items is not None:
+        print(f"items: {items}")
+    healthy = gate == "ok" and standins == "ok" and items in (None, "ok")
     print("check: healthy" if healthy else "check: unhealthy")
     return 0 if healthy else 1
 

@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import RunningGate
-from tests.test_env_file import load_env_module
+from tests.conftest import GateStarter, RunningGate
+from tests.test_env_file import ROOT, load_env_module
 
 ENV_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "env.py"
 UNHEALTHY = "gate: unhealthy\ncheck: unhealthy\n"
@@ -136,6 +136,42 @@ def test_check_is_unhealthy_against_a_gate_that_refuses_its_token(gate: RunningG
     env = {**os.environ, "GLOVEBOX_TEST_TOKEN": "not-the-gates-token-0123456789"}
 
     assert_status(run_env("check", "--url", gate.url, env=env), 1, UNHEALTHY)
+
+
+def cast_mail(tmp_path: Path) -> Path:
+    """The mail stand-in's document, as the fixture stacks serve it."""
+    cast = json.loads((ROOT / "fixtures" / "cast.json").read_text())
+    path = tmp_path / "mail.json"
+    path.write_text(json.dumps(cast["services"]["mailbox-mail"]))
+    return path
+
+
+def test_the_fixture_account_serves_the_cast_on_the_pinned_clock(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    env = load_env_module()
+    with start_gate(mail_fixture=cast_mail(tmp_path), now=env.FIXTURE_NOW) as gate:
+        assert env.probe_fixture_items(gate.url, gate.token) == "ok"
+
+
+def test_the_fixture_account_serves_nothing_on_a_real_clock(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """The cast is dated January 2026, so a gate that runs on today's clock has no items."""
+    env = load_env_module()
+    with start_gate(mail_fixture=cast_mail(tmp_path), now="2026-11-28T08:29:00Z") as gate:
+        assert env.probe_fixture_items(gate.url, gate.token) == "empty"
+
+
+def test_the_fixture_items_probe_is_unhealthy_when_it_cannot_ask(
+    gate: RunningGate, speaks_garbage: str
+) -> None:
+    env = load_env_module()
+
+    assert env.probe_fixture_items(gate.url, "not-the-gates-token-0123456789") == "unhealthy"
+    assert env.probe_fixture_items(speaks_garbage, gate.token) == "unhealthy"
+    with answering_with(b"{}") as url:
+        assert env.probe_fixture_items(url, gate.token) == "unhealthy"
 
 
 def test_check_fails_when_the_gate_is_unreachable() -> None:

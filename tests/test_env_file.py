@@ -1,14 +1,18 @@
 """`scripts/env.py up` owns the gitignored env file; tier and timer behavior (ADR 0007)."""
 
 import importlib.util
+import json
 import os
 import stat
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+
+from glovebox.config import parse_fixed_now
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV_SCRIPT = ROOT / "scripts" / "env.py"
@@ -160,3 +164,90 @@ def test_every_command_is_listed_in_help(command: str) -> None:
     result = run_env("--help")
 
     assert command in result.stdout
+
+
+@pytest.fixture
+def clock_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """The env module with its env file under tmp_path."""
+    module = load_env_module()
+    monkeypatch.setattr(module, "ENV_FILE", tmp_path / ".env")
+    return module
+
+
+def test_the_pinned_clock_is_added_to_an_env_file_that_has_only_a_token(
+    clock_env: ModuleType, tmp_path: Path
+) -> None:
+    path = tmp_path / ".env"
+    path.write_text("GLOVEBOX_TEST_TOKEN=chosen-by-the-operator")  # no final newline
+
+    assert clock_env.pin_fixture_clock() is True
+
+    assert path.read_text() == (
+        f"GLOVEBOX_TEST_TOKEN=chosen-by-the-operator\nGLOVEBOX_FIXED_NOW={clock_env.FIXTURE_NOW}\n"
+    )
+    assert clock_env.pin_fixture_clock() is False  # repeating it changes nothing
+    assert path.read_text().count("GLOVEBOX_FIXED_NOW") == 1
+
+
+@pytest.mark.parametrize("line", ["GLOVEBOX_FIXED_NOW=2026-01-07T00:00:00Z", "GLOVEBOX_FIXED_NOW="])
+def test_a_clock_the_operator_set_or_cleared_in_the_env_file_is_kept(
+    clock_env: ModuleType, tmp_path: Path, line: str
+) -> None:
+    path = tmp_path / ".env"
+    path.write_text(f"GLOVEBOX_TEST_TOKEN=abc123\n{line}\n")
+
+    assert clock_env.pin_fixture_clock() is False
+
+    assert path.read_text() == f"GLOVEBOX_TEST_TOKEN=abc123\n{line}\n"
+
+
+def test_a_comment_that_names_the_clock_does_not_count_as_setting_it(
+    clock_env: ModuleType, tmp_path: Path
+) -> None:
+    (tmp_path / ".env").write_text(
+        "# GLOVEBOX_FIXED_NOW=2026-01-07T00:00:00Z\nGLOVEBOX_TEST_TOKEN=abc123\n"
+    )
+
+    assert clock_env.pin_fixture_clock() is True
+
+
+def test_the_pinned_clock_holds_every_item_of_the_cast_in_its_windows() -> None:
+    """Mail and messages from the 30 days before the clock, calendar events from it on."""
+    pinned = parse_fixed_now(load_env_module().FIXTURE_NOW)
+    assert pinned is not None
+    services = json.loads((ROOT / "fixtures" / "cast.json").read_text())["services"]
+    sent = [
+        message["received"]
+        for service in services.values()
+        for message in service.get("messages", [])
+    ]
+    sent += [
+        message["sent"]
+        for service in services.values()
+        for conversation in service.get("conversations", [])
+        for message in conversation["messages"]
+    ]
+    starts = [
+        event["start"] for service in services.values() for event in service.get("events", [])
+    ]
+
+    assert sent and starts
+    assert all(pinned - timedelta(days=30) <= datetime.fromisoformat(s) <= pinned for s in sent)
+    assert all(datetime.fromisoformat(s) >= pinned for s in starts)
+
+
+def test_production_is_never_given_a_pinned_clock() -> None:
+    """Production has its own gate.env and plist (docs/environments.md); neither names the clock."""
+    plist = (ROOT / "deploy" / "launchd" / "glovebox.prod.gate.plist").read_text()
+    runbook = (ROOT / "docs" / "environments.md").read_text().split("## Production runbook")[1]
+
+    assert "GLOVEBOX_FIXED_NOW" not in plist
+    assert "GLOVEBOX_FIXED_NOW=" not in runbook
+
+
+def test_the_fixture_stacks_read_the_pinned_clock_from_the_env_file() -> None:
+    """Docker reads it from `.env` through compose; an empty value leaves the clock real."""
+    compose = (ROOT / "compose.yaml").read_text()
+
+    assert "GLOVEBOX_FIXED_NOW: ${GLOVEBOX_FIXED_NOW:-}" in compose
+    assert parse_fixed_now("") is None
