@@ -184,25 +184,30 @@ async def test_replies_share_the_thread_of_their_root_whatever_the_syntax_of_the
     """A References list is message IDs, not whitespace-separated words: IDs may be adjacent,
     comments may stand between them, and an ID may hold a quoted local part."""
     root, quoted_root = "<root@example.test>", '<"a b"@example.test>'
+    literal_root = "<root@[a(b)c]>"  # parentheses in a domain literal are not a comment
     # What each reply carries, and whose thread it belongs to: the plain root's, the quoted
-    # root's, or its own (no valid ID anywhere in References or In-Reply-To).
+    # root's, the domain-literal root's, or its own (no valid ID anywhere in References or
+    # In-Reply-To).
     replies: list[tuple[dict[str, str], str]] = [
         ({"references": f"{root}<mid@example.test>"}, "root"),  # adjacent IDs
         ({"references": f"(the chain so far) {root} (c)<x@y.test>"}, "root"),  # comments
         ({"in_reply_to": f"{root} (Bob's mail)"}, "root"),
         ({"references": "see above", "in_reply_to": root}, "root"),  # no ID in References
         ({"references": f"{quoted_root}<z@y.test>"}, "quoted"),
+        ({"references": f"{literal_root}<z@y.test>"}, "literal"),
+        ({"references": f"(old) {literal_root} (c)", "in_reply_to": root}, "literal"),
         ({"references": "see above", "in_reply_to": "<no-at-sign>"}, "own"),
     ]
     mails = [
         mail(1, "a@example.test", "2026-01-05T09:00:00Z", message_id=root),
         mail(2, "b@example.test", "2026-01-05T09:01:00Z", message_id=quoted_root),
+        mail(3, "d@example.test", "2026-01-05T09:02:00Z", message_id=literal_root),
     ]
     for index, (fields, _) in enumerate(replies):
-        when = f"2026-01-05T09:{2 + index:02d}:00Z"
+        when = f"2026-01-05T09:{3 + index:02d}:00Z"
         mails.append(
             mail(
-                3 + index,
+                4 + index,
                 "c@example.test",
                 when,
                 references=fields.get("references"),
@@ -214,13 +219,15 @@ async def test_replies_share_the_thread_of_their_root_whatever_the_syntax_of_the
             async with agent_client(gate) as client:
                 listing = await call(client, LIST_TOOL, sort="received_asc")
 
-    root_thread, quoted_thread, *threads = [item["thread_handle"] for item in listing["items"]]
-    assert root_thread != quoted_thread
+    handles = [item["thread_handle"] for item in listing["items"]]
+    roots = dict(zip(("root", "quoted", "literal"), handles[:3], strict=True))
+    threads = handles[3:]
+    assert len(set(roots.values())) == len(roots)
     for (fields, whose), thread in zip(replies, threads, strict=True):
         if whose == "own":
-            assert thread not in (root_thread, quoted_thread), fields
+            assert thread not in roots.values(), fields
         else:
-            assert thread == {"root": root_thread, "quoted": quoted_thread}[whose], fields
+            assert thread == roots[whose], fields
 
 
 @pytest.mark.parametrize(
@@ -240,6 +247,9 @@ async def test_replies_share_the_thread_of_their_root_whatever_the_syntax_of_the
         ("< a@b.test >", "a@b.test"),
         ("<a@b.test\r\n >", "a@b.test"),  # folding whitespace inside the brackets
         ("<a@[10.0.0.1]>", "a@[10.0.0.1]"),
+        ("<root@[a(b)c]>", "root@[a(b)c]"),  # parentheses in a domain literal are literal
+        ("(c) <root@[a(b)c]> (d)", "root@[a(b)c]"),
+        ('"x (<old@y.test>) <a@b.test>', "a@b.test"),  # a stray quote hides no comment
         ("<a@b(x)c>", None),  # a comment is whitespace, which an ID may not hold inside
         ("junk <a@b.test>", "a@b.test"),
         ("<a@b@c.test>", None),

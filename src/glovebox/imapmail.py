@@ -443,37 +443,23 @@ def first_message_id(header: str) -> str | None:
     IDs are found by their syntax, not by whitespace: they may stand next to each other, with
     comments between. The ID is spelled one way, its domain lowercased and its local part as it
     is, since only the domain is case-insensitive.
+
+    The header is scanned from the left. A comment (parentheses nest, a backslash escapes) is
+    skipped whole, so an ID inside it is none; and an ID is matched where it starts, so that
+    parentheses within it, in a quoted local part or a domain literal, are not comments.
     """
-    found = _MESSAGE_ID.search(_without_comments(header))
-    return None if found is None else f"{found['local']}@{found['domain'].lower()}"
-
-
-def _without_comments(text: str) -> str:
-    """`text` with each comment read as one space: parentheses nest, a backslash escapes, and
-    inside a quoted string they mean nothing."""
-    kept: list[str] = []
-    depth, quoted, escaped = 0, False, False
-    for char in text:
-        if escaped:
-            escaped = False
-            if depth == 0:
-                kept.append(char)
-        elif char == "\\":
-            escaped = True
-            if depth == 0:
-                kept.append(char)
-        elif depth > 0:
+    position, depth = 0, 0
+    while position < len(header):
+        char = header[position]
+        if depth > 0:
+            position += 1 if char != "\\" else 2  # a quoted pair is never a parenthesis
             depth += (char == "(") - (char == ")")
-        elif quoted:
-            kept.append(char)
-            quoted = char != '"'
-        elif char == "(":
-            depth = 1
-            kept.append(" ")
+        elif char == "<" and (found := _MESSAGE_ID.match(header, position)):
+            return f"{found['local']}@{found['domain'].lower()}"
         else:
-            kept.append(char)
-            quoted = char == '"'
-    return "".join(kept)
+            depth += char == "("
+            position += 1
+    return None
 
 
 def has_attachment(structure: Any, related: bool = False) -> bool:
