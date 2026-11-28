@@ -139,7 +139,9 @@ def parse_envelope(params: object) -> Event | None:
         sender=sender,
         text=text,
         has_media=has_media,
-        expires_in=timedelta(seconds=expires) if isinstance(expires, int) and expires > 0 else None,
+        expires_in=timedelta(seconds=min(expires, WINDOW // timedelta(seconds=1)))
+        if isinstance(expires, int) and expires > 0
+        else None,
     )
 
 
@@ -232,6 +234,8 @@ class Bridge:
         self._probe_id: str | None = None  # the probe whose answer is awaited
         self._probes = 0
         self._verified_at: float | None = None  # monotonic time of the last good probe
+        self._missed: list[datetime] = []  # when a message could not be kept (not persisted)
+        self._missed_lock = threading.Lock()
 
     def prune(self) -> None:
         self._history.prune(self._clock())
@@ -267,9 +271,27 @@ class Bridge:
         if self._probe_id is not None and notification.get("id") == self._probe_id:
             self._probe_answered(notification)
         elif notification.get("method") == "receive":
-            event = parse_envelope(notification.get("params"))
-            if event is not None:
-                self._history.apply(event, self._clock())
+            try:
+                event = parse_envelope(notification.get("params"))
+                if event is not None:
+                    self._history.apply(event, self._clock())
+            except Exception:
+                # The reader must outlive any one notification (a locked or full history, a
+                # shape nobody foresaw): that message is lost, and the document says so.
+                self._lose_a_message()
+
+    def _lose_a_message(self) -> None:
+        now = self._clock()
+        with self._missed_lock:
+            self._missed = [at for at in self._missed if now - at < WINDOW]
+            self._missed.append(now)
+
+    def _missed_messages(self) -> int:
+        """How many messages could not be kept and would still be inside the window."""
+        now = self._clock()
+        with self._missed_lock:
+            self._missed = [at for at in self._missed if now - at < WINDOW]
+            return len(self._missed)
 
     def _probe_answered(self, answer: Mapping[str, object]) -> None:
         self._probe_id = None
@@ -306,7 +328,7 @@ class Bridge:
         now = self._clock()
         conversations: dict[str, list[dict[str, object]]] = {}
         spent = 0
-        dropped = 0
+        missing = self._missed_messages()
         for key, conversation, sender, received, has_media, text in self._history.recent(now):
             sent = datetime.fromtimestamp(received, UTC).replace(second=0, microsecond=0)
             message: dict[str, object] = {
@@ -319,15 +341,15 @@ class Bridge:
                 message["media"] = [{}]
             spent += len(json.dumps(message))
             if spent > DOCUMENT_BUDGET:
-                dropped += 1
+                missing += 1
             else:
                 conversations.setdefault(conversation, []).append(message)
         listed: list[dict[str, object]] = [
             {"id": conversation, "messages": list(reversed(messages))}
             for conversation, messages in conversations.items()
         ]
-        if dropped:
-            listed.append({"id": "over-budget", "messages": [{}] * dropped})
+        if missing:
+            listed.append({"id": "missing", "messages": [{}] * missing})
         return 200, json.dumps({"account": self.account, "conversations": listed}).encode()
 
 

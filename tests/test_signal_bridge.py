@@ -557,12 +557,15 @@ def test_a_lost_session_is_current_again_once_a_probe_succeeds(tmp_path: Path) -
     assert lost == (403, b"")
 
 
-def probed_bridge(tmp_path: Path) -> Bridge:
+def probed_bridge(
+    tmp_path: Path, history: History | None = None, clock: Clock | None = None
+) -> Bridge:
     """A linked, running bridge with no signal-cli behind it, whose probe answers a test feeds
     to `ingest` itself."""
     config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
     link_account(config)
-    bridge = Bridge(ACCOUNT, config, History(tmp_path / "data" / "history.db"), Clock())
+    history = history or History(tmp_path / "data" / "history.db")
+    bridge = Bridge(ACCOUNT, config, history, clock or Clock())
     bridge.running = True
     return bridge
 
@@ -778,6 +781,91 @@ def test_the_window_moves_with_the_clock(tmp_path: Path) -> None:
         _, body = bridge.get()
 
     assert json.loads(body)["conversations"] == []
+
+
+# --- a message the bridge cannot keep -----------------------------------------------------------
+
+
+def failing_once(history: History, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Make the history's next write fail, as a locked or full disk does, and only that one."""
+    failures: list[str] = []
+    real_apply = history.apply
+
+    def apply(event: Event, now: datetime) -> None:
+        if not failures:
+            failures.append("locked")
+            raise sqlite3.OperationalError("database is locked")
+        real_apply(event, now)
+
+    monkeypatch.setattr(history, "apply", apply)
+    return failures
+
+
+def missing_messages(body: bytes) -> int:
+    """How many empty objects the document carries, which the gate counts as missing."""
+    messages = [m for c in json.loads(body)["conversations"] for m in c["messages"]]
+    return messages.count({})
+
+
+def test_a_failed_history_write_costs_that_message_only_and_is_reported_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+    failures = failing_once(history, monkeypatch)
+    answer_probe(bridge, result=[])
+
+    bridge.ingest(notification(message(DAVE, 1, "lost words")))
+    bridge.ingest(notification(message(DAVE, 2, "kept words")))
+    status, body = bridge.answer()
+
+    assert failures == ["locked"] and status == 200
+    assert stored_texts(tmp_path / "data" / "history.db") == ["kept words"]
+    assert missing_messages(body) == 1  # the gate reads this as `incomplete`
+
+
+def test_a_message_that_could_not_be_kept_is_reported_for_as_long_as_it_would_have_been(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    clock = Clock()
+    bridge = probed_bridge(tmp_path, history, clock)
+    failing_once(history, monkeypatch)
+    answer_probe(bridge, result=[])
+    bridge.ingest(notification(message(DAVE, 1, "lost words")))
+    assert missing_messages(bridge.answer()[1]) == 1
+
+    clock.now = NOW + timedelta(days=31)
+    answer_probe(bridge, result=[])
+
+    assert json.loads(bridge.answer()[1])["conversations"] == []
+
+
+def test_an_absurd_disappearing_timer_is_a_message_not_a_crash() -> None:
+    event = parse_envelope(message(expiresInSeconds=10**30))
+
+    assert event is not None and event.expires_in == signal_bridge.WINDOW
+
+
+@pytest.mark.anyio
+async def test_the_reader_goes_on_after_a_failed_write_and_the_account_is_incomplete(
+    start_gate: GateStarter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        failing_once(bridge.history, monkeypatch)
+        bridge.clock.now = NOW - timedelta(hours=1)
+        bridge.receive(message(DAVE, 1, "lost words"))
+        bridge.receive(message(DAVE, 2, "kept words"))
+        wait_for(lambda: bridge.count() == 1, "the message after the failed write")
+        bridge.receive(message(CAROL, 3, "and a later one"))
+        wait_for(lambda: bridge.count() == 2, "a message after that")
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL)
+
+    assert len(served(listing)) == 2
+    assert account_of(listing)["status"] == "incomplete"
 
 
 # --- the command line ----------------------------------------------------------------------------
