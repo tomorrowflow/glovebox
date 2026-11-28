@@ -28,6 +28,7 @@ from glovebox.credentials import Secret, read_credentials
 
 ReadStatus = Literal["read", "unread", "unknown"]
 MAILBOX_ORG_KIND: Final = "mailbox_org_mail"
+MAILBOX_ORG_CALENDAR_KIND: Final = "mailbox_org_calendar"
 SourceKind = Literal[
     "fixture_mail",
     "fixture_messenger",
@@ -35,6 +36,7 @@ SourceKind = Literal[
     "fixture_calendar",
     "o365_mail",
     "mailbox_org_mail",
+    "mailbox_org_calendar",
 ]
 # Who stops a write to the source. `provider`: the access method cannot write at all, so the
 # gate could not write if it tried. `gateway`: the access method could write and the gate has
@@ -49,14 +51,16 @@ SyncStatus = Literal["current", "stale", "incomplete", "blocked"]
 SOURCE_KINDS: tuple[str, ...] = get_args(SourceKind)
 # The kinds whose account is a calendar, read by the calendar tools; every other kind is
 # mail or messenger items, read by the item tools.
-CALENDAR_KINDS: frozenset[str] = frozenset({"fixture_calendar"})
+CALENDAR_KINDS: frozenset[str] = frozenset({"fixture_calendar", MAILBOX_ORG_CALENDAR_KIND})
 READ_ONLY_ENFORCEMENT: dict[str, ReadOnlyEnforcement] = {
     **dict.fromkeys(SOURCE_KINDS, "gateway"),
     "o365_mail": "provider",
 }
 # Kinds whose account must name a credentials file. The fixture kinds and the iMessage
 # source (a local file, or a stand-in that asks for none) need none.
-CREDENTIALS_REQUIRED: frozenset[str] = frozenset({"o365_mail", MAILBOX_ORG_KIND})
+CREDENTIALS_REQUIRED: frozenset[str] = frozenset(
+    {"o365_mail", MAILBOX_ORG_KIND, MAILBOX_ORG_CALENDAR_KIND}
+)
 HTTP_SCHEMES = ("http", "https")
 IMAP_SCHEMES = ("imap", "imaps")
 

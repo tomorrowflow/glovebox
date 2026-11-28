@@ -25,9 +25,12 @@ from zoneinfo import ZoneInfo
 from glovebox.credentials import read_credentials
 from glovebox.fields import BusyStatus
 from glovebox.formats import LOOK_AHEAD_DAYS
+from glovebox.imapmail import DEFAULT_READ_DEADLINE
 from glovebox.sources import (
     CALENDAR_KINDS,
+    MAILBOX_ORG_CALENDAR_KIND,
     DocumentReader,
+    SourceBlocked,
     SourceError,
     SourceKind,
 )
@@ -95,7 +98,7 @@ class CalendarSource(Protocol):
 
 def look_ahead(now: datetime) -> tuple[datetime, datetime]:
     """The start of the look-ahead, `now` at minute precision, and its end, 90 days on."""
-    start = _minute(now)
+    start = to_minute(now)
     return start, start + timedelta(days=LOOK_AHEAD_DAYS)
 
 
@@ -134,15 +137,28 @@ class FixtureCalendarSource(DocumentReader):
         return self.read_document(lambda document: parse_calendar(document, now))
 
 
-def open_calendar(kind: str, location: str, credentials: Path | None) -> CalendarSource:
+def open_calendar(
+    kind: str,
+    location: str,
+    credentials: Path | None,
+    read_deadline: timedelta = DEFAULT_READ_DEADLINE,
+) -> CalendarSource:
     """The adapter for one calendar account, once its credentials file has passed the mode check.
 
+    `read_deadline` is the time one read of a mailbox.org calendar may take.
     Raises CredentialsError, which carries no detail, if the file cannot be used.
     """
-    if credentials is not None:
-        read_credentials(credentials)
+    secret = read_credentials(credentials) if credentials is not None else None
     if kind not in CALENDAR_KINDS:
         raise SourceError
+    if kind == MAILBOX_ORG_CALENDAR_KIND:
+        if secret is None:
+            raise SourceBlocked
+        # Imported late: the CalDAV adapter imports this module, and iCalendar parsing loads
+        # only for an account that needs it.
+        from glovebox.davcalendar import MailboxOrgCalendarSource
+
+        return MailboxOrgCalendarSource(location, secret, read_deadline)
     is_url = urlsplit(location).scheme in ("http", "https")
     return FixtureCalendarSource(location if is_url else Path(location))
 
@@ -152,7 +168,7 @@ def parse_calendar(document: object, now: datetime) -> SourceCalendar:
         raise SourceError
     account = document.get("account")
     events = document.get("events")
-    zone = _zone(document.get("timezone", "UTC"))
+    zone = time_zone(document.get("timezone", "UTC"))
     if not isinstance(account, str) or not account or not isinstance(events, list) or zone is None:
         raise SourceError
     found: list[SourceEvent] = []
@@ -172,13 +188,13 @@ def parse_calendar(document: object, now: datetime) -> SourceCalendar:
             continue
         found += parsed
     return SourceCalendar(
-        events=_identified(found),
+        events=identified(found),
         skipped=skipped,
         incomplete_from=look_ahead(now)[0] if unexpanded else None,
     )
 
 
-def _identified(events: Sequence[SourceEvent]) -> list[SourceEvent]:
+def identified(events: Sequence[SourceEvent]) -> list[SourceEvent]:
     """The events, each under an identity of its own, and so with a handle of its own.
 
     Events with one identity are one event repeated, unless they differ. Different events
@@ -210,7 +226,7 @@ def _content_identity(event: SourceEvent) -> str:
     )
 
 
-def _identity(uid: str, day: date | None) -> str:
+def event_identity(uid: str, day: date | None) -> str:
     """The key of an event or, for a recurring one, of its occurrence on `day`.
 
     A list of strings in JSON has one spelling and reads back one way, so a UID can never
@@ -235,7 +251,7 @@ def _occurrences_of(raw: object, default_zone: tzinfo, now: datetime) -> list[So
     if not isinstance(raw, Mapping):
         return None
     uid = raw.get("id")
-    zone = _zone(raw["timezone"]) if "timezone" in raw else default_zone
+    zone = time_zone(raw["timezone"]) if "timezone" in raw else default_zone
     all_day = raw.get("all_day", False)
     if not isinstance(uid, str) or not uid or zone is None or not isinstance(all_day, bool):
         return None
@@ -265,9 +281,9 @@ def _occurrences_of(raw: object, default_zone: tzinfo, now: datetime) -> list[So
             continue
         events.append(
             SourceEvent(
-                upstream_id=_identity(uid, None if rule is None else day),
-                start=_minute(start),
-                end=_minute(end),
+                upstream_id=event_identity(uid, None if rule is None else day),
+                start=to_minute(start),
+                end=to_minute(end),
                 all_day=all_day,
                 busy_status=status,
             )
@@ -288,7 +304,7 @@ def _timed_span(raw: Mapping[str, object], zone: tzinfo) -> tuple[date, Span] | 
     first_end = _instant(raw.get("end"), zone)
     if first_start is None or first_end is None:
         return None
-    if _minute(first_end) <= _minute(first_start):
+    if to_minute(first_end) <= to_minute(first_start):
         return None
     local = first_start.astimezone(zone)
     first_day, wall_time = local.date(), local.time()
@@ -316,7 +332,7 @@ def _all_day_span(raw: Mapping[str, object], zone: tzinfo) -> tuple[date, Span] 
     length = end_day - first_day
 
     def span(day: date) -> tuple[datetime, datetime]:
-        return _midnight(day, zone), _midnight(day + length, zone)
+        return local_midnight(day, zone), local_midnight(day + length, zone)
 
     return first_day, span
 
@@ -467,7 +483,7 @@ def _existing(year: int, month: int, day: int) -> date | None:
         return None
 
 
-def _zone(name: object) -> ZoneInfo | None:
+def time_zone(name: object) -> ZoneInfo | None:
     """The IANA time zone of that name, or None if there is none."""
     if not isinstance(name, str):
         return None
@@ -501,9 +517,9 @@ def _date(value: object) -> date | None:
         return None
 
 
-def _midnight(day: date, zone: tzinfo) -> datetime:
+def local_midnight(day: date, zone: tzinfo) -> datetime:
     return datetime.combine(day, time()).replace(tzinfo=zone).astimezone(UTC)
 
 
-def _minute(moment: datetime) -> datetime:
+def to_minute(moment: datetime) -> datetime:
     return moment.replace(second=0, microsecond=0)

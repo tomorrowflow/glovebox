@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TextIO
 from urllib.parse import urlsplit
 
-from glovebox import imapmail
+from glovebox import davcalendar, imapmail
 from glovebox.access import OPERATIONS, Access, AccessError
 from glovebox.config import ConfigError, Settings
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
@@ -22,6 +22,7 @@ from glovebox.sources import (
     BEARER_KINDS,
     HTTP_SCHEMES,
     IMAP_SCHEMES,
+    MAILBOX_ORG_CALENDAR_KIND,
     MAILBOX_ORG_KIND,
     SOURCE_KINDS,
     bridge_problem,
@@ -60,7 +61,10 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument(
         "--source",
         required=True,
-        help="a file path, an http(s) URL, or imaps://HOST for a mailbox.org mail account",
+        help=(
+            "a file path, an http(s) URL (https://dav.mailbox.org for a mailbox.org calendar), "
+            "or imaps://HOST for a mailbox.org mail account"
+        ),
     )
     add.add_argument("--credentials", type=Path, help="file holding the upstream credentials")
     account_commands.add_parser("list", help="list accounts")
@@ -141,6 +145,12 @@ def _account(args: argparse.Namespace, access: Access, out: TextIO) -> int:
                 raise AccessError(problem)
         elif urlsplit(source).scheme in IMAP_SCHEMES:
             raise AccessError(f"an IMAP source is for the {MAILBOX_ORG_KIND} kind")
+        if args.kind == MAILBOX_ORG_CALENDAR_KIND:
+            problem = davcalendar.location_problem(source)
+            if problem is None and secret is not None:
+                problem = davcalendar.login_problem(imapmail.login_of(secret))
+            if problem is not None:
+                raise AccessError(problem)
         account = access.add_account(args.name, args.kind, source, args.credentials)
         print(f"added account {account.name} with handle {account.handle}", file=out)
     elif args.action == "list":
