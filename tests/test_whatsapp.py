@@ -644,8 +644,13 @@ UNREADABLE = [
     ("timestamp", "yesterday"),
     ("timestamp", "2026-13-45 18:00:00+00:00"),
     ("timestamp", 1767636000),  # a number where the bridge writes text
+    ("timestamp", "2026-01-06"),  # no time, no offset
+    ("timestamp", "2026-01-06 trailing garbage"),
     ("chat_jid", None),
+    ("chat_jid", ""),
     ("sender", None),
+    ("is_from_me", "x"),  # whether it was received cannot be told
+    ("is_from_me", 2),
 ]
 
 

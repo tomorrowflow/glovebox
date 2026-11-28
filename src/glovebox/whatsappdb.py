@@ -37,12 +37,13 @@ BROADCAST_SUFFIX = "@broadcast"
 
 PAIRED_QUERY = "select 1 from whatsmeow_device limit 1"
 # SQL leaves out only what is provably not a message to read: the operator's own, broadcasts,
-# and rows whose time is a real date outside the coarse bounds. A received row whose time or
-# chat cannot be read (NULL, not text, not a date) stays in, so that the reader counts it.
+# and rows whose time starts with a real date (its first ten characters) outside the coarse
+# bounds. A row whose sender flag, time or chat cannot be read (NULL, not text, not a date)
+# stays in, so that the reader counts it.
 MESSAGES_QUERY = """
-select id, chat_jid, sender, content, timestamp, media_type
+select id, chat_jid, sender, content, timestamp, media_type, is_from_me
 from messages
-where coalesce(is_from_me, 0) = 0
+where coalesce(is_from_me = 1, 0) = 0
   and coalesce(chat_jid, '') not like ?
   and not (
     typeof(timestamp) = 'text'
@@ -138,9 +139,10 @@ def _require_paired_device(session: Path) -> None:
 
 
 def _message_of(row: tuple[object, ...], received: datetime) -> WhatsAppMessage | None:
-    message_id, chat, sender, text, _, media_type = row
+    message_id, chat, sender, text, _, media_type, own = row
     if (
-        not isinstance(message_id, str)
+        own not in (0, None)
+        or not isinstance(message_id, str)
         or not message_id
         or not isinstance(chat, str)
         or not chat

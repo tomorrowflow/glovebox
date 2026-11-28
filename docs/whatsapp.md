@@ -25,6 +25,7 @@ Unresolved:
 - **No maintained bridge is wired up.** Adopting `wacli` needs the reader above and the operator's go-ahead. Until then the source is fixture-tested only.
 - **History coverage, read receipts and logout behavior are untested on a real account.** Only an operator-authorized run on a nonessential number can verify them (see "Acceptance").
 - **Whether the `wacli` session or health data can show a logout** without reading session keys is not established.
+- **Whether a bridge built on the March 2025 whatsmeow pin still connects and pairs against current WhatsApp servers** is not established. The whatsmeow reports above are anecdotes, and nothing here has run against a live account.
 
 ### Account risk
 
@@ -37,7 +38,7 @@ Any of these is an unofficial client of WhatsApp, and the risk to the account is
 
 ### The layout the gate expects
 
-Fixture-tested against the `lharries/whatsapp-mcp` layout; live delivery is unproven. If the real bridge differs, only `whatsappdb.py` changes: its queries and two table names are all of it.
+Fixture-tested against the `lharries/whatsapp-mcp` layout; live delivery is unproven. If a `lharries/whatsapp-mcp` store differs from this, only `whatsappdb.py` changes: its queries and two table names are all of it. A `wacli` store is a different schema and needs a reader of its own, a new source or a second mapping, after the operator's decision.
 
 - `<store>/whatsapp.db` has a table `whatsmeow_device`. A row means a paired device. The pinned whatsmeow [logout handler](https://github.com/tulir/whatsmeow/blob/06705625cf82/connectionevents.go) deletes the session on device removal or a recognized logout, and its [SQL store](https://github.com/tulir/whatsmeow/blob/06705625cf82/store/sqlstore/container.go) deletes the `whatsmeow_device` row. No row, a missing file or an unreadable one is **`blocked`**. A file without that table is a layout the gate does not know: `stale`. **A row is stored credentials, not proof of liveness**: a bridge that is stopped or disconnected keeps it, and the gate then sees only silence (below). The history database is separate and survives a logout.
 - `<store>/messages.db` has `messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type, ...)`. `timestamp` is the text the Go SQLite driver writes for a `time.Time` (`2026-01-05 18:00:00.123456789+01:00`; [driver v1.14.24](https://github.com/mattn/go-sqlite3/blob/v1.14.24/sqlite3.go) binds it as text with a numeric offset); a time with no offset is not understood and the message is skipped and counted.
@@ -47,7 +48,7 @@ Fixture-tested against the `lharries/whatsapp-mcp` layout; live delivery is unpr
 - Only **received** messages are items (`is_from_me` is false). The operator's own messages are left out silently, and so are status updates and broadcast lists (chats ending `@broadcast`).
 - `thread_handle` stands for the chat (a direct chat or a group, by its JID) and `sender_handle` for the sender's number as the bridge records it; the gate turns both into opaque handles. Chat names, contact names, file names, media URLs and keys and every other column are never selected (`whatsappdb.MESSAGES_QUERY`).
 - `read_status` is always `unknown`: the bridge keeps no read state, and the gate asks WhatsApp for none. `has_attachments` is true when `media_type` is set; nothing of the media is read or downloaded.
-- The text goes to the quarantined classifier in memory and nowhere else; the gate stores, logs and serves none of it. A message that cannot be understood (no ID, chat or sender, a time without an offset) is skipped and counted (`incomplete`). A received row whose time cannot be read (empty, not a date, not text) or whose chat is empty cannot be placed in the window, so it counts as skipped even if it is old; only a row with a real date outside the window, a broadcast or one of the operator's own is left out silently. So does any excess over 50,000 messages in the window.
+- The text goes to the quarantined classifier in memory and nowhere else; the gate stores, logs and serves none of it. A message that cannot be understood (no ID, chat or sender, a time without an offset) is skipped and counted (`incomplete`). A row whose time cannot be read (empty, not a date, not text, or a date with no offset) cannot be placed in the window, so it counts as skipped even if it is old. A row whose sender flag, chat or sender is unreadable counts as skipped when its time puts it in the window. Only a row whose time starts with a real date outside the window (its first ten characters, whatever follows), a broadcast or one of the operator's own is left out silently. So does any excess over 50,000 messages in the window.
 - The 30-day window is counted back from the gate's clock. A bridge has history only from pairing (plus whatever history WhatsApp sent to the new linked device, which is the bridge's to ingest), so right after pairing the window is shorter than 30 days; nothing older ever existed here.
 - The store is read at every tool call, like every source, and only the window's rows are kept.
 
