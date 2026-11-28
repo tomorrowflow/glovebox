@@ -18,6 +18,7 @@ import pytest
 
 from tests.client import (
     ACCOUNTS_TOOL,
+    AVAILABILITY_TOOL,
     CALENDAR_TOOLS,
     EVENTS_TOOL,
     OVERLAPS_TOOL,
@@ -878,6 +879,75 @@ async def test_events_that_cannot_be_understood_are_skipped_and_counted(
 
     assert [e["start"] for e in result["events"]] == ["2026-01-12T09:00Z"]
     assert (entry_of(result)["status"], entry_of(result)["skipped_items"]) == ("incomplete", "9")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        "not an object",
+        graph_event("bad flag", "2026-01-12T00:00:00", "2026-01-13T00:00:00", BERLIN)
+        | {"isAllDay": "yes"},
+        graph_event("no end", "2026-01-12T00:00:00", "2026-01-13T00:00:00", BERLIN, isAllDay=True)
+        | {"end": None},
+    ],
+    ids=["not an object", "flag is not a boolean", "no end"],
+)
+async def test_an_entry_only_the_zone_view_shows_makes_the_calendar_incomplete_not_free(
+    start_gate: GateStarter,
+    tmp_path: Path,
+    graph: GraphStandIn,
+    signed_in: Path,
+    certificate: Path,
+    malformed: object,
+) -> None:
+    graph.script.events = [graph_event("meeting", "2026-01-12T09:00:00", "2026-01-12T10:00:00")]
+    graph.script.events_in_zone[BERLIN] = [malformed]
+    with work_gate(start_gate, tmp_path, graph, signed_in, certificate, edit=in_berlin) as (
+        gate,
+        _,
+    ):
+        async with agent_client(gate) as client:
+            availability = await call(client, AVAILABILITY_TOOL, **DAY)
+
+    assert availability["error"] == "none"
+    assert (entry_of(availability)["status"], entry_of(availability)["skipped_items"]) == (
+        "incomplete",
+        "1",
+    )
+    states = {w["state"] for w in availability["windows"]}
+    # What the left-out entry holds is not known, so no time is offered as free.
+    assert "free" not in states and "unknown" in states
+    assert ("2026-01-12T09:00Z", "2026-01-12T10:00Z", "busy") in [
+        (w["start"], w["end"], w["state"]) for w in availability["windows"]
+    ]
+
+
+@pytest.mark.anyio
+async def test_an_entry_both_views_show_is_counted_once(
+    start_gate: GateStarter,
+    tmp_path: Path,
+    graph: GraphStandIn,
+    signed_in: Path,
+    certificate: Path,
+) -> None:
+    good = graph_event("meeting", "2026-01-12T09:00:00", "2026-01-12T10:00:00")
+    graph.script.events = [good, "not an object"]
+    graph.script.events_in_zone[BERLIN] = ["not an object"]
+    with work_gate(start_gate, tmp_path, graph, signed_in, certificate, edit=in_berlin) as (
+        gate,
+        _,
+    ):
+        async with agent_client(gate) as client:
+            berlin = await call(client, EVENTS_TOOL)
+    graph.reset()
+    graph.script.events = [good, "not an object"]
+    with work_gate(start_gate, tmp_path, graph, signed_in, certificate, db="utc.db") as (gate, _):
+        async with agent_client(gate) as client:
+            utc = await call(client, EVENTS_TOOL)
+
+    assert entry_of(berlin)["skipped_items"] == "1"
+    assert entry_of(utc)["skipped_items"] == "1"
 
 
 @pytest.mark.anyio

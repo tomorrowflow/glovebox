@@ -233,21 +233,31 @@ class O365CalendarSource:
         in_utc = self._read_view(token, now, "UTC")
         in_zone = in_utc if zone.key == "UTC" else self._read_view(token, now, zone.key)
         events: list[SourceEvent] = []
-        skipped = 0
+        failed = 0
+        unreadable: list[int] = []
         for all_day, raws in ((False, in_utc), (True, in_zone)):
+            unreadable.append(0)
             for raw in raws:
                 if not isinstance(raw, Mapping) or (flag := all_day_flag(raw)) is None:
-                    if not all_day:  # counted once, with the timed events
-                        skipped += 1
+                    unreadable[-1] += 1
                     continue
                 if flag != all_day:
                     continue
                 event = parse_event(raw, zone, all_day)
                 if event is None:
-                    skipped += 1
+                    failed += 1
                 elif clip_to_look_ahead(event.start, event.end, now) is not None:
                     events.append(event)
-        return SourceCalendar(events=identified(events), skipped=skipped)
+        # Both views list the same entries, and an entry that is not an event, or has no
+        # readable all-day flag, is not known to be either kind: it is one entry however many
+        # views show it, and one that only the zone view shows still counts.
+        skipped = failed + max(unreadable)
+        return SourceCalendar(
+            events=identified(events),
+            skipped=skipped,
+            # What an entry that was left out holds is not known, so no time is known to be free.
+            incomplete_from=look_ahead(now)[0] if skipped else None,
+        )
 
     def _read_view(self, token: Secret, now: datetime, zone: str) -> list[object]:
         """Every event of the look-ahead, as Graph gives it with times in `zone`."""
