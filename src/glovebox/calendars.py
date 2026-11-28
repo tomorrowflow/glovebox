@@ -141,7 +141,7 @@ def open_calendar(kind: str, location: str, credentials: Path | None) -> Calenda
     """
     if kind == "o365_calendar":
         # Imported late: the Office 365 source builds on this module.
-        from glovebox.o365 import open_o365_calendar
+        from glovebox.o365_calendar import open_o365_calendar
 
         return open_o365_calendar(location, credentials)
     if credentials is not None:

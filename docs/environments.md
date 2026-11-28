@@ -101,9 +101,7 @@ Every outside service has a deterministic stand-in; no vendor sandbox account is
 | Local inference | canned stub: `POST /v1/chat/completions` always answers `unknown` | `standins:9108` | `GLOVEBOX_STANDIN_INFERENCE_LOCAL` |
 | External inference | canned stub, same answer | `standins:9109` | `GLOVEBOX_STANDIN_INFERENCE_EXTERNAL` |
 
-The canned Office 365 calendar stand-in serves the `fixture_calendar` document shape, not Graph. The real `o365_calendar` adapter is tested against a scripted TLS stand-in of the sign-in service and Graph that lives in the tests (`tests/o365_standin.py`), because `msal` accepts only https; it has no place in the throwaway stack (`docs/office365-calendar.md`).
-
-Consequences (ADR 0007): live sources are never exercised on throwaway or test; their acceptance is operator-run against the operator's own accounts. The inference stand-ins say nothing about classification quality or inference resource use.
+Consequences (ADR 0007): live sources are never exercised on throwaway or test; their acceptance is operator-run against the operator's own accounts. The inference stand-ins say nothing about classification quality or inference resource use. The `o365_mail` source kind does not read the Office 365 mail stand-in above: it speaks Microsoft's own protocols over https, so only the test suite exercises it, against its own TLS stand-in (`docs/o365.md`). The same goes for `o365_calendar` and the canned Office 365 calendar stand-in, which serves the `fixture_calendar` document shape, not Graph: the test suite exercises it against a scripted TLS stand-in of the sign-in service and Graph (`tests/o365_standin.py`, `docs/office365-calendar.md`).
 
 ## Mac test host
 

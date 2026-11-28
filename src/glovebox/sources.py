@@ -28,12 +28,17 @@ from glovebox.credentials import Secret, read_credentials
 
 ReadStatus = Literal["read", "unread", "unknown"]
 SourceKind = Literal[
-    "fixture_mail", "fixture_messenger", "imessage", "fixture_calendar", "o365_calendar"
+    "fixture_mail",
+    "fixture_messenger",
+    "imessage",
+    "fixture_calendar",
+    "o365_mail",
+    "o365_calendar",
 ]
 # Who stops a write to the source. `provider`: the access method cannot write at all, so the
 # gate could not write if it tried. `gateway`: the access method could write and the gate has
-# no code path that does (ADR 0003). Only the Office 365 calendar is provider-enforced, by the
-# read-only permission its credential holds (`docs/office365-calendar.md`).
+# no code path that does (ADR 0003). The two Office 365 sources are the ones whose credential
+# cannot write (`docs/o365.md`, `docs/office365-calendar.md`).
 ReadOnlyEnforcement = Literal["gateway", "provider"]
 # How fresh and complete an account's data is. `current`: the last sync read the whole
 # source. `incomplete`: it did, but some items could not be understood and are missing.
@@ -46,11 +51,12 @@ SOURCE_KINDS: tuple[str, ...] = get_args(SourceKind)
 CALENDAR_KINDS: frozenset[str] = frozenset({"fixture_calendar", "o365_calendar"})
 READ_ONLY_ENFORCEMENT: dict[str, ReadOnlyEnforcement] = {
     **dict.fromkeys(SOURCE_KINDS, "gateway"),
+    "o365_mail": "provider",
     "o365_calendar": "provider",
 }
 # Kinds whose account must name a credentials file. The fixture kinds and the iMessage
 # source (a local file, or a stand-in that asks for none) need none.
-CREDENTIALS_REQUIRED: frozenset[str] = frozenset({"o365_calendar"})
+CREDENTIALS_REQUIRED: frozenset[str] = frozenset({"o365_mail", "o365_calendar"})
 
 MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
 FETCH_TIMEOUT_SECONDS = 10
@@ -489,6 +495,13 @@ def open_source(
     Raises CredentialsError, which carries no detail, if the file cannot be used.
     """
     secret = read_credentials(credentials) if credentials is not None else None
+    if kind == "o365_mail":
+        if secret is None or credentials is None:
+            raise SourceBlocked
+        # Imported late: MSAL and its HTTP library load only for an account that needs them.
+        from glovebox.o365 import O365MailSource
+
+        return O365MailSource(location, credentials, secret)
     adapter = FIXTURE_SOURCES.get(kind)
     if adapter is None:
         raise SourceError

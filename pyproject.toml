@@ -45,6 +45,7 @@ select = ["E", "F", "I", "B", "UP"]
 strict = true
 files = ["src", "tests"]
 
+# MSAL ships no type information.
 [[tool.mypy.overrides]]
-module = ["msal"]
-ignore_missing_imports = true  # Microsoft ships no type information
+module = ["msal", "msal.*"]
+ignore_missing_imports = true

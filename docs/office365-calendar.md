@@ -18,7 +18,7 @@ Graph expands recurring series into their occurrences and applies exceptions and
 | Option | Verdict |
 |---|---|
 | **`msal` plus the official Graph REST endpoint** (chosen) | `msal` is Microsoft's own Python authentication library (1.39.0, pinned). It does the device code flow, keeps the refresh token in a serializable cache and refreshes silently. The one call the gate needs, a read of `calendarView`, is a plain HTTPS GET with a bearer token, made with the same standard-library reader as every other source. |
-| `msgraph-sdk` | Microsoft's official, maintained Graph SDK (1.65.0). It is asynchronous and generated around Kiota, with a long tail of dependencies, to make one GET. It would still need an authentication library under it. Not adopted; revisit when the Office 365 mail source (ticket 16, not merged when this was written) needs many Graph calls, and move both onto it together if so. |
+| `msgraph-sdk` | Microsoft's official, maintained Graph SDK (1.65.0). It is asynchronous and generated around Kiota, with a long tail of dependencies, to make one GET. It would still need an authentication library under it. Not adopted, for the reasons `docs/o365.md` gives for the Office 365 mail source, which this source shares its library and code with (`src/glovebox/o365.py`: the login, the token cache, the check that a token cannot write, the paging of Graph answers). |
 | Application permissions (client credentials) | Rejected. An app-only `Calendars.Read` reads every mailbox in the tenant unless an administrator adds an Exchange application access policy, which is a far larger grant than one operator's calendar. The delegated permission below reaches only the signed-in user's own data. |
 | ICS publish link, EWS, IMAP-style access | Not adopted. A publish link is a secret URL with no consent trail; EWS is the legacy interface Microsoft is retiring in Exchange Online. |
 
@@ -31,7 +31,7 @@ The account reports `read_only_enforcement: provider`. The reason is the permiss
 | `Calendars.Read` | Delegated (Microsoft Graph) | Read the signed-in user's calendars and events. **No create, change, delete, accept or decline.** |
 | `offline_access`, `openid`, `profile` | Delegated | The refresh token and the identity of the signed-in user; no access to data. `msal` adds these itself. |
 
-A token that carries only these cannot write: Graph refuses a write with `403`, whatever the gate does. The gate asks for `Calendars.Read` and nothing else (`READ_SCOPES` in `src/glovebox/o365.py`), and sends nothing but `GET` requests to Graph. As a second check, a token whose reported scopes include anything that could change a calendar (`ReadWrite`, `Write`, `Send`, `Manage`, `FullControl`, `Delete`, `Create`) is refused: `glovebox o365 login` does not save it, and the gate reports the account `blocked` instead of using it.
+A token that carries only these cannot write: Graph refuses a write with `403`, whatever the gate does. The gate asks for `Calendars.Read` and nothing else (`CALENDAR_SCOPES` in `src/glovebox/o365.py`), and sends nothing but `GET` requests to Graph. As a second check, shared with the mail source, a token is used only if every permission it carries is a sign-in scope or a read permission (`Calendars.ReadWrite`, `Mail.Send` and the like are not): `glovebox o365-login` does not save such a login, and the gate reports the account `blocked` instead of using it.
 
 What this does not cover: the gate's host holds a refresh token that can read this calendar until it is revoked, and the file it lives in is protected only by its mode and the host (ADR 0004). Revoke it in the Microsoft account's app permissions, or by removing the app's consent in Entra, if the host is lost.
 
@@ -54,14 +54,14 @@ Withdrawing consent later has the same effect on a running gate: the next refres
 ### 2. Sign in, on the gateway host, as the gateway's user
 
 ```
-.venv/bin/glovebox o365 login \
-  --credentials ~/glovebox-secrets/work-o365.json \
+.venv/bin/glovebox o365-login --calendar \
+  --credentials ~/glovebox-secrets/work-o365-calendar.json \
   --client-id <Application (client) ID> \
-  --tenant-id <Directory (tenant) ID> \
+  --tenant <Directory (tenant) ID or domain> \
   --timezone Europe/Berlin
 ```
 
-The command prints a short code and an address. Open the address in a browser signed in as the work account, enter the code and approve. It then writes the credentials file, mode `0600`, in a directory only the gateway's user may use. Run it again to sign in anew, for example after consent was withdrawn and granted again. If the sign-in would grant a write permission, nothing is saved and the command says so.
+The command prints a short code and an address. Open the address in a browser signed in as the work account, enter the code and approve. It then writes the credentials file, mode `0600`, in a directory only the gateway's user may use. Run it again to sign in anew, for example after consent was withdrawn and granted again. If the sign-in would grant a permission that could write, nothing is saved and the command says so. Without `--calendar` the same command signs in for the mail source (`docs/o365.md`), with a login of its own: a calendar account and a mail account each have their own credentials file. `--tenant` defaults to `organizations`; `--authority` takes a full authority URL instead (a sovereign cloud).
 
 `--timezone` is the calendar's IANA time zone (default `UTC`). It tells Graph which zone to answer in for all-day events (timed events are always read in UTC), and it is where an all-day event's midnights are: an all-day event spans local midnights in that zone, so it is 23 or 25 hours long on a daylight-saving change. Use the zone the work calendar is set to in Outlook.
 
@@ -76,7 +76,7 @@ The command prints a short code and an address. Open the address in a browser si
 
 `--source` is the https address of Graph (national clouds have their own); the gate refuses any other source for this kind, and refuses a credentials file that holds no sign-in or an unusable time zone, or that is open to group or others. Include the private calendar's account in `token issue` to give an agent both calendars in one call.
 
-The credentials file is a JSON object: `client_id`, `tenant_id`, `timezone`, the `token_cache` that `msal` keeps (the refresh token is in it) and, only for a national cloud, an `authority` that replaces `https://login.microsoftonline.com/<tenant>`. The gate rewrites the file when a refresh rotates the token cache, atomically and keeping mode `0600`; the gateway's user therefore needs write access to its directory. If the write fails the sync still succeeds and a fixed warning is logged.
+The credentials file is a JSON object: `client_id`, `authority` (an https URL, `https://login.microsoftonline.com/<tenant>` unless you gave another), `timezone` and the `token_cache` that `msal` keeps (the refresh token is in it). The gate rewrites the file when a refresh rotates the token cache, atomically and keeping mode `0600`; the gateway's user therefore needs write access to its directory. If the write fails the sync still succeeds and a fixed warning is logged.
 
 ## What is served
 
