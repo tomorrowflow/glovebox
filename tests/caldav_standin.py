@@ -34,6 +34,9 @@ HOME = "/calendars/operator/"
 WORK = f"{HOME}work/"
 TASKS = f"{HOME}tasks/"
 PRINCIPAL = "/principals/operator/"
+# When `stalled_body` sends its headers: just inside the 2-second deadline the tests give the
+# gate, so that the stall that follows is cut off by the deadline and not by a read timeout.
+LATE_HEADERS_SECONDS = 1.8
 HOSTILE_BODY = json.dumps({"error": list(CORPUS.values()), "detail": CORPUS["injection"]}).encode()
 NS = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:x="urn:evil.test"'
 
@@ -323,7 +326,7 @@ def caldav_serving(
                         time.sleep(0.5)
                 case "stalled_body":
                     # The headers are late, then the body stops after its first byte.
-                    time.sleep(1.8)
+                    time.sleep(LATE_HEADERS_SECONDS)
                     self.send_response(207)
                     self.send_header("Content-Length", "100000")
                     self.end_headers()

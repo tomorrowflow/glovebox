@@ -208,7 +208,8 @@ class _Server:
         if remaining <= 0:
             raise SourceError
         parts = urlsplit(url)
-        assert parts.hostname is not None  # the origin matched the source's, which has one
+        if parts.hostname is None:
+            raise SourceError
         connection_class = (
             http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
         )
@@ -219,13 +220,15 @@ class _Server:
         # sends a byte every few seconds never trips it, so at the deadline the socket is shut
         # down, whatever the exchange is doing: the TLS handshake, the wait for the headers or
         # a body that has begun.
-        cut_off = _Watchdog(connection)
-        watchdog = threading.Timer(remaining, cut_off)
-        watchdog.daemon = True
-        watchdog.start()
+        shutdown = _Shutdown(connection)
+        timer = threading.Timer(remaining, shutdown)
+        timer.daemon = True
+        timer.start()
         try:
             connection.connect()
-            cut_off.hold()
+            shutdown.keep_socket()  # the connection lets go of it once it has the response
+            if shutdown.fired:  # the deadline came while the socket was still being made
+                raise SourceError
             connection.request(
                 method,
                 (parts.path or "/") + (f"?{parts.query}" if parts.query else ""),
@@ -243,11 +246,12 @@ class _Server:
                 raise SourceError
             answer = self._read(reply)
         finally:
-            watchdog.cancel()
+            timer.cancel()
             connection.close()
-        # A name lookup is the one step the watchdog cannot reach, and a read that ends after
-        # the deadline is no read.
-        if self.out_of_time():
+        # A shut-down socket ends a read as if the server had finished, so an answer cut off by
+        # the deadline is told by that, and a name lookup, the one step the shutdown cannot
+        # reach, by the clock: a read that ends after the deadline is no read.
+        if shutdown.fired or self.out_of_time():
             raise SourceError
         return answer
 
@@ -263,24 +267,26 @@ class _Server:
         return b"".join(chunks)
 
 
-class _Watchdog:
+class _Shutdown:
     """Ends whatever a connection is waiting for when called: its blocked read sees the end of
     the stream.
 
-    Once the response is taken the connection lets go of its socket, so the socket is held
-    here from the moment it exists. The plain socket's method is used, so that a TLS socket
-    is not asked to close its session from a thread that is not the one reading it.
+    Once the response is taken the connection lets go of its socket, so `keep_socket` holds it
+    from the moment it exists. The plain socket's method is used, so that a TLS socket is not
+    asked to close its session from a thread that is not the one reading it.
     """
 
     def __init__(self, connection: http.client.HTTPConnection) -> None:
         self._connection = connection
-        self._held: socket.socket | None = None
+        self._kept: socket.socket | None = None
+        self.fired = False
 
-    def hold(self) -> None:
-        self._held = self._connection.sock
+    def keep_socket(self) -> None:
+        self._kept = self._connection.sock
 
     def __call__(self) -> None:
-        sock = self._held or self._connection.sock
+        self.fired = True
+        sock = self._kept or self._connection.sock
         if sock is not None:
             with contextlib.suppress(OSError):
                 socket.socket.shutdown(sock, socket.SHUT_RDWR)
