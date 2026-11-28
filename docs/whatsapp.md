@@ -1,34 +1,46 @@
 # Source: WhatsApp
 
-The `whatsapp` source serves the operator's received WhatsApp messages as messenger items: handles and permitted fields only, the rolling 30 days, read-only (ADR 0003, ticket 20). It is implemented and tested against the test tier's HTTP stand-in and a synthetic bridge store. **It has not been run against a real bridge or a paired account: that is the operator's acceptance run below, and until it passes the source is not delivered** (ADR 0003: a stand-in never counts as delivering a source). **The research below was not re-checked against live sources when this was written** (see "Research status"), so check it before pairing.
+The `whatsapp` source serves the operator's received WhatsApp messages as messenger items: handles and permitted fields only, the rolling 30 days, read-only (ADR 0003, ticket 20). It is implemented and tested against the test tier's HTTP stand-in and a synthetic bridge store. **It has not been run against a real bridge or a paired account: that is the operator's acceptance run below, and until it passes the source is not delivered** (ADR 0003: a stand-in never counts as delivering a source). **The bridge the reader targets today is not a maintained one** (see "Research status", sourced on 2026-11-28): the reader is fixture-tested against the table layout of `lharries/whatsapp-mcp`, whose last release is from April 2025, and the maintained candidate, `wacli`, has a different schema and needs its own reader. Live delivery is unproven and the first ticket checkbox (a maintained bridge) is not yet met. Do not pair yet.
 
 ## The access method, and why
 
-WhatsApp has no read API for a personal account. The only route is a **linked device**: a program that pairs with the operator's phone the way WhatsApp Web does (Settings, Linked devices, scan a QR code) and then receives the account's messages. The gate does not speak the WhatsApp protocol itself. A maintained bridge does, keeps its history in SQLite, and the gate reads that history read-only.
-
-| Option | Verdict |
-|---|---|
-| **A bridge on `whatsmeow`, read through its SQLite store** (chosen; the layout of `lharries/whatsapp-mcp`'s Go bridge) | [whatsmeow](https://github.com/tulir/whatsmeow) (Go, MPL-2.0) is the library behind several bridges, among them mautrix-whatsapp, so it is the best-kept unofficial implementation known to the author. The `lharries/whatsapp-mcp` bridge (MIT) on top of it writes `messages.db` (chats and messages) and `whatsapp.db` (the whatsmeow session) into one directory. The gate opens both files read-only and calls **no bridge operation at all**: not its REST API (which has a send endpoint), not its sockets. The cost: the bridge is a small hobby project, its table layout is not a versioned interface, and the bridge process itself holds a session that could send. |
-| The same bridge's REST API or its MCP server | Has `send` operations next to the read ones, and no read-only credential. Not adopted: a read-only gate that calls an API with write endpoints is one bug away from sending. |
-| `mautrix-whatsapp` | A Matrix bridge (AGPL) that needs a Matrix homeserver; it would add a second system and keep message bodies in it. Not adopted. |
-| A CLI built on whatsmeow (for example `steipete/wacli`) | Syncs a local store and can also send. Its schema was not known to the author, so no reader was written for it. A reasonable alternative if its store is mapped in `whatsappdb.py`. |
-| Baileys (TypeScript) | Same class as whatsmeow, a library and not a store; it would need a bridge program written here. Not adopted. |
-| WhatsApp Business Cloud API | For business numbers, delivers webhooks to the business and has no history of a personal account. Not usable. |
-
-**Any of these is an unofficial client of WhatsApp.** The risk to the operator's account is the account's, not the gate's:
-
-- WhatsApp's terms do not allow unofficial clients or automation, and accounts that use them can be restricted or banned, temporarily or for good. A linked device that only receives is the quietest use, and the risk is not zero. Pair the number only if losing it is acceptable (a second number is the safe choice).
-- The bridge appears in the phone's Linked devices list. WhatsApp signs a linked device out after the primary phone has been offline for a long time (documented by WhatsApp as about 14 days); the session is then lost and the account is `blocked` until the operator pairs again.
-- Neither whatsmeow nor the bridge sends a read receipt on its own: marking a chat read is an explicit call. The acceptance run checks this on the sender's phone instead of assuming it.
+WhatsApp has no read API for a personal account. The only route is a **linked device**: a program that pairs with the operator's phone the way WhatsApp Web does (Settings, Linked devices, scan a QR code) and then receives the account's messages. The gate does not speak the WhatsApp protocol itself. A bridge does, keeps its history in SQLite, and the gate reads that history read-only without calling the bridge.
 
 ### Research status
 
-Web access was not available while this was built, so the points above come from the author's earlier knowledge of these projects, **not** from release pages or commit logs checked on the day. For `whatsmeow`, `whatsapp-mcp` and any CLI considered, check before pairing: the date of the latest release or commit, whether open issues report logouts or bans, the license, and the bridge's table layout (below). Record what you find next to the acceptance result. If the layout differs, only `whatsappdb.py` changes: its two queries and two table names are all of it.
+Sourced on 2026-11-28 from GitHub and WhatsApp's own pages (release pages, commit logs, source at the pinned revisions, open issues). Nothing was paired and no account, credential or message was touched. Dates are the days the pages showed; check them again before relying on them.
+
+| Option | Maintenance (checked 2026-11-28) | Fit and verdict |
+|---|---|---|
+| [`lharries/whatsapp-mcp`](https://github.com/lharries/whatsapp-mcp) (MIT), Go bridge on whatsmeow | Last release v0.0.1, 2025-04-06; HEAD `7d6a06d`, 2025-07-13, a README change only. Its [`go.mod`](https://github.com/lharries/whatsapp-mcp/blob/7d6a06d/whatsapp-bridge/go.mod) pins a whatsmeow from 2025-03-18. Open [maintenance request #220](https://github.com/lharries/whatsapp-mcp/issues/220) and [dependency report #109](https://github.com/lharries/whatsapp-mcp/issues/109). | **The layout the reader targets today, and not a maintained bridge.** Its [source](https://github.com/lharries/whatsapp-mcp/blob/7d6a06d/whatsapp-bridge/main.go) confirms `store/messages.db` (`messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type, ...)`) and `store/whatsapp.db`. It does not meet the ticket's "maintained bridge" requirement, so it stays the fixture layout and is not recommended for live pairing. The bridge also logs message content and serves unauthenticated send and download endpoints on an all-interface bind ([#215](https://github.com/lharries/whatsapp-mcp/issues/215)); a read-only Glovebox connection does not contain the bridge process. |
+| [`steipete/wacli`](https://github.com/steipete/wacli) (MIT), Go CLI on whatsmeow | Release [v0.26.1](https://github.com/steipete/wacli/releases/tag/v0.26.1), 2026-11-16; HEAD `81ae2b4`, 2026-11-21. | **The recommended candidate for a version-pinned adapter; not adopted in this change.** Its [versioned integration docs](https://github.com/steipete/wacli/blob/v0.26.1/docs/integrations.md) give an explicit read-only SQLite path: `wacli.db` plus a separately held `session.db`. Its `messages` use `msg_id`, a Unix `ts` and `display_text`, so it is not drop-in. A reader would need the schema mapped, the send and state commands and the session keys kept out of the reader, and narrow evidence of logout and freshness. That is a new runtime dependency and a change to what the gate trusts, so it needs the operator's decision first. |
+| [whatsmeow](https://github.com/tulir/whatsmeow) (MPL-2.0), the library | Active: HEAD `3fe87b2`, 2026-11-27; no GitHub release. | The library under the bridges above. Its activity does not update the binaries built on an older pin. |
+| [`mautrix-whatsapp`](https://github.com/mautrix/whatsapp) (AGPL-3.0) | v0.2611.0, 2026-11-16; HEAD 2026-11-27. | Maintained, but needs Matrix infrastructure and keeps message history there. Not adopted. |
+| [Baileys](https://github.com/WhiskeySockets/Baileys) (MIT), TypeScript | v7.0.0-rc14, 2026-07-29; HEAD 2026-11-13. | A library, not a ready-made local mirror; a bridge would have to be written here. Not adopted. |
+| [WhatsApp Business Cloud API](https://developers.facebook.com/docs/whatsapp/cloud-api/overview) | n/a | For business numbers and webhooks; no history of a personal account. Not usable. |
+| The bridge's own REST API or MCP server | n/a | Has `send` next to the reads and no read-only credential. Never called by the gate. |
+
+Unresolved:
+
+- **No maintained bridge is wired up.** Adopting `wacli` needs the reader above and the operator's go-ahead. Until then the source is fixture-tested only.
+- **History coverage, read receipts and logout behavior are untested on a real account.** Only an operator-authorized run on a nonessential number can verify them (see "Acceptance").
+- **Whether the `wacli` session or health data can show a logout** without reading session keys is not established.
+
+### Account risk
+
+Any of these is an unofficial client of WhatsApp, and the risk to the account is the operator's, not the gate's:
+
+- [WhatsApp's linked-device guidance](https://faq.whatsapp.com/378279804439436) says a linked device is logged out if the primary device has not been used for 14 days, and warns that linking an unofficial app or site may result in a temporary or permanent ban. The [EEA terms](https://www.whatsapp.com/legal/terms-of-service-eea) restrict unauthorized use and collection of data and reverse engineering. **Read-only ingestion is not an exemption**, and no reliable ban rate exists. The whatsmeow reports [#1203](https://github.com/tulir/whatsmeow/issues/1203) (a 401 logout) and [#810](https://github.com/tulir/whatsmeow/issues/810) (account warnings) are anecdotes, not a probability.
+- Pair only a number whose loss is acceptable, and only once the operator has authorized the run.
+- The bridge appears in the phone's Linked devices list. After a logout, or the 14 days, the account is `blocked` until the operator pairs again.
+- Whether a bridge sends a read receipt is not established by this research: marking a chat read is an explicit call in whatsmeow, but the acceptance run checks the sender's phone instead of assuming it.
 
 ### The layout the gate expects
 
-- `<store>/whatsapp.db` has a table `whatsmeow_device`. A row means a paired device; the whatsmeow store deletes it on logout. No row, a missing file or an unreadable one is **`blocked`**. A file without that table is a layout the gate does not know: `stale`.
-- `<store>/messages.db` has `messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type, ...)`. `timestamp` is the text the Go SQLite driver writes for a `time.Time` (`2026-01-05 18:00:00.123456789+01:00`); a time with no offset is not understood and the message is skipped and counted.
+Fixture-tested against the `lharries/whatsapp-mcp` layout; live delivery is unproven. If the real bridge differs, only `whatsappdb.py` changes: its queries and two table names are all of it.
+
+- `<store>/whatsapp.db` has a table `whatsmeow_device`. A row means a paired device. The pinned whatsmeow [logout handler](https://github.com/tulir/whatsmeow/blob/06705625cf82/connectionevents.go) deletes the session on device removal or a recognized logout, and its [SQL store](https://github.com/tulir/whatsmeow/blob/06705625cf82/store/sqlstore/container.go) deletes the `whatsmeow_device` row. No row, a missing file or an unreadable one is **`blocked`**. A file without that table is a layout the gate does not know: `stale`. **A row is stored credentials, not proof of liveness**: a bridge that is stopped or disconnected keeps it, and the gate then sees only silence (below). The history database is separate and survives a logout.
+- `<store>/messages.db` has `messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type, ...)`. `timestamp` is the text the Go SQLite driver writes for a `time.Time` (`2026-01-05 18:00:00.123456789+01:00`; [driver v1.14.24](https://github.com/mattn/go-sqlite3/blob/v1.14.24/sqlite3.go) binds it as text with a numeric offset); a time with no offset is not understood and the message is skipped and counted.
 
 ## What an item is
 
@@ -46,7 +58,7 @@ Every account entry reports `read_only_enforcement`. For WhatsApp it is **`gatew
 - The gate has no write tool and exposes no operation that sends, reacts, deletes, marks read or pairs (ADR 0003). Pairing is not an MCP operation or a `glovebox` command: it is done on the bridge itself.
 - The gate never connects to the bridge. It opens two files with `chatdb.open_read_only`: `mode=ro`, `query_only`, and an authorizer that refuses everything except reading, so an `UPDATE`, `ATTACH`, `PRAGMA` or schema change fails inside SQLite. A test attempts each of them on both files, and another checks that the files are byte-identical after reads.
 - With an `http(s)` source (the test tier's stand-in, or a bridge on another host) the gate makes one request, `GET` of the configured location, and no other method; a test records every request the stand-in receives and asserts that. A source on another host needs `--credentials` (a file holding its bearer token, mode `0600`, sent only over https), as for iMessage.
-- **The bridge session could write.** Agents cannot reach it: they run as other Linux users, possibly on other hosts, and reach only the gate's MCP endpoint with an agent token. Keep the bridge's REST port, if it has one, bound to loopback or off, and never expose it. Anything that can run as the gate's or the bridge's user can send as the operator; that is outside what the gate claims (ADR 0001).
+- **The bridge session could write.** Agents cannot reach it: they run as other Linux users, possibly on other hosts, and reach only the gate's MCP endpoint with an agent token. Keep the bridge's REST port, if it has one, bound to loopback or off, and never expose it: the `lharries/whatsapp-mcp` bridge binds all interfaces and serves send and download without authentication ([#215](https://github.com/lharries/whatsapp-mcp/issues/215)), and it logs message content, so its logs are as sensitive as its store. Anything that can run as the gate's or the bridge's user can send as the operator; that is outside what the gate claims (ADR 0001).
 
 ## Freshness: a lost session is never an empty result
 
@@ -76,7 +88,7 @@ The tests (`tests/test_whatsapp.py`) drive it with a real MCP client: the mappin
 
 Run once at merge, as the gate's user on the gate's host, **in an isolated gate: a scratch database, another port, and a checkout of your own. Not the shared test tier and not the production install.** If pairing is not possible, record the source as `blocked` with the reason; the ticket then closes as blocked, not as delivered.
 
-1. **Choose and record the bridge** (see "Research status": release date, license, layout). Build and run it as the gate's user, following its own README, with its store in a `0700` directory.
+1. **Decide on the bridge first.** "Research status" recommends a version-pinned `wacli` and not `lharries/whatsapp-mcp`, and the reader does not read `wacli`'s schema yet, so do not pair until the operator has chosen and the matching reader exists. Use a nonessential number, authorized by you. Record the bridge version and its date next to the result. Build and run it as the gate's user, following its own README, with its store in a `0700` directory.
 2. **Pair** the phone: Settings, Linked devices, scan the QR code the bridge prints. Pairing happens on the bridge; the gate has no part in it. Leave the bridge running. Then check the layout the gate expects, read-only: `sqlite3 -readonly <store>/whatsapp.db "select count(*) from whatsmeow_device"` prints `1` (or more), and `sqlite3 -readonly <store>/messages.db ".schema messages"` shows the columns of "The layout the gate expects". If either differs, stop: `whatsappdb.py` needs the real layout first.
 3. **An isolated gate** on a free port with a scratch database:
 
