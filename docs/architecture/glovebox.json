@@ -1,7 +1,7 @@
 {
   "type": "architecture",
   "title": "src/glovebox",
-  "subtitle": "The gate: operator-issued agent tokens, eight read tools for items and calendars, mail, messenger, iMessage, calendar, Office 365 and mailbox.org IMAP sources, SQLite store, output validator",
+  "subtitle": "The gate: agent tokens, eight read tools, mail, messenger, iMessage, calendar, Office 365 and mailbox.org IMAP sources, SQLite store, output validator",
   "dir": "LR",
   "motion": "trace",
   "nodes": [
@@ -11,7 +11,7 @@
     {"id": "mcp", "label": "MCP Server", "sub": "server.py, tools per token", "row": 0, "col": 3},
     {"id": "tool", "label": "ReadTool", "sub": "accounts, items, topics, calendar", "focal": true, "row": 0, "col": 4},
     {"id": "main", "label": "main()", "sub": "__main__.py, serve or operator commands", "row": 1, "col": 1},
-    {"id": "source", "label": "Sources", "sub": "sources.py, calendars.py, o365.py, imapmail.py; stand-ins, local file, Graph or IMAP", "kind": "external", "row": 1, "col": 3},
+    {"id": "source", "label": "Sources", "sub": "sources.py, calendars.py, o365.py, imapmail.py", "kind": "external", "row": 1, "col": 3},
     {"id": "store", "label": "SQLite store", "sub": "handles, items, events, classifications, tokens", "row": 1, "col": 4},
     {"id": "validator", "label": "Output validator", "sub": "output.py release()", "row": 2, "col": 4}
   ],
