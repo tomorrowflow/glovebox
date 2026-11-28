@@ -96,7 +96,7 @@ Each is a fixed class; nothing an upstream said reaches a response, a log or an 
 | Graph answers `401` or `403` | `blocked` |
 | The token reports a scope that could write | `blocked` |
 | Sign-in service or Graph unreachable, `429` (throttling), `5xx`, a timeout, an answer that is not JSON or not the shape of a `calendarView` page, a next-page link to any other host, more than 100 pages | `stale`, with the last successful sync time kept |
-| Individual events that cannot be understood | `incomplete`, with a capped count |
+| Individual events that cannot be understood | `incomplete`, with a capped count; availability is `unknown`, not `free`, where no event holds the time |
 
 A `stale`, `blocked` or `incomplete` account is never answered as an empty calendar: the calendar tools return the fixed outage error with each account's status, and the account is `current` again at the next successful sync, with no operator action. A next-page link is followed only if it is on the same host as the source, so the access token is never sent elsewhere.
 

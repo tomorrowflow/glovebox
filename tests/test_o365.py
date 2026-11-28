@@ -891,7 +891,7 @@ async def test_events_that_cannot_be_understood_are_skipped_and_counted(
         graph_event("no end", "2026-01-12T00:00:00", "2026-01-13T00:00:00", BERLIN, isAllDay=True)
         | {"end": None},
     ],
-    ids=["not an object", "flag is not a boolean", "no end"],
+    ids=["not an object", "flag is not a boolean", "all-day event with no end (a failed parse)"],
 )
 async def test_an_entry_only_the_zone_view_shows_makes_the_calendar_incomplete_not_free(
     start_gate: GateStarter,
