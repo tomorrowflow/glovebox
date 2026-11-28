@@ -321,6 +321,7 @@ async def test_recurring_all_day_and_answered_events_become_busy_and_free_time(
         | {"showAs": "unknown"},
         # An all-day event in the UTC view is not read from it: its dates are the calendar's.
         graph_event("holiday", "2026-03-28T23:00:00", "2026-03-29T22:00:00", isAllDay=True),
+        graph_event("timed", "2026-01-21T08:00:00", "2026-01-21T09:00:00"),
     ]
     graph.script.events_in_zone[berlin] = [
         # All day on the day Berlin changes to summer time: 23 hours, between local midnights.
@@ -346,12 +347,13 @@ async def test_recurring_all_day_and_answered_events_become_busy_and_free_time(
     # Timed events are asked for in UTC, all-day ones in the calendar's own zone.
     assert preferred_zones(graph) == ["UTC", berlin]
     by_start = {e["start"]: e for e in listed}
-    assert len(listed) == 10
+    assert len(listed) == 11
     assert [s for s in by_start if s.startswith("2026-01-12") or s.startswith("2026-01-26")] == [
         "2026-01-12T08:00Z",
         "2026-01-26T08:00Z",
     ]
-    assert "2026-01-21T08:00Z" not in by_start
+    # Read from the UTC view; the zone view's copy of it is passed over, not read again.
+    assert [e["start"] for e in listed].count("2026-01-21T08:00Z") == 1
     holiday = by_start["2026-03-28T23:00Z"]
     assert (holiday["end"], holiday["all_day"], holiday["busy_status"]) == (
         "2026-03-29T22:00Z",
@@ -948,6 +950,87 @@ async def test_an_entry_both_views_show_is_counted_once(
 
     assert entry_of(berlin)["skipped_items"] == "1"
     assert entry_of(utc)["skipped_items"] == "1"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("in_utc", "in_zone"),
+    [
+        # A meeting added after the UTC view was read: in the zone view only, and timed, so its
+        # local time is not read as an instant.
+        ([], [graph_event("late", "2026-01-12T11:00:00", "2026-01-12T12:00:00", BERLIN)]),
+        # An all-day event removed after the UTC view was read: in the UTC view only.
+        (
+            [graph_event("gone", "2026-01-12T00:00:00", "2026-01-13T00:00:00", isAllDay=True)],
+            [],
+        ),
+    ],
+    ids=["timed event only in the zone view", "all-day event only in the UTC view"],
+)
+async def test_an_entry_one_view_shows_that_the_other_has_not_leaves_time_unknown_not_free(
+    start_gate: GateStarter,
+    tmp_path: Path,
+    graph: GraphStandIn,
+    signed_in: Path,
+    certificate: Path,
+    in_utc: list[object],
+    in_zone: list[object],
+) -> None:
+    graph.script.events = in_utc
+    graph.script.events_in_zone[BERLIN] = in_zone
+    with work_gate(start_gate, tmp_path, graph, signed_in, certificate, edit=in_berlin) as (
+        gate,
+        _,
+    ):
+        async with agent_client(gate) as client:
+            availability = await call(client, AVAILABILITY_TOOL, **DAY)
+
+    # The answer is a successful one that says it is incomplete; see the failure table in the
+    # documentation for how that differs from an outage.
+    assert availability["error"] == "none"
+    assert (entry_of(availability)["status"], entry_of(availability)["skipped_items"]) == (
+        "incomplete",
+        "1",
+    )
+    assert "free" not in {w["state"] for w in availability["windows"]}
+
+
+@pytest.mark.anyio
+async def test_entries_each_view_has_as_its_own_kind_are_read_and_late_ones_are_kept(
+    start_gate: GateStarter,
+    tmp_path: Path,
+    graph: GraphStandIn,
+    signed_in: Path,
+    certificate: Path,
+) -> None:
+    graph.script.events = [
+        graph_event("meeting", "2026-01-12T09:00:00", "2026-01-12T10:00:00"),
+        graph_event("day", "2026-01-13T00:00:00", "2026-01-14T00:00:00", isAllDay=True),
+        # Deleted before the zone view was read: it is read, as the UTC view gave it.
+        graph_event("cancelled", "2026-01-12T14:00:00", "2026-01-12T15:00:00"),
+    ]
+    graph.script.events_in_zone[BERLIN] = [
+        graph_event("meeting", "2026-01-12T10:00:00", "2026-01-12T11:00:00", BERLIN),
+        graph_event("day", "2026-01-13T00:00:00", "2026-01-14T00:00:00", BERLIN, isAllDay=True),
+        # Added before the zone view was read: it is read, as the zone view gave it.
+        graph_event(
+            "late-day", "2026-01-15T00:00:00", "2026-01-16T00:00:00", BERLIN, isAllDay=True
+        ),
+    ]
+    with work_gate(start_gate, tmp_path, graph, signed_in, certificate, edit=in_berlin) as (
+        gate,
+        _,
+    ):
+        async with agent_client(gate) as client:
+            result = await call(client, EVENTS_TOOL)
+
+    assert (entry_of(result)["status"], entry_of(result)["skipped_items"]) == ("current", "0")
+    assert [(e["start"], e["all_day"]) for e in result["events"]] == [
+        ("2026-01-12T09:00Z", False),
+        ("2026-01-12T14:00Z", False),
+        ("2026-01-12T23:00Z", True),
+        ("2026-01-14T23:00Z", True),
+    ]
 
 
 @pytest.mark.anyio

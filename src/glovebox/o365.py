@@ -235,22 +235,37 @@ class O365CalendarSource:
         events: list[SourceEvent] = []
         failed = 0
         unreadable: list[int] = []
+        read_as: list[set[str]] = []  # per view, the IDs of the entries read as that view's kind
+        passed_over: list[set[str]] = []  # per view, the IDs of the other kind's entries
         for all_day, raws in ((False, in_utc), (True, in_zone)):
             unreadable.append(0)
+            read_as.append(set())
+            passed_over.append(set())
             for raw in raws:
-                if not isinstance(raw, Mapping) or (flag := all_day_flag(raw)) is None:
+                entry_id = raw.get("id") if isinstance(raw, Mapping) else None
+                if (
+                    not isinstance(raw, Mapping)
+                    or not isinstance(entry_id, str)
+                    or (flag := all_day_flag(raw)) is None
+                ):
                     unreadable[-1] += 1
                     continue
                 if flag != all_day:
+                    passed_over[-1].add(entry_id)
                     continue
+                read_as[-1].add(entry_id)
                 event = parse_event(raw, zone, all_day)
                 if event is None:
                     failed += 1
                 elif clip_to_look_ahead(event.start, event.end, now) is not None:
                     events.append(event)
         # Both views list the same entries, so an entry of no known kind is one entry however
-        # many views show it, and still counts if only the zone view does.
-        skipped = failed + max(unreadable)
+        # many views show it, and still counts if only the zone view does. The views are read
+        # one after the other, so an entry may be in one only: a timed event passed over in the
+        # zone view, or an all-day one in the UTC view, that the other view does not have as
+        # that kind was never read, and its time is not known.
+        unmatched = (passed_over[1] - read_as[0]) | (passed_over[0] - read_as[1])
+        skipped = failed + max(unreadable) + len(unmatched)
         return SourceCalendar(
             events=identified(events),
             skipped=skipped,
