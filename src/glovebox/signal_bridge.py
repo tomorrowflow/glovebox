@@ -7,7 +7,7 @@ messenger document of `glovebox.sources.parse_conversations`. It holds the raw t
 session that could send (ADR 0004, 0005): agents never reach it, the gate asks it with GET only,
 and the bridge itself writes exactly one kind of request to `signal-cli`, the read-only
 `listDevices` query that proves the session is still linked (`PROBE_METHOD`); it sends no
-message, reaction, receipt or deletion and changes no state.
+message, reaction, receipt or deletion and changes nothing on Signal's side.
 
     python -m glovebox.signal_bridge link --device-name Glovebox   # operator, once: pairing
     python -m glovebox.signal_bridge serve --account +49... --token-file FILE
@@ -47,10 +47,11 @@ RESTART_DELAY_SECONDS: Final = 5.0
 TICK_SECONDS: Final = 0.1
 # A quiet account looks the same as a revoked session from the outside, so the bridge asks
 # signal-cli, which asks Signal's server, for the account's linked devices: a read that changes
-# nothing and fails for a device that is no longer linked. The account is served only while a
-# probe has succeeded within three intervals.
+# nothing on Signal's side and fails for a device that is no longer linked. The account is
+# served only while a probe has succeeded within PROBE_VALID_INTERVALS intervals.
 PROBE_METHOD: Final = "listDevices"
 PROBE_INTERVAL: Final = timedelta(minutes=5)
+PROBE_VALID_INTERVALS: Final = 3
 # How often expired messages are dropped from the history, whatever else is happening.
 PRUNE_INTERVAL_SECONDS: Final = 60.0
 # What signal-cli says, in lower case, when the account is no longer a linked device.
@@ -62,6 +63,12 @@ SESSION_LOST_MARKERS: Final = (
 )
 
 Clock = Callable[[], datetime]
+
+
+def says_session_lost(text: str) -> bool:
+    """Whether something signal-cli said means the account is no longer a linked device."""
+    lowered = text.lower()
+    return any(marker in lowered for marker in SESSION_LOST_MARKERS)
 
 
 @dataclass(frozen=True)
@@ -240,7 +247,8 @@ class Bridge:
     def verified(self) -> bool:
         """Whether a probe has succeeded recently enough to say the session is linked."""
         at = self._verified_at
-        return at is not None and time.monotonic() - at < 3 * self.probe_interval.total_seconds()
+        valid_for = PROBE_VALID_INTERVALS * self.probe_interval.total_seconds()
+        return at is not None and time.monotonic() - at < valid_for
 
     def restart(self) -> None:
         """A new signal-cli run: nothing it said before counts until its own probe answers."""
@@ -269,9 +277,7 @@ class Bridge:
         if error is None and isinstance(answer.get("result"), list):
             self._verified_at = time.monotonic()
             self.lost = False
-        elif error is not None and any(
-            m in json.dumps(error).lower() for m in SESSION_LOST_MARKERS
-        ):
+        elif error is not None and says_session_lost(json.dumps(error)):
             self.lost = True
 
     def linked(self) -> bool:
@@ -375,16 +381,20 @@ def pump_stdout(stream: IO[str], bridge: Bridge) -> None:
 def watch_stderr(stream: IO[str], bridge: Bridge) -> None:
     """Note that the session is gone; the text itself is dropped."""
     for line in stream:
-        if any(marker in line.lower() for marker in SESSION_LOST_MARKERS):
+        if says_session_lost(line):
             bridge.lost = True
 
 
 def housekeeping(bridge: Bridge, stop: threading.Event, interval: float) -> None:
     """Drop expired messages from the history at once (a restart after a long stop clears what
     expired meanwhile) and then every `interval`, so that no text stays on disk past its time
-    because nothing arrived and nothing was read."""
+    because nothing arrived and nothing was read. A failed pass (a full disk, a locked file)
+    is tried again at the next one: this thread is what enforces the retention."""
     while True:
-        bridge.prune()
+        try:
+            bridge.prune()
+        except sqlite3.Error:
+            pass
         if stop.wait(interval):
             return
 

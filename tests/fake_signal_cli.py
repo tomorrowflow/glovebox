@@ -23,7 +23,9 @@ def answer(directory: Path, request: object) -> None:
     session is gone), `offline` (an error that says nothing of the session) or `silent`."""
     if not isinstance(request, dict) or request.get("method") != "listDevices":
         return
-    mode = (directory / "probe").read_text().strip() if (directory / "probe").exists() else "ok"
+    # A file being rewritten reads as empty for a moment: that is the default too.
+    setting = directory / "probe"
+    mode = (setting.read_text().strip() if setting.exists() else "") or "ok"
     reply: dict[str, object] = {"jsonrpc": "2.0", "id": request.get("id")}
     if mode == "ok":
         reply["result"] = [{"id": 1, "name": "primary"}]

@@ -7,6 +7,7 @@ reads it as a `signal` account. What a real signal-cli prints and a real Signal 
 checked by the operator (docs/signal.md). One fault at a time.
 """
 
+import io
 import json
 import sqlite3
 import stat
@@ -264,7 +265,8 @@ def fake_signal_cli(tmp_path: Path, state: Path) -> Path:
 @contextmanager
 def running_bridge(tmp_path: Path, *, linked: bool = True, probe: str = "ok") -> Iterator[Running]:
     """The real bridge over the signal-cli stand-in, whose answer to the session probe is
-    `probe` (see tests/fake_signal_cli.py); the probe runs every second."""
+    `probe` (see tests/fake_signal_cli.py); the probe runs every two seconds
+    (so a good one is valid for six)."""
     data = private_directory(tmp_path / "data")
     config = private_directory(data / "signal-cli")
     fake = tmp_path / "fake"
@@ -277,7 +279,7 @@ def running_bridge(tmp_path: Path, *, linked: bool = True, probe: str = "ok") ->
         )
     clock = Clock()
     history = History(data / "history.db")
-    bridge = Bridge(ACCOUNT, config, history, clock, probe_interval=timedelta(seconds=1))
+    bridge = Bridge(ACCOUNT, config, history, clock, probe_interval=timedelta(seconds=2))
     stop = threading.Event()
     command = signal_bridge.signal_cli_command(str(wrapper), config, ACCOUNT)
     threads = [
@@ -356,9 +358,8 @@ async def test_the_bridge_writes_signal_cli_only_the_read_only_session_probe(
                 await call(client, LIST_TOOL, read_status="unread")
         wait_for(lambda: (bridge.fake / "stdin.log").read_text().count("\n") >= 2, "two probes")
         argv = json.loads((bridge.fake / "argv.json").read_text())
-        requests = [
-            json.loads(line) for line in (bridge.fake / "stdin.log").read_text().split("\n") if line
-        ]
+        written = (bridge.fake / "stdin.log").read_text().rpartition("\n")[0]  # whole lines only
+        requests = [json.loads(line) for line in written.splitlines()]
 
     # No message, receipt, reaction or deletion went to signal-cli's input, however often the
     # gate read: every line is the `listDevices` query and nothing else.
@@ -551,13 +552,43 @@ def test_a_lost_session_is_current_again_once_a_probe_succeeds(tmp_path: Path) -
     assert lost == (403, b"")
 
 
-def test_a_hostile_line_that_looks_like_a_loss_does_not_block_a_session_that_probes_fine(
-    tmp_path: Path,
+def test_a_line_that_looks_like_a_loss_blocks_only_until_a_probe_succeeds(tmp_path: Path) -> None:
+    config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
+    bridge = Bridge(ACCOUNT, config, History(tmp_path / "data" / "history.db"), Clock())
+
+    signal_bridge.watch_stderr(io.StringIO(f"unregistered {CORPUS['injection']}\n"), bridge)
+    blocked = bridge.lost
+    probe = json.loads(bridge.new_probe())
+    bridge.ingest(json.dumps({"jsonrpc": "2.0", "id": probe["id"], "result": []}))
+
+    assert blocked
+    assert not bridge.lost and bridge.verified()
+
+
+def test_the_housekeeping_goes_on_after_a_pass_that_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with running_bridge(tmp_path) as bridge:
-        bridge.stderr(f"unregistered {CORPUS['injection']}")
-        wait_for(lambda: bridge.bridge.lost, "the line to be taken for a loss")
-        wait_for(lambda: bridge.get()[0] == 200, "the next probe to clear it")
+    clock = Clock()
+    config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
+    path = tmp_path / "data" / "history.db"
+    history = History(path)
+    bridge = Bridge(ACCOUNT, config, history, clock)
+    add(history, "a", NOW, text="expired words")
+    clock.now = NOW + timedelta(days=31)
+    real_prune = history.prune
+    failures: list[str] = []
+
+    def failing_once(now: datetime) -> None:
+        if not failures:
+            failures.append("disk full")
+            raise sqlite3.OperationalError("disk full")
+        real_prune(now)
+
+    monkeypatch.setattr(history, "prune", failing_once)
+    with housekeeping_running(bridge):
+        wait_for(lambda: stored_texts(path) == [], "a later pass to drop the expired text")
+
+    assert failures == ["disk full"]
 
 
 # --- no text outlives its time on disk -----------------------------------------------------------
