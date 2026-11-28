@@ -291,8 +291,8 @@ class Rules:
         """What of `value` is neither declared client text nor the gate's, and what leaks.
 
         Whole corpus and cast strings are looked for in everything of the section. Fragments
-        are looked for only in what is not declared: the client's own wording has fragments
-        of the corpus in it by chance.
+        are looked for in everything but declared client text, the gate's tool text included:
+        the client's own wording has fragments of the corpus in it by chance.
         """
         listing = section == "tool_listing"
         framing = Vocabulary(declared.vocabulary_sequences, numbers=False)
@@ -313,7 +313,7 @@ class Rules:
             # The words of the gate's tool text are no client framing: only declared text is
             # blanked before the fragment scan, so a fragment may run across the gate's words.
             derived.append(framing.mask(part.text)[0])
-            left = vocabulary.mask(part.text)[1]
+            _, left = vocabulary.mask(part.text)
             if left:
                 unpermitted += 1
                 undeclared.append(" ".join(left))
