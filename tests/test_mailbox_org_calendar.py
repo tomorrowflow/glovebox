@@ -555,14 +555,11 @@ async def test_no_corpus_string_reaches_any_channel_from_a_hostile_calendar(
         "log": gate.log.read_bytes(),
     }
     assert_no_corpus(everything)
-    assert all(PASSWORD.encode() not in _bytes(content) for content in everything.values())
+    served = b"".join(c if isinstance(c, bytes) else c.encode() for c in everything.values())
+    assert PASSWORD.encode() not in served
     for entry in events:
         assert entry["busy_status"] in {"busy", "tentative", "free", "unknown"}
     assert standin.methods == {"PROPFIND", "REPORT"} and not standin.mutated
-
-
-def _bytes(content: str | bytes) -> bytes:
-    return content if isinstance(content, bytes) else content.encode()
 
 
 @pytest.mark.anyio

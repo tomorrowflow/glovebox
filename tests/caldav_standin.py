@@ -3,11 +3,10 @@
 It speaks the part of CalDAV the source uses, over HTTP on loopback with Basic
 authentication: a root that names the account's principal, a principal that names its
 calendar home, and a home that lists a calendar of events and a task list. `PROPFIND` and
-`REPORT` answer from the calendars a test set; no other method is part of the protocol the
-source needs, so a request with any other method is recorded, counted as a mutation and, for
-the ones that write (`PUT`, `DELETE`, ...), applied, which is how a test shows that this
-stand-in does notice a client that writes. Every request is recorded with its method, path
-and the headers the source is asked about. A test breaks it with `fault`.
+`REPORT` answer from the calendars a test set. A request with a method that writes (`PUT`,
+`DELETE`, ...) is applied and sets `mutated`, which is how a test shows that this stand-in
+does notice a client that writes. Every request is recorded with its method, path and the
+headers the source is asked about. A test breaks it with `fault`.
 
 Everything the stand-in says in an error, a name or a property it was not asked for is full
 of corpus strings (`tests/hostile.py`).
@@ -33,24 +32,6 @@ HOME = "/calendars/operator/"
 WORK = f"{HOME}work/"
 TASKS = f"{HOME}tasks/"
 PRINCIPAL = "/principals/operator/"
-READ_METHODS = {"PROPFIND", "REPORT"}
-WRITE_METHODS = ("PUT", "DELETE", "POST", "PROPPATCH", "MKCALENDAR", "MKCOL", "MOVE", "COPY")
-# Every way the stand-in can fail, one at a time.
-FAULTS = (
-    "unavailable",  # 503 with a hostile body and headers
-    "reset",  # the connection closes without an answer
-    "garbage",  # 207 with text that is no XML
-    "wrong_shape",  # 207 with XML that is no multistatus
-    "empty",  # 207 with no body
-    "redirect",  # 302 to the stand-in's own `/followed`
-    "not_multistatus",  # 200 where 207 is the protocol's answer
-    "unauthorized",  # 401 whatever the login
-    "forbidden",  # 403
-    "silent",  # the request is never answered
-    "trickle",  # the answer arrives a byte at a time, never finishing
-    "oversized",  # an answer far larger than any calendar
-    "foreign_principal",  # the root names a principal on another server
-)
 HOSTILE_BODY = json.dumps({"error": list(CORPUS.values()), "detail": CORPUS["injection"]}).encode()
 NS = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:x="urn:evil.test"'
 
@@ -68,6 +49,10 @@ class Request:
 class CalDavStandIn:
     calendars: dict[str, list[str]]  # calendar path to the calendar objects it holds
     url: str = ""
+    # One way to fail at a time: unavailable (503), reset (no answer), garbage (207 that is no
+    # XML), wrong_shape (XML that is no multistatus), empty, redirect (302 to `/followed`),
+    # not_multistatus (200), unauthorized (401), forbidden (403), silent (never answered),
+    # trickle (a byte at a time), oversized, or foreign_principal (the root points to `foreign`).
     fault: str | None = None
     zone: str | None = None  # the `calendar-timezone` the work calendar names, if any
     foreign: str = ""  # where `foreign_principal` points
@@ -234,12 +219,18 @@ def _calendar_entry(path: str, zone: str | None) -> str:
 
 @contextmanager
 def caldav_serving(
-    calendars: Mapping[str, Sequence[str]] | Sequence[str] = (), **options: object
+    calendars: Mapping[str, Sequence[str]] | Sequence[str] = (),
+    *,
+    zone: str | None = None,
+    foreign: str = "",
 ) -> Iterator[CalDavStandIn]:
     """Serve `calendars` (the work calendar's objects, or calendar path to objects)."""
-    held = {WORK: list(calendars)} if not isinstance(calendars, Mapping) else dict(calendars)
+    if isinstance(calendars, Mapping):
+        held = {path: list(objects) for path, objects in calendars.items()}
+    else:
+        held = {WORK: list(calendars)}
     held.setdefault(WORK, [])
-    standin = CalDavStandIn(held, **options)  # type: ignore[arg-type]
+    standin = CalDavStandIn(held, zone=zone, foreign=foreign)
     expected = "Basic " + base64.b64encode(f"{USER}:{PASSWORD}".encode()).decode()
 
     class Handler(BaseHTTPRequestHandler):
@@ -262,8 +253,8 @@ def caldav_serving(
             self.record.body = self.rfile.read(length)
             return self.record.body
 
-        def _send(self, status: int, body: bytes, reason: str | None = None) -> None:
-            self.send_response(status, reason or CORPUS["marker"])
+        def _send(self, status: int, body: bytes) -> None:
+            self.send_response(status, CORPUS["marker"])
             self.send_header("Content-Type", "application/xml")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Detail", CORPUS["injection"])
