@@ -21,6 +21,7 @@ import imaplib
 import ipaddress
 import logging
 import math
+import re
 import socket
 import ssl
 import threading
@@ -420,17 +421,56 @@ def _thread_of(message: EmailMessage) -> str:
     """The ID of the message that started the thread: the first of its References, else the
     one it replies to, else its own."""
     for header in ("References", "In-Reply-To", "Message-ID"):
-        identifiers = str(message[header] or "").split()
-        if identifiers:
-            return _normalised_id(identifiers[0])
+        identifier = first_message_id(str(message[header] or ""))
+        if identifier is not None:
+            return identifier
     return ""
 
 
-def _normalised_id(identifier: str) -> str:
-    """A message ID spelled one way: its domain lowercased, its local part as it is, since
-    only the domain is case-insensitive (RFC 5322, 3.6.4)."""
-    local, separator, domain = identifier.rpartition("@")
-    return f"{local}@{domain.lower()}" if separator else identifier
+# One msg-id (RFC 5322, 3.6.4): `<`, a dot-atom or quoted-string, `@`, a dot-atom or a domain
+# literal, `>`. Folding whitespace may stand inside the brackets.
+ATOM = r'[^\s<>@"()\[\]\\,;:]+'
+MESSAGE_ID = re.compile(
+    rf'<\s*(?P<local>"(?:[^"\\]|\\.)*"|{ATOM})@(?P<domain>{ATOM}|\[[^\[\]\\\s]*\])\s*>'
+)
+
+
+def first_message_id(header: str) -> str | None:
+    """The first message ID in a header value, or None if there is none.
+
+    IDs are found by their syntax, not by whitespace: they may stand next to each other, with
+    comments between. The ID is spelled one way, its domain lowercased and its local part as it
+    is, since only the domain is case-insensitive.
+    """
+    found = MESSAGE_ID.search(_without_comments(header))
+    return None if found is None else f"{found['local']}@{found['domain'].lower()}"
+
+
+def _without_comments(text: str) -> str:
+    """`text` without its comments: parentheses nest, a backslash escapes, and inside a quoted
+    string they mean nothing."""
+    kept: list[str] = []
+    depth, quoted, escaped = 0, False, False
+    for char in text:
+        if escaped:
+            escaped = False
+            if depth == 0:
+                kept.append(char)
+        elif char == "\\":
+            escaped = True
+            if depth == 0:
+                kept.append(char)
+        elif depth > 0:
+            depth += (char == "(") - (char == ")")
+        elif quoted:
+            kept.append(char)
+            quoted = char != '"'
+        elif char == "(":
+            depth = 1
+        else:
+            kept.append(char)
+            quoted = char == '"'
+    return "".join(kept)
 
 
 def has_attachment(structure: Any, related: bool = False) -> bool:

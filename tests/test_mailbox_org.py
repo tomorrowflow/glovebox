@@ -178,6 +178,73 @@ async def test_message_ids_that_differ_only_in_case_are_separate_threads(
 
 
 @pytest.mark.anyio
+async def test_replies_share_the_thread_of_their_root_whatever_the_syntax_of_the_ids(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """A References list is message IDs, not whitespace-separated words: IDs may be adjacent,
+    comments may stand between them, and an ID may hold a quoted local part."""
+    root, quoted_root = "<root@example.test>", '<"a b"@example.test>'
+    replies: dict[str, dict[str, str]] = {
+        "adjacent IDs": {"references": f"{root}<mid@example.test>"},
+        "a comment before the first ID": {"references": f"(the chain so far) {root} (c)<x@y.test>"},
+        "an In-Reply-To with a comment": {"in_reply_to": f"{root} (Bob's mail)"},
+        "no ID in References, one in In-Reply-To": {"references": "see above", "in_reply_to": root},
+        "a quoted local part": {"references": f"{quoted_root}<z@y.test>"},
+    }
+    mails = [
+        mail(1, "a@example.test", "2026-01-05T09:00:00Z", message_id=root),
+        mail(2, "b@example.test", "2026-01-05T09:01:00Z", message_id=quoted_root),
+    ]
+    for index, fields in enumerate(replies.values()):
+        when = f"2026-01-05T09:{2 + index:02d}:00Z"
+        mails.append(
+            mail(
+                3 + index,
+                "c@example.test",
+                when,
+                references=fields.get("references"),
+                in_reply_to=fields.get("in_reply_to"),
+            )
+        )
+    with imap_serving(mails) as standin:
+        with serving_gate(start_gate, tmp_path, standin) as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL, sort="received_asc")
+
+    root_thread, quoted_thread, *threads = [item["thread_handle"] for item in listing["items"]]
+    assert root_thread != quoted_thread
+    expected = [quoted_thread if "quoted" in name else root_thread for name in replies]
+    assert dict(zip(replies, threads, strict=True)) == dict(zip(replies, expected, strict=True))
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("<a@b.test>", "a@b.test"),
+        ("<Local@Example.TEST>", "Local@example.test"),
+        ("<a@b.test><c@d.test>", "a@b.test"),
+        (" <a@b.test> <c@d.test> ", "a@b.test"),
+        ("(old <x@y.test>) <a@b.test>", "a@b.test"),
+        ("(nested (<x@y.test>)) <a@b.test>", "a@b.test"),
+        ("(escaped \\) paren) <a@b.test>", "a@b.test"),
+        ('<"a b"@c.test>', '"a b"@c.test'),
+        ('<"a>(b"@c.test>', '"a>(b"@c.test'),
+        ("< a@b.test >", "a@b.test"),
+        ("junk <a@b.test>", "a@b.test"),
+        ("<a@b@c.test>", None),
+        ("<no-at-sign>", None),
+        ("a@b.test", None),
+        ("(unterminated <a@b.test>", None),
+        ("", None),
+    ],
+)
+def test_the_first_message_id_of_a_header_is_found_by_its_syntax(
+    header: str, expected: str | None
+) -> None:
+    assert imapmail.first_message_id(header) == expected
+
+
+@pytest.mark.anyio
 async def test_the_account_reports_that_read_only_is_enforced_by_the_gateway(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
