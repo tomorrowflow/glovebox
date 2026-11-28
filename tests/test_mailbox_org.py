@@ -250,6 +250,8 @@ async def test_replies_share_the_thread_of_their_root_whatever_the_syntax_of_the
         ("<root@[a(b)c]>", "root@[a(b)c]"),  # parentheses in a domain literal are literal
         ("(c) <root@[a(b)c]> (d)", "root@[a(b)c]"),
         ('"x (<old@y.test>) <a@b.test>', "a@b.test"),  # a stray quote hides no comment
+        ('<"a(b"@x.test>', '"a(b"@x.test'),  # parentheses in a quoted local part are literal
+        ("(a comment that ends in a backslash \\", None),  # nothing runs past the end
         ("<a@b(x)c>", None),  # a comment is whitespace, which an ID may not hold inside
         ("junk <a@b.test>", "a@b.test"),
         ("<a@b@c.test>", None),
