@@ -127,14 +127,18 @@ class Vocabulary:
                 return len(sequence)
         return 0
 
-    def mask(self, text: str) -> tuple[str, list[str]]:
-        """`text` with its covered words blanked, and the words that were left, as written."""
+    def mask(self, text: str, keep: "Vocabulary | None" = None) -> tuple[str, list[str]]:
+        """`text` with its covered words blanked, and the words that were left, as written.
+        Words that read as a sequence of `keep` are neither blanked nor left: they stand."""
         found = words(text)
         characters = list(text)
         left: list[str] = []
         previous_end = -1
         at = 0
         while at < len(found):
+            if keep is not None and (kept := keep._covering(found, at)):
+                at += kept
+                continue
             length = self._covering(found, at) or (
                 1 if self._numbers and found[at].text.isdigit() else 0
             )
@@ -291,11 +295,12 @@ class Rules:
         """What of `value` is neither declared client text nor the gate's, and what leaks.
 
         Whole corpus and cast strings are looked for in everything of the section. Fragments
-        are looked for in everything but declared client text, the gate's tool text included:
-        the client's own wording has fragments of the corpus in it by chance.
+        are looked for in everything but declared client text that is not also the gate's
+        tool text: the client's own wording has fragments of the corpus in it by chance.
         """
         listing = section == "tool_listing"
         framing = Vocabulary(declared.vocabulary_sequences, numbers=False)
+        gate = Vocabulary(self.tool_sequences if listing else [], numbers=False)
         vocabulary = Vocabulary(
             [*declared.vocabulary_sequences, *(self.tool_sequences if listing else [])]
         )
@@ -310,9 +315,10 @@ class Rules:
                     unpermitted += 1
                 derived += [*dumps(part.payload), *strings(part.payload)]
                 continue
-            # The words of the gate's tool text are no client framing: only declared text is
-            # blanked before the fragment scan, so a fragment may run across the gate's words.
-            derived.append(framing.mask(part.text)[0])
+            # What reads as the gate's tool text is the gate's, whether or not the client
+            # declares the same words: only declared text that is not that is blanked before
+            # the fragment scan, so a fragment may run across words the two share.
+            derived.append(framing.mask(part.text, keep=gate)[0])
             _, left = vocabulary.mask(part.text)
             if left:
                 unpermitted += 1

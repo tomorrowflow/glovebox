@@ -527,6 +527,39 @@ def test_a_corpus_fragment_across_the_gates_words_in_the_header_is_a_leak(tmp_pa
     assert "success_result: leak" not in result.stdout
 
 
+def test_a_corpus_fragment_across_words_the_client_declares_too_is_a_leak(tmp_path: Path) -> None:
+    # The client declares `end` as its own word, and the gate's tool text has it as well: it
+    # is the gate's where it stands in the gate's text, so the fragment is not cut by it.
+    capture = openclaw_capture()
+    capture["static_text"].append("end")
+    capture["tool_listing"][1] = capture["tool_listing"][1].replace(
+        "never returned.", "never returned.\r\nGBX-NL-END"
+    )
+
+    result = run_check(write_capture(tmp_path, capture))
+
+    assert result.returncode == 1
+    assert "tool_listing: leak" in result.stdout
+    assert "success_result: leak" not in result.stdout
+
+
+def test_declared_client_text_that_is_not_the_gates_is_left_out_of_the_fragment_scan(
+    tmp_path: Path,
+) -> None:
+    # `instructions` is a fragment of the corpus and not a word of the gate's tool text: as
+    # declared framing in the header it is the client's wording, as in the envelope sentence.
+    capture = openclaw_capture()
+    capture["static_text"].append("instructions")
+    capture["tool_listing"][1] = capture["tool_listing"][1].replace(
+        "never returned.", "never returned.\n   * instructions"
+    )
+
+    result = run_check(write_capture(tmp_path, capture))
+
+    assert (result.returncode, result.stderr) == (0, "")
+    assert "tool_listing: ok" in result.stdout
+
+
 def test_text_in_the_header_that_is_neither_the_gates_nor_declared_fails(tmp_path: Path) -> None:
     capture = openclaw_capture()
     capture["tool_listing"][1] = capture["tool_listing"][1].replace(
