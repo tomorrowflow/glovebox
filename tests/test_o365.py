@@ -992,7 +992,7 @@ async def test_an_entry_one_view_shows_that_the_other_has_not_leaves_time_unknow
         "incomplete",
         "1",
     )
-    assert "free" not in {w["state"] for w in availability["windows"]}
+    assert {w["state"] for w in availability["windows"]} == {"unknown"}
 
 
 @pytest.mark.anyio

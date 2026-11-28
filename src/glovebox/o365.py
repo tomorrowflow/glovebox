@@ -225,7 +225,9 @@ class O365CalendarSource:
 
         A local wall time is ambiguous in the hour that repeats when summer time ends, so a
         timed event is read as the UTC instant Graph gives. An all-day event is a date, and
-        Graph gives its midnights in the zone it is asked for.
+        Graph gives its midnights in the zone it is asked for. The views are read one after the
+        other, so an entry one view shows and the other does not have as that kind is counted
+        as left out, and availability is not offered as free.
         """
         login = read_login(self._credentials)
         token = self._access_token(login)
