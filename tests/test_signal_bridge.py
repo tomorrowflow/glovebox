@@ -271,10 +271,13 @@ def link_account(config: Path) -> None:
 
 
 @contextmanager
-def running_bridge(tmp_path: Path, *, linked: bool = True, probe: str = "ok") -> Iterator[Running]:
+def running_bridge(
+    tmp_path: Path, *, linked: bool = True, probe: str = "ok", wait_verified: bool = True
+) -> Iterator[Running]:
     """The real bridge over the signal-cli stand-in, whose answer to the session probe is
     `probe` (see tests/fake_signal_cli.py); the probe runs every two seconds
-    (so a good one is valid for six)."""
+    (so a good one is valid for six). It is handed over once the first probe has succeeded,
+    unless `wait_verified` is off."""
     data = private_directory(tmp_path / "data")
     config = private_directory(data / "signal-cli")
     fake = tmp_path / "fake"
@@ -297,7 +300,7 @@ def running_bridge(tmp_path: Path, *, linked: bool = True, probe: str = "ok") ->
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         wait_for(lambda: bridge.running, "signal-cli to start")
-        if probe == "ok":
+        if probe == "ok" and wait_verified:
             wait_for(bridge.verified, "the session probe to succeed")
         yield Running(f"http://127.0.0.1:{server.server_port}", fake, data, bridge, history, clock)
     finally:
@@ -839,6 +842,69 @@ def test_a_message_that_could_not_be_kept_is_reported_for_as_long_as_it_would_ha
     answer_probe(bridge, result=[])
 
     assert json.loads(bridge.answer()[1])["conversations"] == []
+
+
+@pytest.mark.parametrize("line", ["[" * 200_000, "not json at all", "\x00\ud800 {", "123", "[]"])
+def test_a_line_that_cannot_be_read_is_dropped_and_the_next_one_is_kept(
+    tmp_path: Path, line: str
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+
+    bridge.ingest(line + "\n")
+    bridge.ingest(notification(message(DAVE, 1, "kept words")))
+
+    assert stored_texts(tmp_path / "data" / "history.db") == ["kept words"]
+
+
+def test_a_text_the_history_cannot_store_is_a_missing_message_not_a_dead_reader(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+
+    bridge.ingest(notification(message(DAVE, 1, "lone surrogate \ud800")))
+    bridge.ingest(notification(message(DAVE, 2, "kept words")))
+
+    assert stored_texts(tmp_path / "data" / "history.db") == ["kept words"]
+    assert missing_messages(bridge.answer()[1]) == 1
+
+
+def test_a_dropped_notification_is_logged_by_its_error_type_and_never_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+    failing_once(history, monkeypatch)
+
+    bridge.ingest(notification(message(DAVE, 1, "secret words")))
+
+    logged = capsys.readouterr().err
+    assert "OperationalError" in logged
+    assert "secret words" not in logged and "locked" not in logged
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_reader_that_died_is_replaced_by_restarting_signal_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_ingest = Bridge.ingest
+    deaths: list[str] = []
+
+    def dying_once(self: Bridge, line: str) -> None:
+        if not deaths:
+            deaths.append("died")
+            raise RuntimeError("the reader dies on this line")
+        real_ingest(self, line)
+
+    monkeypatch.setattr(Bridge, "ingest", dying_once)
+    # The first run's reader dies on its first line (the probe's answer), so only a second run
+    # of signal-cli, started by the supervisor, can verify the session.
+    with running_bridge(tmp_path, wait_verified=False) as bridge:
+        wait_for(lambda: bridge.bridge.verified(), "a restarted signal-cli to be probed")
+
+    assert deaths == ["died"]
 
 
 def test_an_absurd_disappearing_timer_is_a_message_not_a_crash() -> None:

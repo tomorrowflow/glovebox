@@ -264,7 +264,7 @@ class Bridge:
         probe. Anything else is dropped."""
         try:
             notification = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # not JSON, or nested past what Python can read
             return
         if not isinstance(notification, Mapping):
             return
@@ -275,22 +275,24 @@ class Bridge:
                 event = parse_envelope(notification.get("params"))
                 if event is not None:
                     self._history.apply(event, self._clock())
-            except Exception:
+            except Exception as error:
                 # The reader must outlive any one notification (a locked or full history, a
-                # shape nobody foresaw): that message is lost, and the document says so.
-                self._lose_a_message()
+                # shape nobody foresaw): that message is lost, and the document says so. Only
+                # the error's type is logged, never its text or the message's.
+                print(
+                    f"signal bridge: dropped a notification ({type(error).__name__})",
+                    file=sys.stderr,
+                )
+                self._missed_messages(add=True)
 
-    def _lose_a_message(self) -> None:
+    def _missed_messages(self, add: bool = False) -> int:
+        """How many messages could not be kept and would still be inside the window, after
+        noting one more if `add`."""
         now = self._clock()
         with self._missed_lock:
             self._missed = [at for at in self._missed if now - at < WINDOW]
-            self._missed.append(now)
-
-    def _missed_messages(self) -> int:
-        """How many messages could not be kept and would still be inside the window."""
-        now = self._clock()
-        with self._missed_lock:
-            self._missed = [at for at in self._missed if now - at < WINDOW]
+            if add:
+                self._missed.append(now)
             return len(self._missed)
 
     def _probe_answered(self, answer: Mapping[str, object]) -> None:
@@ -456,7 +458,9 @@ def supervise(bridge: Bridge, command: Sequence[str], stop: threading.Event) -> 
         reader.start()
         bridge.running = True
         next_probe = time.monotonic()
-        while process.poll() is None and not stop.wait(TICK_SECONDS):
+        # A run ends when signal-cli does, or when its reader has died: nothing it prints would
+        # be read any more, so it is restarted rather than left looking healthy.
+        while process.poll() is None and reader.is_alive() and not stop.wait(TICK_SECONDS):
             if time.monotonic() >= next_probe:
                 next_probe = time.monotonic() + bridge.probe_interval.total_seconds()
                 try:
