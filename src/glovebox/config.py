@@ -10,6 +10,7 @@ from glovebox.imapmail import DEFAULT_READ_DEADLINE
 
 DEFAULT_DB = "glovebox.db"
 MAX_SILENCE_VAR = "GLOVEBOX_IMESSAGE_MAX_SILENCE_HOURS"
+WHATSAPP_MAX_SILENCE_VAR = "GLOVEBOX_WHATSAPP_MAX_SILENCE_HOURS"
 MAX_SILENCE_DIGITS = 6  # up to 999999 hours, far beyond any window
 DEFAULT_IMESSAGE_MAX_SILENCE = timedelta(hours=72)
 READ_DEADLINE_VAR = "GLOVEBOX_MAILBOX_READ_DEADLINE_SECONDS"
@@ -47,6 +48,9 @@ class Settings:
     # account is `stale`; None turns the check off. A database stays readable when Messages
     # stops syncing, so silence is the only sign of it the gate can see.
     imessage_max_silence: timedelta | None = DEFAULT_IMESSAGE_MAX_SILENCE
+    # The same for a WhatsApp bridge's local store: a bridge that lost its connection leaves
+    # its history readable.
+    whatsapp_max_silence: timedelta | None = DEFAULT_IMESSAGE_MAX_SILENCE
     # How long one read of the mailbox.org inbox may take, from start to logout: a read that
     # is not done by then is an outage. The whole window is read, so a large inbox needs more.
     mailbox_read_deadline: timedelta = DEFAULT_READ_DEADLINE
@@ -67,6 +71,9 @@ class Settings:
             fixed_now=parse_fixed_now(env.get("GLOVEBOX_FIXED_NOW")),
             allowed_hosts=parse_allowed_hosts(env.get("GLOVEBOX_ALLOWED_HOSTS")),
             imessage_max_silence=parse_max_silence(env.get(MAX_SILENCE_VAR)),
+            whatsapp_max_silence=parse_max_silence(
+                env.get(WHATSAPP_MAX_SILENCE_VAR), WHATSAPP_MAX_SILENCE_VAR
+            ),
             mailbox_read_deadline=parse_read_deadline(env.get(READ_DEADLINE_VAR)),
         )
 
@@ -86,13 +93,14 @@ def parse_read_deadline(value: str | None) -> timedelta:
     return timedelta(seconds=seconds)
 
 
-def parse_max_silence(value: str | None) -> timedelta | None:
-    """The silence limit in whole hours: unset is the default, 0 turns the check off."""
+def parse_max_silence(value: str | None, var: str = MAX_SILENCE_VAR) -> timedelta | None:
+    """The silence limit in whole hours: unset is the default, 0 turns the check off. `var`
+    names the setting in the error."""
     if value is None or not value.strip():
         return DEFAULT_IMESSAGE_MAX_SILENCE
     text = value.strip()
     if not (text.isascii() and text.isdigit()) or len(text) > MAX_SILENCE_DIGITS:
-        raise ConfigError(f"{MAX_SILENCE_VAR} must be a whole number of hours, 0 to turn it off")
+        raise ConfigError(f"{var} must be a whole number of hours, 0 to turn it off")
     hours = int(text)
     return timedelta(hours=hours) if hours else None
 

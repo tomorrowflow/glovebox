@@ -264,8 +264,10 @@ class ReadTool:
         config: ClassifierConfig,
         imessage_max_silence: timedelta | None = None,
         mailbox_read_deadline: timedelta = DEFAULT_READ_DEADLINE,
+        whatsapp_max_silence: timedelta | None = None,
     ) -> None:
         self._imessage_max_silence = imessage_max_silence
+        self._whatsapp_max_silence = whatsapp_max_silence
         self._mailbox_read_deadline = mailbox_read_deadline
         self._store = store
         self._access = access
@@ -360,6 +362,7 @@ class ReadTool:
                     account.credentials,
                     self._imessage_max_silence,
                     self._mailbox_read_deadline,
+                    self._whatsapp_max_silence,
                 ).fetch(window_start(now), now),
             )
             for account, mailbox in fetched:
