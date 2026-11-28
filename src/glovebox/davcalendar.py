@@ -23,6 +23,7 @@ import base64
 import contextlib
 import http.client
 import socket
+import ssl
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -225,8 +226,7 @@ class _Server:
         timer.daemon = True
         timer.start()
         try:
-            connection.connect()
-            shutdown.keep_socket()  # the connection lets go of it once it has the response
+            _connect(connection, shutdown)
             if shutdown.fired:  # the deadline came while the socket was still being made
                 raise SourceError
             connection.request(
@@ -272,8 +272,8 @@ class _Shutdown:
     the stream.
 
     Once the response is taken the connection lets go of its socket, so `keep_socket` holds it
-    from the moment it exists. The plain socket's method is used, so that a TLS socket is not
-    asked to close its session from a thread that is not the one reading it.
+    from the moment it is the live one. The plain socket's method is used, so that a TLS socket
+    is not asked to close its session from a thread that is not the one reading it.
     """
 
     def __init__(self, connection: http.client.HTTPConnection) -> None:
@@ -290,6 +290,26 @@ class _Shutdown:
         if sock is not None:
             with contextlib.suppress(OSError):
                 socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+def _connect(connection: http.client.HTTPConnection, shutdown: _Shutdown) -> None:
+    """Open the connection, with its live socket known to `shutdown` before any TLS handshake.
+
+    `HTTPSConnection.connect` hands the TCP socket to the TLS layer, which detaches it and
+    runs the handshake before the connection has the TLS socket, so for that long a shutdown
+    would reach a socket that is no longer there. Here the TLS socket is made first, with the
+    handshake left for after, and the certificate and the host name are checked in it as ever.
+    """
+    http.client.HTTPConnection.connect(connection)
+    if isinstance(connection, http.client.HTTPSConnection):
+        tls = ssl.create_default_context().wrap_socket(
+            connection.sock, server_hostname=connection.host, do_handshake_on_connect=False
+        )
+        connection.sock = tls
+        shutdown.keep_socket()
+        tls.do_handshake()
+    else:
+        shutdown.keep_socket()
 
 
 def _entries(body: bytes, requested: str) -> list[_Entry]:

@@ -13,7 +13,9 @@ of corpus strings (`tests/hostile.py`).
 """
 
 import base64
+import contextlib
 import json
+import socket
 import ssl
 import threading
 import time
@@ -63,6 +65,11 @@ class CalDavStandIn:
     fault: str | None = None
     zone: str | None = None  # the `calendar-timezone` the work calendar names, if any
     foreign: str = ""  # where `foreign_principal` points
+    delay: float = 0.0  # seconds before an answer that is not a fault
+    # With TLS: once this many connections have been made, each later one gets a handshake that
+    # crawls (a byte of the server's first record every moment) and never completes.
+    handshake_crawls_after: int | None = None
+    connections: int = 0
     requests: list[Request] = field(default_factory=list)
     mutated: bool = False
 
@@ -245,6 +252,22 @@ def caldav_serving(
     class Handler(BaseHTTPRequestHandler):
         record: Request
 
+        def handle(self) -> None:
+            standin.connections += 1
+            after = standin.handshake_crawls_after
+            if after is None or standin.connections <= after:
+                super().handle()
+                return
+            # The handshake has not begun (the listening socket does not run it on accept), so
+            # the plain socket is taken back and a TLS record header is dribbled over it: the
+            # client keeps reading, each read short, and never gets the rest of the record.
+            plain = socket.socket(fileno=self.request.detach())
+            with contextlib.suppress(OSError):
+                for byte in b"\x16\x03\x03\x01\x00" + bytes(256):
+                    plain.send(bytes([byte]))
+                    time.sleep(0.3)
+            plain.close()
+
         def parse_request(self) -> bool:
             parsed = super().parse_request()
             if parsed:
@@ -351,6 +374,7 @@ def caldav_serving(
                     assert fault is not None
                     self._fail(fault)
                 else:
+                    time.sleep(standin.delay)
                     self._send(207, self._propfind() if propfind else self._report())
             except (BrokenPipeError, ConnectionResetError):
                 pass  # the gate gave up on this request
@@ -412,7 +436,10 @@ def caldav_serving(
     if certificate is not None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(*certificate)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        # The handshake runs on the first read in the handler's thread, not on accept.
+        server.socket = context.wrap_socket(
+            server.socket, server_side=True, do_handshake_on_connect=False
+        )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     scheme = "http" if certificate is None else "https"

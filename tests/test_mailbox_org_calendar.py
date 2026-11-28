@@ -7,20 +7,23 @@ socket. The stand-in records every request it receives and notices a client that
 What mailbox.org itself does is checked by the operator (docs/mailbox-org-calendar.md).
 """
 
+import http.client
 import json
 import subprocess
+import threading
 import time
 import urllib.request
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
 from glovebox.access import Access
 from glovebox.credentials import Secret
-from glovebox.davcalendar import READ_METHODS, MailboxOrgCalendarSource
+from glovebox.davcalendar import READ_METHODS, MailboxOrgCalendarSource, _connect, _Shutdown
 from glovebox.sources import SourceError
 from tests.caldav_standin import (
     HOME,
@@ -474,6 +477,59 @@ async def test_the_servers_certificate_is_verified_before_the_login_is_sent(
     assert account_of(refused)["status"] == "stale"
     assert account_of(served)["status"] == "current" and served["events"]
     assert all(request.authorization for request in standin.requests)  # only once trusted
+
+
+@pytest.mark.anyio
+async def test_a_tls_handshake_that_crawls_is_cut_off_at_the_deadline_of_the_whole_read(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """The first request uses most of the 2-second budget; the handshake of the next one gets
+    a byte of the server's first record every 0.3 seconds, so no single read ever times out."""
+    certificate = self_signed_certificate(tmp_path)
+    trust = {"SSL_CERT_FILE": str(certificate[0]), DEADLINE_VAR: "2"}
+    with caldav_serving([week()], certificate=certificate) as standin:
+        standin.delay = 1.5
+        standin.handshake_crawls_after = 1
+        with serving_gate(start_gate, tmp_path, standin, extra_env=trust) as gate:
+            started = time.monotonic()
+            async with agent_client(gate) as client:
+                crawled = await call(client, EVENTS_TOOL)
+            took = time.monotonic() - started
+            standin.delay = 0
+            standin.handshake_crawls_after = None
+            async with agent_client(gate) as client:
+                mended = await call(client, EVENTS_TOOL)
+
+    assert took < 2 + DEADLINE_TOLERANCE
+    assert crawled["error"] == "source_unavailable"
+    assert account_of(crawled)["status"] == "stale"
+    assert account_of(mended)["status"] == "current" and mended["events"]
+
+
+def test_the_deadline_reaches_a_tls_handshake_that_has_no_timeout_of_its_own(
+    tmp_path: Path,
+) -> None:
+    """Below the seam on purpose: in the gate a handshake is also under the connection's own
+    timeout, which is the time left, so only a connection with none shows that the shutdown
+    reaches the TLS socket and not the TCP socket the TLS layer has detached."""
+    certificate = self_signed_certificate(tmp_path)
+    with caldav_serving([], certificate=certificate) as standin:
+        standin.handshake_crawls_after = 0
+        parts = urlsplit(standin.url)
+        connection = http.client.HTTPSConnection("127.0.0.1", parts.port)
+        shutdown = _Shutdown(connection)
+        timer = threading.Timer(0.5, shutdown)
+        timer.start()
+        started = time.monotonic()
+        try:
+            with pytest.raises(OSError):
+                _connect(connection, shutdown)
+        finally:
+            timer.cancel()
+            connection.close()
+
+    assert shutdown.fired
+    assert time.monotonic() - started < 0.5 + DEADLINE_TOLERANCE
 
 
 @pytest.mark.anyio
