@@ -681,12 +681,17 @@ def post_message(
         return "unhealthy", None, []
 
 
+def initialize(url: str, token: str | None) -> tuple[str, str | None]:
+    """Send an MCP initialize request; return ok, unreachable or unhealthy and the session id."""
+    state, session, messages = post_message(url, token, INITIALIZE_REQUEST)
+    if state == "ok" and not any(_is_initialize_reply(message) for message in messages):
+        state = "unhealthy"
+    return state, session
+
+
 def probe_gate(url: str, token: str | None) -> str:
     """Send an MCP initialize request; return ok, unreachable or unhealthy."""
-    state, _, messages = post_message(url, token, INITIALIZE_REQUEST)
-    if state != "ok":
-        return state
-    return "ok" if any(_is_initialize_reply(message) for message in messages) else "unhealthy"
+    return initialize(url, token)[0]
 
 
 def probe_fixture_items(url: str, token: str | None) -> str:
@@ -694,8 +699,8 @@ def probe_fixture_items(url: str, token: str | None) -> str:
 
     An empty gate answers every request, so `probe_gate` alone reports it healthy.
     """
-    state, session, messages = post_message(url, token, INITIALIZE_REQUEST)
-    if state != "ok" or not any(_is_initialize_reply(message) for message in messages):
+    state, session = initialize(url, token)
+    if state != "ok":
         return "unhealthy"
     post_message(url, token, {"jsonrpc": "2.0", "method": "notifications/initialized"}, session)
     state, _, messages = post_message(url, token, LIST_ITEMS_REQUEST, session)
