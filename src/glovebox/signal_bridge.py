@@ -277,7 +277,11 @@ class Bridge:
         if error is None and isinstance(answer.get("result"), list):
             self._verified_at = time.monotonic()
             self.lost = False
-        elif error is not None and says_session_lost(json.dumps(error)):
+            return
+        # Any other answer is a failed probe: the success before it no longer counts, so the
+        # account is not served until a new probe succeeds.
+        self._verified_at = None
+        if error is not None and says_session_lost(json.dumps(error)):
             self.lost = True
 
     def linked(self) -> bool:

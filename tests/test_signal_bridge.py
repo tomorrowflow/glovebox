@@ -552,6 +552,68 @@ def test_a_lost_session_is_current_again_once_a_probe_succeeds(tmp_path: Path) -
     assert lost == (403, b"")
 
 
+def probed_bridge(tmp_path: Path) -> Bridge:
+    """A linked, running bridge with no signal-cli behind it, whose probe answers a test feeds
+    to `ingest` itself."""
+    config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
+    (config / "data").mkdir()
+    (config / "data" / "accounts.json").write_text(json.dumps({"accounts": [{"number": ACCOUNT}]}))
+    bridge = Bridge(ACCOUNT, config, History(tmp_path / "data" / "history.db"), Clock())
+    bridge.running = True
+    return bridge
+
+
+def answer_probe(bridge: Bridge, **answer: object) -> None:
+    probe = json.loads(bridge.new_probe())
+    bridge.ingest(json.dumps({"jsonrpc": "2.0", "id": probe["id"], **answer}))
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"error": {"code": -32603, "message": "Connection refused"}},
+        {"error": "not even an object"},
+        {"result": {"not": "a list"}},
+        {"result": None},
+        {},
+    ],
+)
+def test_a_failed_probe_ends_the_earlier_success_until_a_new_good_one(
+    tmp_path: Path, failure: dict[str, object]
+) -> None:
+    bridge = probed_bridge(tmp_path)
+    answer_probe(bridge, result=[])
+    served = bridge.answer()[0]
+
+    answer_probe(bridge, **failure)
+    failed = bridge.answer()
+    answer_probe(bridge, result=[])
+    recovered = bridge.answer()[0]
+
+    # Stale (503), not a document served on the strength of the success before it.
+    assert (served, failed, recovered) == (200, (503, b""), 200)
+    assert not bridge.lost
+
+
+def test_a_probe_that_says_the_session_is_gone_still_blocks(tmp_path: Path) -> None:
+    bridge = probed_bridge(tmp_path)
+    answer_probe(bridge, result=[])
+
+    answer_probe(bridge, error={"code": -32603, "message": "AuthorizationFailedException"})
+
+    assert bridge.lost and not bridge.verified()
+    assert bridge.answer() == (403, b"")
+
+
+def test_an_answer_to_no_probe_changes_nothing(tmp_path: Path) -> None:
+    bridge = probed_bridge(tmp_path)
+    answer_probe(bridge, result=[])
+
+    bridge.ingest(json.dumps({"jsonrpc": "2.0", "id": "probe-99", "error": {"message": "x"}}))
+
+    assert bridge.verified() and bridge.answer()[0] == 200
+
+
 def test_a_line_that_looks_like_a_loss_blocks_only_until_a_probe_succeeds(tmp_path: Path) -> None:
     config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
     bridge = Bridge(ACCOUNT, config, History(tmp_path / "data" / "history.db"), Clock())
