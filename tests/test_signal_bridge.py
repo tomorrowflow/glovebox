@@ -31,11 +31,9 @@ from tests.hostile import CORPUS, assert_no_corpus, observe_gate
 from tests.test_failures import account_of
 from tests.test_gate import storage_files
 from tests.test_queries import call
+from tests.test_signal import CAROL, DAVE, SIGNAL, served
 
-SIGNAL = "signal"
 ACCOUNT = "+15550100"
-DAVE = "+15550103"
-CAROL = "+15550102"
 TOKEN = "bridge-secret-0123456789abcdef"
 NOW = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
 FAKE = Path(__file__).with_name("fake_signal_cli.py")
@@ -253,20 +251,26 @@ class Running:
             return error.code, error.read()
 
 
+def fake_signal_cli(tmp_path: Path, state: Path) -> Path:
+    """An executable `signal-cli` that runs the stand-in with `state` as its directory."""
+    state.mkdir()
+    wrapper = tmp_path / "signal-cli"
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "{state}" "$@"\n')
+    wrapper.chmod(0o755)
+    return wrapper
+
+
 @contextmanager
 def running_bridge(tmp_path: Path, *, linked: bool = True) -> Iterator[Running]:
     data = private_directory(tmp_path / "data")
     config = private_directory(data / "signal-cli")
     fake = tmp_path / "fake"
-    fake.mkdir()
+    wrapper = fake_signal_cli(tmp_path, fake)
     if linked:
         (config / "data").mkdir()
         (config / "data" / "accounts.json").write_text(
             json.dumps({"accounts": [{"number": ACCOUNT, "uuid": "u"}]})
         )
-    wrapper = tmp_path / "signal-cli"
-    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "{fake}" "$@"\n')
-    wrapper.chmod(0o755)
     clock = Clock()
     history = History(data / "history.db")
     bridge = Bridge(ACCOUNT, config, history, clock)
@@ -296,11 +300,6 @@ def add_account(tmp_path: Path, url: str) -> None:
         *("--credentials", str(credentials)),
     )
     assert added.returncode == 0, added.stderr
-
-
-def served(structured: dict[str, Any]) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = structured["items"]
-    return items
 
 
 @pytest.mark.anyio
@@ -396,7 +395,7 @@ async def test_a_hostile_envelope_leaks_no_corpus_string_through_bridge_and_gate
 
 
 @pytest.mark.anyio
-async def test_corpus_text_reaches_only_the_classifier_and_no_channel_of_the_gate(
+async def test_a_hostile_message_text_reaches_no_channel_of_the_gate(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
     with running_bridge(tmp_path) as bridge:
@@ -537,10 +536,7 @@ def test_the_window_moves_with_the_clock(tmp_path: Path) -> None:
 
 def test_pairing_runs_signal_cli_link_in_the_bridge_data_directory(tmp_path: Path) -> None:
     fake = tmp_path / "fake"
-    fake.mkdir()
-    wrapper = tmp_path / "signal-cli"
-    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "{fake}" "$@"\n')
-    wrapper.chmod(0o755)
+    wrapper = fake_signal_cli(tmp_path, fake)
     data = tmp_path / "data"
 
     code = signal_bridge.main(
