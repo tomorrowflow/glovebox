@@ -15,7 +15,7 @@ import json
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
@@ -249,6 +249,43 @@ def bridge_problem(location: str, has_credentials: bool) -> str | None:
     return None
 
 
+def store_item(
+    upstream_id: str,
+    sender: str,
+    chat: str,
+    received: datetime,
+    read_status: ReadStatus,
+    has_attachments: bool,
+    text: str,
+) -> SourceItem | None:
+    """One message of a device's local store as an item, or None if it has no usable sender."""
+    sender_key = chat_sender_key_of(sender)
+    if sender_key is None:
+        return None
+    return SourceItem(
+        upstream_id=upstream_id,
+        sender_key=sender_key,
+        thread_key=chat,
+        received=received.replace(second=0, microsecond=0),
+        read_status=read_status,
+        has_attachments=has_attachments,
+        text=text[:MAX_TEXT_CHARS],
+    )
+
+
+def store_mailbox(
+    account_key: str, candidates: Iterable[SourceItem | None], skipped: int
+) -> SourceMailbox:
+    """The items of a local store, the first of any repeated ID kept; a None is counted."""
+    items: dict[str, SourceItem] = {}
+    for item in candidates:
+        if item is None:
+            skipped += 1
+        else:
+            items.setdefault(item.upstream_id, item)
+    return SourceMailbox(account_key=account_key, items=list(items.values()), skipped=skipped)
+
+
 class LocalOrBridgeSource(FixtureSource, ABC):
     """A messenger read from the device's own store or from a bridge.
 
@@ -301,27 +338,22 @@ class WhatsAppSource(LocalOrBridgeSource):
             raise SourceBlocked from None
         except chatdb.ChatDbError:
             raise SourceError from None
-        items: dict[str, SourceItem] = {}
-        skipped = found.skipped
-        for message in found.messages:
-            sender_key = chat_sender_key_of(message.sender)
-            if sender_key is None:
-                skipped += 1
-                continue
-            upstream_id = f"{message.chat}\0{message.id}"
-            items.setdefault(
-                upstream_id,
-                SourceItem(
-                    upstream_id=upstream_id,
-                    sender_key=sender_key,
-                    thread_key=message.chat,
-                    received=message.received.replace(second=0, microsecond=0),
-                    read_status="unknown",
-                    has_attachments=message.has_attachments,
-                    text=message.text[:MAX_TEXT_CHARS],
-                ),
-            )
-        return SourceMailbox(account_key="whatsapp", items=list(items.values()), skipped=skipped)
+        return store_mailbox(
+            self.kind,
+            (
+                store_item(
+                    f"{message.chat}\0{message.id}",
+                    message.sender,
+                    message.chat,
+                    message.received,
+                    "unknown",
+                    message.has_attachments,
+                    message.text,
+                )
+                for message in found.messages
+            ),
+            found.skipped,
+        )
 
 
 class IMessageSource(LocalOrBridgeSource):
@@ -339,26 +371,22 @@ class IMessageSource(LocalOrBridgeSource):
             raise SourceBlocked from None
         except chatdb.ChatDbError:
             raise SourceError from None
-        items: dict[str, SourceItem] = {}
-        skipped = found.skipped
-        for message in found.messages:
-            sender_key = chat_sender_key_of(message.sender)
-            if sender_key is None:
-                skipped += 1
-                continue
-            items.setdefault(
-                message.guid,
-                SourceItem(
-                    upstream_id=message.guid,
-                    sender_key=sender_key,
-                    thread_key=message.chat,
-                    received=message.received.replace(second=0, microsecond=0),
-                    read_status=read_status_of(message.is_read),
-                    has_attachments=message.has_attachments,
-                    text=message.text[:MAX_TEXT_CHARS],
-                ),
-            )
-        return SourceMailbox(account_key="imessage", items=list(items.values()), skipped=skipped)
+        return store_mailbox(
+            self.kind,
+            (
+                store_item(
+                    message.guid,
+                    message.sender,
+                    message.chat,
+                    message.received,
+                    read_status_of(message.is_read),
+                    message.has_attachments,
+                    message.text,
+                )
+                for message in found.messages
+            ),
+            found.skipped,
+        )
 
 
 class MailboxOrgMailSource:

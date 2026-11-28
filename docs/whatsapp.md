@@ -35,7 +35,7 @@ Web access was not available while this was built, so the points above come from
 - Only **received** messages are items (`is_from_me` is false). The operator's own messages are left out silently, and so are status updates and broadcast lists (chats ending `@broadcast`).
 - `thread_handle` stands for the chat (a direct chat or a group, by its JID) and `sender_handle` for the sender's number as the bridge records it; the gate turns both into opaque handles. Chat names, contact names, file names, media URLs and keys and every other column are never selected (`whatsappdb.MESSAGES_QUERY`).
 - `read_status` is always `unknown`: the bridge keeps no read state, and the gate asks WhatsApp for none. `has_attachments` is true when `media_type` is set; nothing of the media is read or downloaded.
-- The text goes to the quarantined classifier in memory and nowhere else; the gate stores, logs and serves none of it. A message that cannot be understood (no ID, chat or sender, a time without an offset) is skipped and counted (`incomplete`), and so is any excess over 50,000 messages in the window.
+- The text goes to the quarantined classifier in memory and nowhere else; the gate stores, logs and serves none of it. A message that cannot be understood (no ID, chat or sender, a time without an offset) is skipped and counted (`incomplete`). A row whose time cannot be read cannot be placed in the window, so it counts as skipped even if it is old. So does any excess over 50,000 messages in the window.
 - The 30-day window is counted back from the gate's clock. A bridge has history only from pairing (plus whatever history WhatsApp sent to the new linked device, which is the bridge's to ingest), so right after pairing the window is shorter than 30 days; nothing older ever existed here.
 - The store is read at every tool call, like every source, and only the window's rows are kept.
 
@@ -76,8 +76,8 @@ The tests (`tests/test_whatsapp.py`) drive it with a real MCP client: the mappin
 
 Run once at merge, as the gate's user on the gate's host, **in an isolated gate: a scratch database, another port, and a checkout of your own. Not the shared test tier and not the production install.** If pairing is not possible, record the source as `blocked` with the reason; the ticket then closes as blocked, not as delivered.
 
-1. **Choose and record the bridge** (see "Research status": release date, license, layout). Build it and run it as the gate's user with its store in a `0700` directory.
-2. **Pair** the phone: Settings, Linked devices, scan the QR code the bridge prints. Pairing happens on the bridge; the gate has no part in it. Leave the bridge running.
+1. **Choose and record the bridge** (see "Research status": release date, license, layout). Build and run it as the gate's user, following its own README, with its store in a `0700` directory.
+2. **Pair** the phone: Settings, Linked devices, scan the QR code the bridge prints. Pairing happens on the bridge; the gate has no part in it. Leave the bridge running. Then check the layout the gate expects, read-only: `sqlite3 -readonly <store>/whatsapp.db "select count(*) from whatsmeow_device"` prints `1` (or more), and `sqlite3 -readonly <store>/messages.db ".schema messages"` shows the columns of "The layout the gate expects". If either differs, stop: `whatsappdb.py` needs the real layout first.
 3. **An isolated gate** on a free port with a scratch database:
 
    ```sh
@@ -90,7 +90,7 @@ Run once at merge, as the gate's user on the gate's host, **in an isolated gate:
 4. **Live messages appear as items.** `<checkout>/.venv/bin/python scripts/imessage_check.py --url http://127.0.0.1:18765/mcp` (the script is named for iMessage but asks for any account). Expect `read_only_enforcement: gateway`, status `current`, a recent last sync, and items that carry only handles, minute-precision `received`, `read_status: unknown` and `has_attachments`, with no text. If the layout differs the status is `stale` (check "The layout the gate expects"); if the session is not paired it is `blocked`.
 5. **A newly received message.** Send a message to the paired number from another phone, wait a few seconds, run step 4 again: one more item with a newer `received` time.
 6. **Reading sends no read receipt.** On the sender's phone the message from step 5 must still show two grey ticks (delivered, not read) after the gate has served it. Do not open the chat on the paired phone. Also check, below the gate, that the count of the operator's own messages did not change: `sqlite3 -readonly <store>/messages.db "select count(*) from messages where is_from_me = 1"` before and after.
-7. **Lost session.** Unlink the device on the phone (or delete the device from Linked devices), restart the bridge so it notices, and run step 4: the status is `blocked` or `stale`, never `current` with no items.
+7. **Lost session.** Unlink the device on the phone (or delete the device from Linked devices), restart the bridge so it notices, and run step 4: the status is `blocked` or `stale`, never `current` with no items. If it is still `current`, the bridge left the device row in place after the unlink: the gate then sees the loss only as silence (`stale` after the limit, 72 hours by default). Record that, and the bridge's behavior, with the result.
 8. **Agents cannot read the history.** For each agent user that exists on this host: `sudo -u <user> cat <store>/messages.db` and the same for `whatsapp.db` fail with `Permission denied`. Agents on other hosts have no account here.
 9. Stop the isolated gate (`kill %1`) and delete the scratch directory. Leave the bridge running if the account stays in use.
 
