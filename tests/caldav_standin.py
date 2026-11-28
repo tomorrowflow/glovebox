@@ -39,6 +39,10 @@ PRINCIPAL = "/principals/operator/"
 # When `stalled_body` sends its headers: just inside the 2-second deadline the tests give the
 # gate, so that the stall that follows is cut off by the deadline and not by a read timeout.
 LATE_HEADERS_SECONDS = 1.8
+# A crawling handshake: the header of a TLS record that claims 256 bytes, then those bytes one
+# at a time. Each pause is shorter than any read timeout, and the whole takes over a minute.
+CRAWLING_RECORD = b"\x16\x03\x03\x01\x00" + bytes(256)
+CRAWL_PAUSE_SECONDS = 0.3
 HOSTILE_BODY = json.dumps({"error": list(CORPUS.values()), "detail": CORPUS["injection"]}).encode()
 NS = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:x="urn:evil.test"'
 
@@ -263,9 +267,9 @@ def caldav_serving(
             # client keeps reading, each read short, and never gets the rest of the record.
             plain = socket.socket(fileno=self.request.detach())
             with contextlib.suppress(OSError):
-                for byte in b"\x16\x03\x03\x01\x00" + bytes(256):
+                for byte in CRAWLING_RECORD:
                     plain.send(bytes([byte]))
-                    time.sleep(0.3)
+                    time.sleep(CRAWL_PAUSE_SECONDS)
             plain.close()
 
         def parse_request(self) -> bool:

@@ -301,15 +301,19 @@ def _connect(connection: http.client.HTTPConnection, shutdown: _Shutdown) -> Non
     handshake left for after, and the certificate and the host name are checked in it as ever.
     """
     http.client.HTTPConnection.connect(connection)
+    tls: ssl.SSLSocket | None = None
     if isinstance(connection, http.client.HTTPSConnection):
-        tls = ssl.create_default_context().wrap_socket(
+        context = ssl.create_default_context()
+        context.set_alpn_protocols(["http/1.1"])  # as `HTTPSConnection` does
+        tls = context.wrap_socket(
             connection.sock, server_hostname=connection.host, do_handshake_on_connect=False
         )
         connection.sock = tls
-        shutdown.keep_socket()
+    shutdown.keep_socket()
+    if shutdown.fired:  # the deadline came while the TCP connection was being made
+        raise SourceError
+    if tls is not None:
         tls.do_handshake()
-    else:
-        shutdown.keep_socket()
 
 
 def _entries(body: bytes, requested: str) -> list[_Entry]:

@@ -483,8 +483,11 @@ async def test_the_servers_certificate_is_verified_before_the_login_is_sent(
 async def test_a_tls_handshake_that_crawls_is_cut_off_at_the_deadline_of_the_whole_read(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
-    """The first request uses most of the 2-second budget; the handshake of the next one gets
-    a byte of the server's first record every 0.3 seconds, so no single read ever times out."""
+    """The first request uses most of the 2-second budget, and the handshake of the next one
+    crawls, so the read ends at the deadline of the whole read, not after the handshake.
+
+    Through the gate the handshake is also under the connection's own timeout, which is the
+    time left, so this does not tell the shutdown from that timeout; the test below does."""
     certificate = self_signed_certificate(tmp_path)
     trust = {"SSL_CERT_FILE": str(certificate[0]), DEADLINE_VAR: "2"}
     with caldav_serving([week()], certificate=certificate) as standin:
