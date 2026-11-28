@@ -645,6 +645,14 @@ def test_a_message_with_a_time_that_cannot_be_understood_is_skipped_and_counted(
     assert found.skipped == 1
 
 
+def test_a_message_without_a_sender_is_skipped_only_inside_the_window(store: BridgeStore) -> None:
+    store.receive("inside", "", "2026-01-05 18:00:00+00:00")
+    store.receive("just-before", "", "2025-12-10 18:00:00+00:00")  # within the SQL bounds
+    found = whatsappdb.read_messages(store.path, SINCE, now=NOW, max_silence=None)
+
+    assert found.messages == [] and found.skipped == 1
+
+
 def test_more_messages_than_the_cap_are_reported_as_missing(
     store: BridgeStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -86,16 +86,21 @@ def read_messages(
         while rows := cursor.fetchmany(FETCH_ROWS):
             for row in rows:
                 received = _time_of(row[4])
-                message = None if received is None else _message_of(row, received)
+                if received is None:
+                    skipped += 1
+                    continue
+                if not first <= received < until:
+                    continue  # inside the coarse SQL bounds, outside the window
+                message = _message_of(row, received)
                 if message is None:
                     skipped += 1
-                elif first <= message.received < until:
-                    found.append(message)
-                    if len(found) > 2 * MAX_MESSAGES:
-                        # Only the newest are kept: the text of the rest goes as soon as it
-                        # is known to be over the cap.
-                        skipped += len(found) - MAX_MESSAGES
-                        found = _newest(found)
+                    continue
+                found.append(message)
+                if len(found) > 2 * MAX_MESSAGES:
+                    # Only the newest are kept: the text of the rest goes as soon as it is
+                    # known to be over the cap.
+                    skipped += len(found) - MAX_MESSAGES
+                    found = _newest(found)
         newest = None
         if max_silence is not None:
             bound = _day(now - max_silence - BOUND_MARGIN)
