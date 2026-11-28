@@ -1,0 +1,426 @@
+"""The Signal bridge: a separate process on the gate's host that the gate reads over HTTP.
+
+Signal gives a linked device messages once, as they arrive, and no history. The bridge runs
+the maintained `signal-cli` (JSON-RPC mode, linked to the operator's account), keeps the
+received messages for the 30-day window in a local history and serves them to the gate as the
+messenger document of `glovebox.sources.parse_conversations`. It holds the raw text and a
+session that could send (ADR 0004, 0005): agents never reach it, the gate asks it with GET only,
+and the bridge itself sends nothing to `signal-cli` at all: it never writes to its input.
+
+    python -m glovebox.signal_bridge link --device-name Glovebox   # operator, once: pairing
+    python -m glovebox.signal_bridge serve --account +49... --token-file FILE
+
+Everything signal-cli reports is read through `parse_envelope`, which takes the sender, the
+group, the text and whether there are attachments, and nothing else: names, quotes, previews,
+reactions, filenames and media types are never read. A message's time is when the bridge
+received it, not the sender's own timestamp.
+"""
+
+import argparse
+import hmac
+import json
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import IO, Final, Literal
+
+from glovebox.credentials import CredentialsError, read_credentials
+from glovebox.sources import MAX_TEXT_CHARS, is_loopback
+
+WINDOW: Final = timedelta(days=30)
+# What one answer may weigh: the gate refuses a document over 4 MiB. Messages beyond it are
+# sent as empty objects, which the gate counts as missing (`incomplete`).
+DOCUMENT_BUDGET: Final = 3 * 1024 * 1024
+DEFAULT_PORT: Final = 9205
+RESTART_DELAY_SECONDS: Final = 5.0
+HEALTHY_AFTER_SECONDS: Final = 30.0
+# What signal-cli says, in lower case, when the account is no longer a linked device.
+SESSION_LOST_MARKERS: Final = (
+    "not registered",
+    "authorization failed",
+    "authorizationfailed",
+    "unregistered",
+)
+
+Clock = Callable[[], datetime]
+
+
+@dataclass(frozen=True)
+class Event:
+    """One thing a received envelope means for the history."""
+
+    action: Literal["add", "edit", "delete"]
+    key: str  # the sender and the sender's timestamp of the message the event is about
+    conversation: str = ""
+    sender: str = ""
+    text: str = ""
+    has_media: bool = False
+    expires_in: timedelta | None = None
+
+
+def _text(value: object) -> str:
+    return value[:MAX_TEXT_CHARS] if isinstance(value, str) else ""
+
+
+def _timestamp(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def parse_envelope(params: object) -> Event | None:
+    """The event a `receive` notification stands for, or None for everything that is not a
+    message from someone else: receipts, typing, reactions, the operator's own messages
+    (sync), calls, stories and anything that cannot be understood."""
+    if not isinstance(params, Mapping):
+        return None
+    result = params.get("result", params)
+    envelope = result.get("envelope") if isinstance(result, Mapping) else None
+    if not isinstance(envelope, Mapping):
+        return None
+    sender = envelope.get("sourceNumber") or envelope.get("sourceUuid")
+    if not isinstance(sender, str) or not sender:
+        return None
+    edit = envelope.get("editMessage")
+    if isinstance(edit, Mapping):
+        message = edit.get("dataMessage")
+        target = _timestamp(edit.get("targetSentTimestamp"))
+        if isinstance(message, Mapping) and target is not None:
+            return Event("edit", f"{sender}|{target}", text=_text(message.get("message")))
+        return None
+    message = envelope.get("dataMessage")
+    if not isinstance(message, Mapping):
+        return None
+    removed = message.get("remoteDelete")
+    if isinstance(removed, Mapping):
+        target = _timestamp(removed.get("timestamp"))
+        return Event("delete", f"{sender}|{target}") if target is not None else None
+    sent = _timestamp(message.get("timestamp")) or _timestamp(envelope.get("timestamp"))
+    if sent is None or "reaction" in message:
+        return None
+    attachments = message.get("attachments")
+    has_media = (isinstance(attachments, list) and len(attachments) > 0) or "sticker" in message
+    text = _text(message.get("message"))
+    if not text and not has_media:
+        return None
+    group = message.get("groupInfo")
+    group_id = group.get("groupId") if isinstance(group, Mapping) else None
+    expires = message.get("expiresInSeconds")
+    return Event(
+        "add",
+        f"{sender}|{sent}",
+        conversation=f"group:{group_id}"
+        if isinstance(group_id, str) and group_id
+        else f"dm:{sender}",
+        sender=sender,
+        text=text,
+        has_media=has_media,
+        expires_in=timedelta(seconds=expires) if isinstance(expires, int) and expires > 0 else None,
+    )
+
+
+class History:
+    """The bridge's local history: the received messages of the last 30 days, with their text.
+
+    One SQLite file in the bridge's data directory, closed to everyone but the bridge's user.
+    A message leaves it when it is 30 days old, when it expires (a disappearing message), or
+    when its sender deletes it; deleted text is overwritten (`secure_delete`).
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        os.chmod(path, 0o600)
+        self._db.execute("pragma secure_delete = on")
+        self._db.execute(
+            "create table if not exists messages (key text primary key, conversation text not null,"
+            " sender text not null, received integer not null, expires integer not null,"
+            " has_media integer not null, text text not null)"
+        )
+
+    def apply(self, event: Event, now: datetime) -> None:
+        moment = int(now.timestamp())
+        with self._lock:
+            if event.action == "add":
+                expires = now + min(event.expires_in or WINDOW, WINDOW)
+                self._db.execute(
+                    "insert or ignore into messages values (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        event.key,
+                        event.conversation,
+                        event.sender,
+                        moment,
+                        int(expires.timestamp()),
+                        int(event.has_media),
+                        event.text,
+                    ),
+                )
+            elif event.action == "edit":
+                self._db.execute(
+                    "update messages set text = ? where key = ?", (event.text, event.key)
+                )
+            else:
+                self._db.execute("delete from messages where key = ?", (event.key,))
+            self._prune(moment)
+
+    def recent(self, now: datetime) -> list[tuple[str, str, str, int, bool, str]]:
+        """The messages inside the window, newest first: key, conversation, sender, received
+        (epoch seconds), whether there are attachments, text."""
+        with self._lock:
+            self._prune(int(now.timestamp()))
+            rows = self._db.execute(
+                "select key, conversation, sender, received, has_media, text from messages"
+                " order by received desc, key"
+            ).fetchall()
+        return [(k, c, s, r, bool(m), t) for k, c, s, r, m, t in rows]
+
+    def _prune(self, moment: int) -> None:
+        cutoff = moment - int(WINDOW.total_seconds())
+        self._db.execute(
+            "delete from messages where expires <= ? or received < ?", (moment, cutoff)
+        )
+
+
+class Bridge:
+    """The history, the session state, and the document the gate reads."""
+
+    def __init__(self, account: str, config_dir: Path, history: History, clock: Clock) -> None:
+        self.account = account
+        self._config_dir = config_dir
+        self._history = history
+        self._clock = clock
+        self.running = False  # signal-cli is up
+        self.lost = False  # signal-cli said the session is gone
+
+    def ingest(self, line: str) -> None:
+        """One line of signal-cli's output. Anything but a message notification is dropped."""
+        try:
+            notification = json.loads(line)
+        except ValueError:
+            return
+        if not isinstance(notification, Mapping) or notification.get("method") != "receive":
+            return
+        event = parse_envelope(notification.get("params"))
+        if event is not None:
+            self._history.apply(event, self._clock())
+
+    def linked(self) -> bool:
+        """Whether signal-cli's own account list has this account."""
+        try:
+            accounts = json.loads((self._config_dir / "data" / "accounts.json").read_text())[
+                "accounts"
+            ]
+            return any(entry.get("number") == self.account for entry in accounts)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
+
+    def answer(self) -> tuple[int, bytes]:
+        """The status and body for a GET: 403 for a session that is lost or was never linked,
+        503 while signal-cli is not running, else the document."""
+        if self.lost or not self.linked():
+            return 403, b""
+        if not self.running:
+            return 503, b""
+        now = self._clock()
+        conversations: dict[str, list[dict[str, object]]] = {}
+        spent = 0
+        dropped = 0
+        for key, conversation, sender, received, has_media, text in self._history.recent(now):
+            sent = datetime.fromtimestamp(received, UTC).replace(second=0, microsecond=0)
+            message: dict[str, object] = {
+                "id": key,
+                "from": sender,
+                "sent": sent.isoformat().replace("+00:00", "Z"),
+                "text": text,
+            }
+            if has_media:
+                message["media"] = [{}]
+            spent += len(json.dumps(message))
+            if spent > DOCUMENT_BUDGET:
+                dropped += 1
+            else:
+                conversations.setdefault(conversation, []).append(message)
+        listed: list[dict[str, object]] = [
+            {"id": conversation, "messages": list(reversed(messages))}
+            for conversation, messages in conversations.items()
+        ]
+        if dropped:
+            listed.append({"id": "over-budget", "messages": [{}] * dropped})
+        return 200, json.dumps({"account": self.account, "conversations": listed}).encode()
+
+
+def make_server(bridge: Bridge, token: str, host: str, port: int) -> ThreadingHTTPServer:
+    """The HTTP side: GET of `/` with the bearer token, nothing else."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, status: int, body: bytes = b"") -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            presented = self.headers.get("Authorization", "")
+            if not hmac.compare_digest(presented.encode(), f"Bearer {token}".encode()):
+                self._reply(401)
+            elif self.path != "/":
+                self._reply(404)
+            else:
+                self._reply(*bridge.answer())
+
+        def _refuse(self) -> None:
+            self._reply(405)
+
+        do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _refuse
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass  # a request line carries nothing worth keeping
+
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def signal_cli_command(signal_cli: str, config_dir: Path, account: str) -> list[str]:
+    """The one long-running command: receive only, no attachment downloads, no stories. The
+    receive mode and read receipts are signal-cli's defaults (on start, no read receipts)."""
+    return [
+        signal_cli,
+        "--config",
+        str(config_dir),
+        "-a",
+        account,
+        "jsonRpc",
+        "--ignore-attachments",
+        "--ignore-stories",
+    ]
+
+
+def pump_stdout(stream: IO[str], bridge: Bridge) -> None:
+    for line in stream:
+        bridge.ingest(line)
+
+
+def watch_stderr(stream: IO[str], bridge: Bridge, lost: threading.Event) -> None:
+    """Note that the session is gone; the text itself is dropped."""
+    for line in stream:
+        if any(marker in line.lower() for marker in SESSION_LOST_MARKERS):
+            bridge.lost = True
+            lost.set()
+
+
+def supervise(bridge: Bridge, command: Sequence[str], stop: threading.Event) -> None:
+    """Keep signal-cli running and feed its output to the bridge, until `stop` is set.
+
+    Its input stays open and is never written to: the bridge sends signal-cli no request.
+    The session counts as lost from the first sign of it until a later run goes on for
+    HEALTHY_AFTER_SECONDS without one (after relinking, restart the bridge).
+    """
+    while not stop.is_set():
+        lost = threading.Event()
+        started = time.monotonic()
+        try:
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except OSError:
+            bridge.running = False
+            stop.wait(RESTART_DELAY_SECONDS)
+            continue
+        assert process.stdout is not None and process.stderr is not None
+        threading.Thread(
+            target=watch_stderr, args=(process.stderr, bridge, lost), daemon=True
+        ).start()
+        reader = threading.Thread(target=pump_stdout, args=(process.stdout, bridge), daemon=True)
+        reader.start()
+        bridge.running = True
+        while process.poll() is None and not stop.wait(0.5):
+            if not lost.is_set() and time.monotonic() - started >= HEALTHY_AFTER_SECONDS:
+                bridge.lost = False
+        bridge.running = False
+        if process.poll() is None:
+            process.terminate()
+        process.wait()
+        reader.join(timeout=5)
+        stop.wait(RESTART_DELAY_SECONDS)
+
+
+def private_directory(path: Path) -> Path:
+    """The data directory, created closed to everyone but the user; one that is open is refused."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if stat.S_IMODE(path.stat().st_mode) & 0o077:
+        raise SystemExit("signal bridge: the data directory is accessible to group or others")
+    return path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="signal_bridge", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--data-dir", type=Path, default=Path("~/.local/share/glovebox-signal"))
+    parser.add_argument("--signal-cli", default="signal-cli", help="the signal-cli executable")
+    commands = parser.add_subparsers(dest="command", required=True)
+    link = commands.add_parser("link", help="pair as a linked device (operator, once)")
+    link.add_argument("--device-name", default="Glovebox")
+    serve = commands.add_parser("serve", help="receive and serve to the gate")
+    serve.add_argument("--account", required=True, help="the linked number, e.g. +4915112345678")
+    serve.add_argument(
+        "--token-file", type=Path, required=True, help="the bearer token (mode 0600)"
+    )
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=DEFAULT_PORT)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    data_dir = private_directory(args.data_dir.expanduser())
+    config_dir = private_directory(data_dir / "signal-cli")
+    if args.command == "link":
+        # signal-cli prints the link (`sgnl://linkdevice?...`) for the phone to scan; render
+        # it with any QR tool. Nothing here is read or kept.
+        command = [args.signal_cli, "--config", str(config_dir), "link", "-n", args.device_name]
+        return subprocess.run(command, check=False).returncode
+    if not is_loopback(f"http://{args.host}"):
+        print("signal bridge: it serves only this host", file=sys.stderr)
+        return 2
+    try:
+        token = read_credentials(args.token_file).reveal()
+    except CredentialsError as error:
+        print(f"signal bridge: {error}", file=sys.stderr)
+        return 2
+    if not token:
+        print("signal bridge: the token file is empty", file=sys.stderr)
+        return 2
+    bridge = Bridge(
+        args.account, config_dir, History(data_dir / "history.db"), lambda: datetime.now(UTC)
+    )
+    stop = threading.Event()
+    threading.Thread(
+        target=supervise,
+        args=(bridge, signal_cli_command(args.signal_cli, config_dir, args.account), stop),
+        daemon=True,
+    ).start()
+    server = make_server(bridge, token, args.host, args.port)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

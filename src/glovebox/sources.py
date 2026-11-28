@@ -32,6 +32,7 @@ SourceKind = Literal[
     "fixture_mail",
     "fixture_messenger",
     "imessage",
+    "signal",
     "fixture_calendar",
     "o365_mail",
     "mailbox_org_mail",
@@ -54,8 +55,9 @@ READ_ONLY_ENFORCEMENT: dict[str, ReadOnlyEnforcement] = {
     **dict.fromkeys(SOURCE_KINDS, "gateway"),
     "o365_mail": "provider",
 }
-# Kinds whose account must name a credentials file. The fixture kinds and the iMessage
-# source (a local file, or a stand-in that asks for none) need none.
+# Kinds whose account must name a credentials file. The fixture kinds, the iMessage source (a
+# local file, or a stand-in that asks for none) and the Signal source (a bridge on this host,
+# or the stand-in) need none.
 CREDENTIALS_REQUIRED: frozenset[str] = frozenset({"o365_mail", MAILBOX_ORG_KIND})
 HTTP_SCHEMES = ("http", "https")
 IMAP_SCHEMES = ("imap", "imaps")
@@ -311,6 +313,32 @@ class IMessageSource(FixtureSource):
         return SourceMailbox(account_key="imessage", items=list(items.values()), skipped=skipped)
 
 
+class SignalSource(FixtureSource):
+    """Signal conversations, from the Signal bridge (`glovebox.signal_bridge`) or its stand-in.
+
+    The source is the bridge's http(s) address. The bridge answers a GET with the messenger
+    document of `FixtureMessengerSource`, one conversation per Signal chat, and holds the
+    linked session and the local history; a bridge on another host is authenticated like the
+    iMessage one. A bridge answers 403 for a session that was lost or never linked, which is
+    `blocked`; any other failure is `stale`. Signal has no read state to give, so every item
+    is `unknown`.
+    """
+
+    kind: SourceKind = "signal"
+
+    def parse(self, document: object) -> SourceMailbox:
+        return parse_conversations(document)
+
+    def fetch(self, since: datetime, now: datetime) -> SourceMailbox:
+        if not isinstance(self._location, str):
+            raise SourceError
+        if bridge_problem(self._location, self._bearer is not None) is not None:
+            # Also enforced when the account is added; this holds if the stored source or
+            # credentials changed since. Nothing is sent: access is not granted.
+            raise SourceBlocked
+        return super().fetch(since, now)
+
+
 class MailboxOrgMailSource:
     """The operator's mailbox.org inbox, read over IMAP and never changed; see
     `glovebox.imapmail`.
@@ -528,9 +556,10 @@ FIXTURE_SOURCES: dict[str, type[FixtureSource]] = {
     "fixture_mail": FixtureMailSource,
     "fixture_messenger": FixtureMessengerSource,
     "imessage": IMessageSource,
+    "signal": SignalSource,
 }
 # Kinds that send their credentials, as a bearer token, to the HTTP source they read.
-BEARER_KINDS: frozenset[str] = frozenset({"imessage"})
+BEARER_KINDS: frozenset[str] = frozenset({"imessage", "signal"})
 
 
 def open_source(
