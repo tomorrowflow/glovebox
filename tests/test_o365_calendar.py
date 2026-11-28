@@ -592,6 +592,41 @@ def test_the_operator_signs_in_with_the_read_permission_only(
         }
 
 
+def test_a_time_zone_that_does_not_exist_is_refused_before_anything_is_asked_of_microsoft(
+    graph: GraphStandIn, certificate: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "work.json"
+
+    result = sign_in(graph, certificate, target, timezone="Mars/Base")
+
+    assert result.returncode == 1
+    assert "time zone" in result.stderr
+    assert not target.exists()
+    assert graph.requests == []
+
+
+def test_a_time_zone_is_for_a_calendar_login_only(
+    graph: GraphStandIn, certificate: Path, tmp_path: Path
+) -> None:
+    result = operator(
+        tmp_path / "login.db",
+        "o365-login",
+        "--client-id",
+        CLIENT_ID,
+        "--authority",
+        graph.authority,
+        "--timezone",
+        "Europe/Berlin",
+        "--credentials",
+        str(tmp_path / "mail.json"),
+        **trust(certificate),
+    )
+
+    assert result.returncode == 1
+    assert "--calendar" in result.stderr
+    assert graph.requests == []
+
+
 def test_a_sign_in_that_would_grant_a_write_permission_is_not_saved(
     graph: GraphStandIn, certificate: Path, tmp_path: Path
 ) -> None:

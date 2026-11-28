@@ -70,7 +70,7 @@ The command prints a short code and an address. Open the address in a browser si
 ```
 .venv/bin/glovebox account add work --kind o365_calendar \
   --source https://graph.microsoft.com/v1.0 \
-  --credentials ~/glovebox-secrets/work-o365.json
+  --credentials ~/glovebox-secrets/work-o365-calendar.json
 .venv/bin/glovebox token issue --account work --label work-calendar
 ```
 
@@ -92,7 +92,7 @@ Each is a fixed class; nothing an upstream said reaches a response, a log or an 
 | What happens | Account status |
 |---|---|
 | No sign-in in the credentials file; the credentials file cannot be used | `blocked` |
-| The refresh is refused with `invalid_grant`, `consent_required`, `interaction_required`, `login_required`, `invalid_client`, `unauthorized_client`, `invalid_scope` or `access_denied` (consent missing or withdrawn, sign-in expired or revoked) | `blocked` |
+| The refresh is refused with `invalid_grant`, `consent_required`, `interaction_required`, `invalid_client`, `unauthorized_client` or `access_denied` (consent missing or withdrawn, sign-in expired or revoked); any other refusal is an outage | `blocked` |
 | Graph answers `401` or `403` | `blocked` |
 | The token reports a scope that could write | `blocked` |
 | Sign-in service or Graph unreachable, `429` (throttling), `5xx`, a timeout, an answer that is not JSON or not the shape of a `calendarView` page, a next-page link to any other host, more than 100 pages | `stale`, with the last successful sync time kept |

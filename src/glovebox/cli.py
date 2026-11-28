@@ -70,7 +70,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     login.add_argument(
         "--timezone",
-        default="UTC",
         help="with --calendar, the calendar's IANA time zone, for all-day events (default: UTC)",
     )
     login.add_argument(
@@ -183,6 +182,8 @@ def _o365_login(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
         sign_in,
     )
 
+    if args.timezone is not None and not args.calendar:
+        raise AccessError("--timezone is for a calendar login: add --calendar")
     authority = args.authority or f"{AUTHORITY_URL}/{args.tenant}"
     try:
         login = sign_in(
@@ -190,7 +191,7 @@ def _o365_login(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
             authority,
             lambda message: print(message, file=err),
             CALENDAR_SCOPES if args.calendar else SCOPES,
-            args.timezone if args.calendar else None,
+            (args.timezone or "UTC") if args.calendar else None,
         )
     except SignInFailed as error:
         print(f"glovebox: the sign-in failed: {error}", file=err)
