@@ -73,6 +73,8 @@ READ_CHUNK_BYTES = 64 * 1024
 # than a day, or with parts that make several occurrences of one day, is not expanded either.
 STEP_DAYS = {"DAILY": 1, "WEEKLY": 7, "MONTHLY": 28, "YEARLY": 365}
 SUBDAY_PARTS = ("BYHOUR", "BYMINUTE", "BYSECOND")
+# The parts of a rule that list several days or months within one step.
+REPEATING_PARTS = ("BYDAY", "BYMONTHDAY", "BYYEARDAY", "BYWEEKNO", "BYMONTH")
 
 PROPFIND_BODY = b"""<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
@@ -351,7 +353,7 @@ def _read_calendars(server: _Server, source: str, address: str, now: datetime) -
 
 
 @dataclass(frozen=True)
-class Parsed:
+class ParsedResource:
     """What one calendar object held, as the gate keeps it."""
 
     events: list[SourceEvent]
@@ -361,7 +363,7 @@ class Parsed:
 
 def parse_resource(
     text: str | None, calendar_zone: tzinfo | None, address: str, now: datetime
-) -> Parsed:
+) -> ParsedResource:
     """The occurrences in the look-ahead of the events of one iCalendar object.
 
     `address` is the operator's own, lowercased: the one attendee whose participation is
@@ -370,14 +372,16 @@ def parse_resource(
     counts as one skipped event.
     """
     if not text or len(text) > MAX_RESOURCE_CHARS:
-        return Parsed([], skipped=1)
+        return ParsedResource([], skipped=1)
     try:
         return _parse_resource(text, calendar_zone, address, now)
     except Exception:  # a third-party parser of attacker-written text can fail any way
-        return Parsed([], skipped=1)
+        return ParsedResource([], skipped=1)
 
 
-def _parse_resource(text: str, calendar_zone: tzinfo | None, address: str, now: datetime) -> Parsed:
+def _parse_resource(
+    text: str, calendar_zone: tzinfo | None, address: str, now: datetime
+) -> ParsedResource:
     calendar = icalendar.Calendar.from_ical(text)
     window_start, window_end = look_ahead(now)
     components = calendar.walk("VEVENT")
@@ -409,7 +413,7 @@ def _parse_resource(text: str, calendar_zone: tzinfo | None, address: str, now: 
             skipped += 1
         elif event.start != event.end:  # an event with no length holds no time
             found.append(event)
-    return Parsed(found, skipped=skipped, unexpanded=bool(unexpandable_uids))
+    return ParsedResource(found, skipped=skipped, unexpanded=bool(unexpandable_uids))
 
 
 def _zone_named_by(calendar: icalendar.Calendar) -> tzinfo | None:
@@ -438,13 +442,14 @@ def _expandable(component: icalendar.Component, window_end: datetime) -> bool:
     """Whether the recurrence rule of an event can be expanded within bounds.
 
     A rule of whole days or longer, with no part that makes several occurrences of one day,
-    and that does not need more than MAX_CANDIDATES steps to reach the look-ahead.
+    and that does not need more than MAX_CANDIDATES occurrences to be worked out up to the
+    look-ahead, or up to its own end if that comes first.
     """
     rules = component.get("RRULE")
     start = component.get("DTSTART")
     if rules is None or start is None:
         return True
-    first = start.dt.date() if isinstance(start.dt, datetime) else start.dt
+    first = _day_of(start.dt)
     for rule in rules if isinstance(rules, list) else [rules]:
         frequency = (rule.get("FREQ") or [""])[0]
         interval = (rule.get("INTERVAL") or [1])[0]
@@ -452,8 +457,15 @@ def _expandable(component: icalendar.Component, window_end: datetime) -> bool:
             return False
         if not isinstance(interval, int) or interval < 1:
             return False
-        steps = (window_end.date() - first).days / (STEP_DAYS[frequency] * interval)
-        if steps > MAX_CANDIDATES:
+        last = window_end.date()
+        if rule.get("UNTIL"):
+            last = min(last, _day_of(rule["UNTIL"][0]))
+        steps = (last - first).days / (STEP_DAYS[frequency] * interval)
+        if rule.get("COUNT"):
+            steps = min(steps, rule["COUNT"][0])
+        # A rule that lists several days or months to a step makes that many occurrences.
+        listed = max((len(rule.get(part, [])) for part in REPEATING_PARTS), default=1)
+        if steps * max(listed, 1) > MAX_CANDIDATES:
             return False
     return True
 
@@ -499,7 +511,9 @@ def _span_of(start: object, end: object, zone: tzinfo) -> tuple[datetime, dateti
         and not isinstance(start, datetime)
         and not isinstance(end, datetime)
     ):
-        span = local_midnight(start, zone), local_midnight(end, zone)
+        # An all-day event ending on the day it starts is, as clients mean it, that one day.
+        last = start + timedelta(days=1) if end == start else end
+        span = local_midnight(start, zone), local_midnight(last, zone)
     else:
         return None
     return span if to_minute(span[0]) <= to_minute(span[1]) else None

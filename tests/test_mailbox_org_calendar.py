@@ -332,6 +332,11 @@ async def test_a_source_that_names_the_calendar_home_or_one_calendar_is_read_too
         ("DTSTART:20260111T090000Z\r\nRRULE:FREQ=SECONDLY", "unknown"),  # finer than a day
         ("DTSTART:20260111T090000Z\r\nRRULE:FREQ=DAILY;BYHOUR=1,2,3,4,5", "unknown"),
         ("DTSTART:20260111T090000Z\r\nRRULE:FREQ=DAILY;INTERVAL=0", "unknown"),
+        # A series that has ended, or has few occurrences, is cheap however long ago it began.
+        ("DTSTART:18000101T090000Z\r\nRRULE:FREQ=DAILY;UNTIL=18010101T090000Z", "ended"),
+        ("DTSTART:18000101T090000Z\r\nRRULE:FREQ=DAILY;COUNT=3", "ended"),
+        # One step lists seven days, so it makes seven times the occurrences.
+        ("DTSTART:18000101T090000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU", "unknown"),
     ],
 )
 @pytest.mark.anyio
@@ -339,7 +344,7 @@ async def test_a_series_is_expanded_or_marks_its_time_unknown_and_never_free(
     start_gate: GateStarter, tmp_path: Path, series: str, expected: str
 ) -> None:
     lines = f"BEGIN:VEVENT\r\nUID:series@x\r\nDTSTAMP:20260101T000000Z\r\n{series}\r\n"
-    lines += "DTEND:20260111T100000Z\r\nEND:VEVENT"
+    lines += "DURATION:PT1H\r\nEND:VEVENT"
     start = time.monotonic()
     with caldav_serving([calendar_object(lines)]) as standin:
         with serving_gate(start_gate, tmp_path, standin) as gate:
@@ -348,9 +353,27 @@ async def test_a_series_is_expanded_or_marks_its_time_unknown_and_never_free(
 
     assert time.monotonic() - start < 30
     states = {state for _, _, state in windows}
-    assert "free" not in states if expected == "unknown" else "busy" in states
-    if expected == "unknown":
-        assert states == {"unknown"}
+    assert (
+        states
+        == {
+            "unknown": {"unknown"},
+            "ended": {"free"},  # nothing of it is in the look-ahead
+            "expanded": {"free", "busy"},
+        }[expected]
+    )
+
+
+@pytest.mark.anyio
+async def test_an_all_day_event_that_ends_on_its_start_day_is_that_one_day(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    day = calendar_object(event("day@x", "20260115", "20260115", all_day=True))
+    with caldav_serving([day]) as standin:
+        with serving_gate(start_gate, tmp_path, standin) as gate:
+            async with agent_client(gate) as client:
+                spans = await spans_of(client, EVENTS_TOOL)
+
+    assert spans == ["2026-01-15T00:00Z/2026-01-16T00:00Z"]
 
 
 # --- nothing is ever changed -----------------------------------------------------------------
