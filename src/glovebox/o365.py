@@ -248,14 +248,13 @@ class O365CalendarSource:
                     failed += 1
                 elif clip_to_look_ahead(event.start, event.end, now) is not None:
                     events.append(event)
-        # Both views list the same entries, and an entry that is not an event, or has no
-        # readable all-day flag, is not known to be either kind: it is one entry however many
-        # views show it, and one that only the zone view shows still counts.
+        # Both views list the same entries, so an entry of no known kind is one entry however
+        # many views show it, and still counts if only the zone view does.
         skipped = failed + max(unreadable)
         return SourceCalendar(
             events=identified(events),
             skipped=skipped,
-            # What an entry that was left out holds is not known, so no time is known to be free.
+            # What a left-out entry holds is not known, so no time is known to be free.
             incomplete_from=look_ahead(now)[0] if skipped else None,
         )
 
