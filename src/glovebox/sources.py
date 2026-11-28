@@ -29,12 +29,17 @@ from glovebox.credentials import Secret, read_credentials
 ReadStatus = Literal["read", "unread", "unknown"]
 MAILBOX_ORG_KIND: Final = "mailbox_org_mail"
 SourceKind = Literal[
-    "fixture_mail", "fixture_messenger", "imessage", "mailbox_org_mail", "fixture_calendar"
+    "fixture_mail",
+    "fixture_messenger",
+    "imessage",
+    "fixture_calendar",
+    "o365_mail",
+    "mailbox_org_mail",
 ]
 # Who stops a write to the source. `provider`: the access method cannot write at all, so the
 # gate could not write if it tried. `gateway`: the access method could write and the gate has
-# no code path that does (ADR 0003). No source has a provider-enforced read-only access yet:
-# an IMAP login, mailbox.org's included, can write.
+# no code path that does (ADR 0003). Office 365 mail is the one source whose credential
+# cannot write; an IMAP login, mailbox.org's included, can.
 ReadOnlyEnforcement = Literal["gateway", "provider"]
 # How fresh and complete an account's data is. `current`: the last sync read the whole
 # source. `incomplete`: it did, but some items could not be understood and are missing.
@@ -45,10 +50,13 @@ SOURCE_KINDS: tuple[str, ...] = get_args(SourceKind)
 # The kinds whose account is a calendar, read by the calendar tools; every other kind is
 # mail or messenger items, read by the item tools.
 CALENDAR_KINDS: frozenset[str] = frozenset({"fixture_calendar"})
-READ_ONLY_ENFORCEMENT: dict[str, ReadOnlyEnforcement] = dict.fromkeys(SOURCE_KINDS, "gateway")
+READ_ONLY_ENFORCEMENT: dict[str, ReadOnlyEnforcement] = {
+    **dict.fromkeys(SOURCE_KINDS, "gateway"),
+    "o365_mail": "provider",
+}
 # Kinds whose account must name a credentials file. The fixture kinds and the iMessage
 # source (a local file, or a stand-in that asks for none) need none.
-CREDENTIALS_REQUIRED: frozenset[str] = frozenset({MAILBOX_ORG_KIND})
+CREDENTIALS_REQUIRED: frozenset[str] = frozenset({"o365_mail", MAILBOX_ORG_KIND})
 HTTP_SCHEMES = ("http", "https")
 IMAP_SCHEMES = ("imap", "imaps")
 
@@ -543,6 +551,13 @@ def open_source(
         if secret is None:
             raise SourceBlocked
         return MailboxOrgMailSource(location, secret, mailbox_read_deadline)
+    if kind == "o365_mail":
+        if secret is None or credentials is None:
+            raise SourceBlocked
+        # Imported late: MSAL and its HTTP library load only for an account that needs them.
+        from glovebox.o365 import O365MailSource
+
+        return O365MailSource(location, credentials, secret)
     adapter = FIXTURE_SOURCES.get(kind)
     if adapter is None:
         raise SourceError
