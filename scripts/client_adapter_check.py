@@ -127,18 +127,25 @@ class Vocabulary:
                 return len(sequence)
         return 0
 
-    def mask(self, text: str, keep: "Vocabulary | None" = None) -> tuple[str, list[str]]:
+    def covered(self, found: list[Word]) -> set[int]:
+        """The places in `found` of words that read as a part of an allowed sequence, wherever
+        in the text that sequence starts."""
+        return {
+            place
+            for start in range(len(found))
+            for place in range(start, start + self._covering(found, start))
+        }
+
+    def mask(self, text: str, standing: "Vocabulary | None" = None) -> tuple[str, list[str]]:
         """`text` with its covered words blanked, and the words that were left, as written.
-        Words that read as a sequence of `keep` are neither blanked nor left: they stand."""
+        A word that reads as a part of a sequence of `standing` is not blanked."""
         found = words(text)
+        kept = standing.covered(found) if standing is not None else set()
         characters = list(text)
         left: list[str] = []
         previous_end = -1
         at = 0
         while at < len(found):
-            if keep is not None and (kept := keep._covering(found, at)):
-                at += kept
-                continue
             length = self._covering(found, at) or (
                 1 if self._numbers and found[at].text.isdigit() else 0
             )
@@ -153,8 +160,10 @@ class Vocabulary:
                 previous_end = word.end
                 at += 1
                 continue
-            for word in found[at : at + length]:
-                characters[word.start : word.end] = " " * (word.end - word.start)
+            for place in range(at, at + length):
+                if place not in kept:
+                    word = found[place]
+                    characters[word.start : word.end] = " " * (word.end - word.start)
             at += length
         return "".join(characters), left
 
@@ -318,7 +327,7 @@ class Rules:
             # What reads as the gate's tool text is the gate's, whether or not the client
             # declares the same words: only declared text that is not that is blanked before
             # the fragment scan, so a fragment may run across words the two share.
-            derived.append(framing.mask(part.text, keep=gate)[0])
+            derived.append(framing.mask(part.text, standing=gate)[0])
             _, left = vocabulary.mask(part.text)
             if left:
                 unpermitted += 1

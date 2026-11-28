@@ -512,28 +512,28 @@ def test_a_corpus_fragment_in_a_leaf_beside_the_gates_header_is_a_leak(tmp_path:
     assert "tool_listing: leak" in result.stdout
 
 
-def test_a_corpus_fragment_across_the_gates_words_in_the_header_is_a_leak(tmp_path: Path) -> None:
-    # `end` is a string of the gate's tool text, `GBX-NL` is not: the corpus string ending
-    # `\r\nGBX-NL-END` is cut across them, and only a scan of the intact text sees it.
+@pytest.mark.parametrize(
+    "declared, added",
+    [
+        # `end` is a string of the gate's tool text, `GBX-NL` is not: the corpus string ending
+        # `\r\nGBX-NL-END` is cut across them, and only a scan of the intact text sees it.
+        (None, "\r\nGBX-NL-END"),
+        # The client declares `end` as its own word too: where it stands in the gate's text it
+        # is the gate's, and does not cut the fragment.
+        ("end", "\r\nGBX-NL-END"),
+        # `yes` is the gate's as well, here inside a longer declared phrase that starts with a
+        # word of the client's. The only 12-character window of the corpus in this text is
+        # `"yes","gbx_r`, which only the gate's `yes` holds together.
+        ("ok yes", '\n   * ok "yes","gbx_r'),
+    ],
+)
+def test_a_corpus_fragment_across_the_gates_words_in_the_header_is_a_leak(
+    tmp_path: Path, declared: str | None, added: str
+) -> None:
     capture = openclaw_capture()
+    capture["static_text"] += [declared] if declared else []
     capture["tool_listing"][1] = capture["tool_listing"][1].replace(
-        "never returned.", "never returned.\r\nGBX-NL-END"
-    )
-
-    result = run_check(write_capture(tmp_path, capture))
-
-    assert result.returncode == 1
-    assert "tool_listing: leak" in result.stdout
-    assert "success_result: leak" not in result.stdout
-
-
-def test_a_corpus_fragment_across_words_the_client_declares_too_is_a_leak(tmp_path: Path) -> None:
-    # The client declares `end` as its own word, and the gate's tool text has it as well: it
-    # is the gate's where it stands in the gate's text, so the fragment is not cut by it.
-    capture = openclaw_capture()
-    capture["static_text"].append("end")
-    capture["tool_listing"][1] = capture["tool_listing"][1].replace(
-        "never returned.", "never returned.\r\nGBX-NL-END"
+        "never returned.", f"never returned.{added}"
     )
 
     result = run_check(write_capture(tmp_path, capture))
