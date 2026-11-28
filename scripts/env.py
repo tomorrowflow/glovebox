@@ -72,13 +72,8 @@ INITIALIZE_REQUEST: dict[str, object] = {
         "clientInfo": {"name": "glovebox-env-check", "version": "0"},
     },
 }
-LIST_ITEMS_ID = 2  # the id of the `list_items` call that follows it on a local stack
-LIST_ITEMS_REQUEST: dict[str, object] = {
-    "jsonrpc": "2.0",
-    "id": LIST_ITEMS_ID,
-    "method": "tools/call",
-    "params": {"name": "list_items", "arguments": {"limit": 1}},
-}
+TOOL_CALL_ID = 2  # the id of each tool call `check` sends after it, one at a time
+FIXTURE_KIND = "fixture_mail"  # the source kind of the account the fixture bootstrap registers
 # The gate settings `up` does not install but the runner passes on; they belong to the release.
 GATE_SETTINGS = ("GLOVEBOX_HOST", "GLOVEBOX_PORT", "GLOVEBOX_ALLOWED_HOSTS")
 GATE_PATH = "/mcp"  # where the gate serves MCP; `check --url` adds it to an origin-only URL
@@ -694,32 +689,61 @@ def probe_gate(url: str, token: str | None) -> str:
     return initialize(url, token)[0]
 
 
-def probe_fixture_items(url: str, token: str | None) -> str:
-    """Ask the gate for one item: ok, empty (the fixture account serves none) or unhealthy.
+def call_tool(
+    url: str, token: str | None, session: str | None, name: str, arguments: dict[str, object]
+) -> dict[str, object] | None:
+    """The payload of a successful tool call (`error` is `none`), or None for anything else."""
+    request: dict[str, object] = {
+        "jsonrpc": "2.0",
+        "id": TOOL_CALL_ID,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    }
+    state, _, messages = post_message(url, token, request, session)
+    if state != "ok":
+        return None
+    for message in messages:
+        if not isinstance(message, dict) or message.get("id") != TOOL_CALL_ID:
+            continue
+        result = message.get("result")
+        content = result.get("structuredContent") if isinstance(result, dict) else None
+        if isinstance(content, dict) and content.get("error") == "none":
+            return content
+    return None
 
-    An empty gate answers every request, so `probe_gate` alone reports it healthy.
+
+def probe_fixture_items(url: str, token: str | None) -> str:
+    """Ask for one item of each fixture mail account: ok, empty or unhealthy.
+
+    An empty gate answers every request, so `probe_gate` alone reports it healthy. The
+    accounts are the ones the token covers whose source kind is `fixture_mail` (the kind the
+    bootstrap registers), each asked for by its handle: an item of any other account does
+    not show that the fixture account serves anything. A token covering none is unhealthy.
     """
     state, session = initialize(url, token)
     if state != "ok":
         return "unhealthy"
     post_message(url, token, {"jsonrpc": "2.0", "method": "notifications/initialized"}, session)
-    state, _, messages = post_message(url, token, LIST_ITEMS_REQUEST, session)
-    items = next((found for found in map(_listed_items, messages) if found is not None), None)
-    if state != "ok" or items is None:
+    listed = call_tool(url, token, session, "list_accounts", {})
+    accounts = listed.get("accounts") if listed else None
+    if not isinstance(accounts, list):
         return "unhealthy"
-    return "ok" if items else "empty"
-
-
-def _listed_items(message: object) -> list[object] | None:
-    """The items of a successful `list_items` reply, or None for any other message."""
-    if not isinstance(message, dict) or message.get("id") != LIST_ITEMS_ID:
-        return None
-    result = message.get("result")
-    content = result.get("structuredContent") if isinstance(result, dict) else None
-    if not isinstance(content, dict) or content.get("error") != "none":
-        return None
-    items = content.get("items")
-    return items if isinstance(items, list) else None
+    handles = [
+        account.get("account_handle")
+        for account in accounts
+        if isinstance(account, dict) and account.get("source_kind") == FIXTURE_KIND
+    ]
+    if not handles or not all(isinstance(handle, str) for handle in handles):
+        return "unhealthy"
+    outcome = "ok"
+    for handle in handles:
+        page = call_tool(url, token, session, "list_items", {"account_handle": handle, "limit": 1})
+        items = page.get("items") if page else None
+        if not isinstance(items, list):
+            return "unhealthy"
+        if not items:
+            outcome = "empty"
+    return outcome
 
 
 def _parse_json(text: str) -> object | None:

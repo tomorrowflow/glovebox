@@ -195,6 +195,54 @@ def test_the_fixture_account_serves_nothing_on_a_real_clock(
         assert env.probe_fixture_items(gate.url, gate.token) == "empty"
 
 
+def chat_with_message_sent(path: Path, sent: str) -> Path:
+    """A messenger document with one message: a second account that may serve items."""
+    conversation = {
+        "id": "c1",
+        "participants": ["+15550100", "+15550102"],
+        "messages": [{"from": "+15550102", "sent": sent, "text": "Fixture message."}],
+    }
+    path.write_text(json.dumps({"account": "+15550100", "conversations": [conversation]}))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("now", "chat_sent", "expected"),
+    [
+        # Another account's item must not stand for the fixture account's.
+        ("2026-11-28T08:29:00Z", "2026-11-27T10:00:00Z", "empty"),
+        # The fixture account serves items; the other account's emptiness is not its fault.
+        ("FIXTURE_NOW", "2025-01-01T10:00:00Z", "ok"),
+        ("FIXTURE_NOW", "2026-01-06T10:00:00Z", "ok"),
+    ],
+)
+def test_the_probe_asks_for_the_fixture_mail_account_and_no_other(
+    start_gate: GateStarter, tmp_path: Path, now: str, chat_sent: str, expected: str
+) -> None:
+    env = load_env_module()
+    accounts = {
+        "fixture": cast_mail(tmp_path),
+        "chat": chat_with_message_sent(tmp_path / "chat.json", chat_sent),
+    }
+    with start_gate(
+        accounts=accounts,
+        kinds={"chat": "fixture_messenger"},
+        now=env.FIXTURE_NOW if now == "FIXTURE_NOW" else now,
+    ) as gate:
+        assert env.probe_fixture_items(gate.url, gate.token) == expected
+
+
+def test_the_probe_is_unhealthy_when_the_token_covers_no_fixture_mail_account(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    env = load_env_module()
+    chat = chat_with_message_sent(tmp_path / "chat.json", "2026-01-06T10:00:00Z")
+    with start_gate(
+        accounts={"chat": chat}, kinds={"chat": "fixture_messenger"}, now=env.FIXTURE_NOW
+    ) as gate:
+        assert env.probe_fixture_items(gate.url, gate.token) == "unhealthy"
+
+
 def test_the_fixture_items_probe_is_unhealthy_when_it_cannot_ask(
     gate: RunningGate, speaks_garbage: str
 ) -> None:
