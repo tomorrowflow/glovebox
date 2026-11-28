@@ -262,6 +262,14 @@ def fake_signal_cli(tmp_path: Path, state: Path) -> Path:
     return wrapper
 
 
+def link_account(config: Path) -> None:
+    """What signal-cli's own account list holds once the number is linked."""
+    (config / "data").mkdir()
+    (config / "data" / "accounts.json").write_text(
+        json.dumps({"accounts": [{"number": ACCOUNT, "uuid": "u"}]})
+    )
+
+
 @contextmanager
 def running_bridge(tmp_path: Path, *, linked: bool = True, probe: str = "ok") -> Iterator[Running]:
     """The real bridge over the signal-cli stand-in, whose answer to the session probe is
@@ -273,10 +281,7 @@ def running_bridge(tmp_path: Path, *, linked: bool = True, probe: str = "ok") ->
     wrapper = fake_signal_cli(tmp_path, fake)
     (fake / "probe").write_text(probe)
     if linked:
-        (config / "data").mkdir()
-        (config / "data" / "accounts.json").write_text(
-            json.dumps({"accounts": [{"number": ACCOUNT, "uuid": "u"}]})
-        )
+        link_account(config)
     clock = Clock()
     history = History(data / "history.db")
     bridge = Bridge(ACCOUNT, config, history, clock, probe_interval=timedelta(seconds=2))
@@ -556,8 +561,7 @@ def probed_bridge(tmp_path: Path) -> Bridge:
     """A linked, running bridge with no signal-cli behind it, whose probe answers a test feeds
     to `ingest` itself."""
     config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
-    (config / "data").mkdir()
-    (config / "data" / "accounts.json").write_text(json.dumps({"accounts": [{"number": ACCOUNT}]}))
+    link_account(config)
     bridge = Bridge(ACCOUNT, config, History(tmp_path / "data" / "history.db"), Clock())
     bridge.running = True
     return bridge
@@ -605,9 +609,19 @@ def test_a_probe_that_says_the_session_is_gone_still_blocks(tmp_path: Path) -> N
     assert bridge.answer() == (403, b"")
 
 
-def test_an_answer_to_no_probe_changes_nothing(tmp_path: Path) -> None:
+def test_a_failed_probe_does_not_lift_a_loss_that_was_already_found(tmp_path: Path) -> None:
+    bridge = probed_bridge(tmp_path)
+    answer_probe(bridge, error={"message": "AuthorizationFailedException"})
+
+    answer_probe(bridge, error={"message": "Connection refused"})
+
+    assert bridge.lost and bridge.answer() == (403, b"")
+
+
+def test_an_answer_that_matches_no_outstanding_probe_changes_nothing(tmp_path: Path) -> None:
     bridge = probed_bridge(tmp_path)
     answer_probe(bridge, result=[])
+    bridge.new_probe()  # the next probe is out and unanswered
 
     bridge.ingest(json.dumps({"jsonrpc": "2.0", "id": "probe-99", "error": {"message": "x"}}))
 
@@ -615,13 +629,11 @@ def test_an_answer_to_no_probe_changes_nothing(tmp_path: Path) -> None:
 
 
 def test_a_line_that_looks_like_a_loss_blocks_only_until_a_probe_succeeds(tmp_path: Path) -> None:
-    config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
-    bridge = Bridge(ACCOUNT, config, History(tmp_path / "data" / "history.db"), Clock())
+    bridge = probed_bridge(tmp_path)
 
     signal_bridge.watch_stderr(io.StringIO(f"unregistered {CORPUS['injection']}\n"), bridge)
     blocked = bridge.lost
-    probe = json.loads(bridge.new_probe())
-    bridge.ingest(json.dumps({"jsonrpc": "2.0", "id": probe["id"], "result": []}))
+    answer_probe(bridge, result=[])
 
     assert blocked
     assert not bridge.lost and bridge.verified()
