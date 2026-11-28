@@ -184,18 +184,21 @@ async def test_replies_share_the_thread_of_their_root_whatever_the_syntax_of_the
     """A References list is message IDs, not whitespace-separated words: IDs may be adjacent,
     comments may stand between them, and an ID may hold a quoted local part."""
     root, quoted_root = "<root@example.test>", '<"a b"@example.test>'
-    replies: dict[str, dict[str, str]] = {
-        "adjacent IDs": {"references": f"{root}<mid@example.test>"},
-        "a comment before the first ID": {"references": f"(the chain so far) {root} (c)<x@y.test>"},
-        "an In-Reply-To with a comment": {"in_reply_to": f"{root} (Bob's mail)"},
-        "no ID in References, one in In-Reply-To": {"references": "see above", "in_reply_to": root},
-        "a quoted local part": {"references": f"{quoted_root}<z@y.test>"},
-    }
+    # What each reply carries, and whose thread it belongs to: the plain root's, the quoted
+    # root's, or its own (no valid ID anywhere in References or In-Reply-To).
+    replies: list[tuple[dict[str, str], str]] = [
+        ({"references": f"{root}<mid@example.test>"}, "root"),  # adjacent IDs
+        ({"references": f"(the chain so far) {root} (c)<x@y.test>"}, "root"),  # comments
+        ({"in_reply_to": f"{root} (Bob's mail)"}, "root"),
+        ({"references": "see above", "in_reply_to": root}, "root"),  # no ID in References
+        ({"references": f"{quoted_root}<z@y.test>"}, "quoted"),
+        ({"references": "see above", "in_reply_to": "<no-at-sign>"}, "own"),
+    ]
     mails = [
         mail(1, "a@example.test", "2026-01-05T09:00:00Z", message_id=root),
         mail(2, "b@example.test", "2026-01-05T09:01:00Z", message_id=quoted_root),
     ]
-    for index, fields in enumerate(replies.values()):
+    for index, (fields, _) in enumerate(replies):
         when = f"2026-01-05T09:{2 + index:02d}:00Z"
         mails.append(
             mail(
@@ -213,8 +216,11 @@ async def test_replies_share_the_thread_of_their_root_whatever_the_syntax_of_the
 
     root_thread, quoted_thread, *threads = [item["thread_handle"] for item in listing["items"]]
     assert root_thread != quoted_thread
-    expected = [quoted_thread if "quoted" in name else root_thread for name in replies]
-    assert dict(zip(replies, threads, strict=True)) == dict(zip(replies, expected, strict=True))
+    for (fields, whose), thread in zip(replies, threads, strict=True):
+        if whose == "own":
+            assert thread not in (root_thread, quoted_thread), fields
+        else:
+            assert thread == {"root": root_thread, "quoted": quoted_thread}[whose], fields
 
 
 @pytest.mark.parametrize(
@@ -229,7 +235,12 @@ async def test_replies_share_the_thread_of_their_root_whatever_the_syntax_of_the
         ("(escaped \\) paren) <a@b.test>", "a@b.test"),
         ('<"a b"@c.test>', '"a b"@c.test'),
         ('<"a>(b"@c.test>', '"a>(b"@c.test'),
+        ('<"a\\"b"@c.test>', '"a\\"b"@c.test'),  # an escaped quote does not end the string
+        ('<"a\\\nb"@c.test>', '"a\\\nb"@c.test'),  # a quoted pair may escape a line break
         ("< a@b.test >", "a@b.test"),
+        ("<a@b.test\r\n >", "a@b.test"),  # folding whitespace inside the brackets
+        ("<a@[10.0.0.1]>", "a@[10.0.0.1]"),
+        ("<a@b(x)c>", None),  # a comment is whitespace, which an ID may not hold inside
         ("junk <a@b.test>", "a@b.test"),
         ("<a@b@c.test>", None),
         ("<no-at-sign>", None),
@@ -242,6 +253,18 @@ def test_the_first_message_id_of_a_header_is_found_by_its_syntax(
     header: str, expected: str | None
 ) -> None:
     assert imapmail.first_message_id(header) == expected
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["<", '<"', "< ", "(", "<a@b", "<a@[", '<"\\"', "<a@<", '"<(', "\\"],
+    ids=repr,
+)
+def test_a_hostile_header_of_the_largest_size_is_read_in_linear_time(unit: str) -> None:
+    header = unit * (imapmail.MAX_MESSAGE_BYTES // len(unit))
+    started = time.monotonic()
+    imapmail.first_message_id(header)
+    assert time.monotonic() - started < 1
 
 
 @pytest.mark.anyio

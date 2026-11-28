@@ -427,11 +427,13 @@ def _thread_of(message: EmailMessage) -> str:
     return ""
 
 
-# One msg-id (RFC 5322, 3.6.4): `<`, a dot-atom or quoted-string, `@`, a dot-atom or a domain
-# literal, `>`. Folding whitespace may stand inside the brackets.
-ATOM = r'[^\s<>@"()\[\]\\,;:]+'
-MESSAGE_ID = re.compile(
-    rf'<\s*(?P<local>"(?:[^"\\]|\\.)*"|{ATOM})@(?P<domain>{ATOM}|\[[^\[\]\\\s]*\])\s*>'
+# One msg-id (RFC 5322, 3.6.4): `<`, an atom or quoted-string, `@`, an atom or a domain
+# literal, `>`. Folding whitespace may stand inside the brackets. An atom here is any run of
+# characters that cannot end or split an ID, a little looser than a dot-atom.
+_ATOM = r'[^\s<>@"()\[\]\\,;:]+'
+_MESSAGE_ID = re.compile(
+    rf'<\s*(?P<local>"(?:[^"\\]|\\.)*"|{_ATOM})@(?P<domain>{_ATOM}|\[[^\[\]\\\s]*\])\s*>',
+    re.DOTALL,  # a quoted pair may escape a line break
 )
 
 
@@ -442,13 +444,13 @@ def first_message_id(header: str) -> str | None:
     comments between. The ID is spelled one way, its domain lowercased and its local part as it
     is, since only the domain is case-insensitive.
     """
-    found = MESSAGE_ID.search(_without_comments(header))
+    found = _MESSAGE_ID.search(_without_comments(header))
     return None if found is None else f"{found['local']}@{found['domain'].lower()}"
 
 
 def _without_comments(text: str) -> str:
-    """`text` without its comments: parentheses nest, a backslash escapes, and inside a quoted
-    string they mean nothing."""
+    """`text` with each comment read as one space: parentheses nest, a backslash escapes, and
+    inside a quoted string they mean nothing."""
     kept: list[str] = []
     depth, quoted, escaped = 0, False, False
     for char in text:
@@ -467,6 +469,7 @@ def _without_comments(text: str) -> str:
             quoted = char != '"'
         elif char == "(":
             depth = 1
+            kept.append(" ")
         else:
             kept.append(char)
             quoted = char == '"'
