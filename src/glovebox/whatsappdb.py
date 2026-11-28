@@ -36,12 +36,19 @@ BOUND_MARGIN = timedelta(days=2)
 BROADCAST_SUFFIX = "@broadcast"
 
 PAIRED_QUERY = "select 1 from whatsmeow_device limit 1"
+# SQL leaves out only what is provably not a message to read: the operator's own, broadcasts,
+# and rows whose time is a real date outside the coarse bounds. A received row whose time or
+# chat cannot be read (NULL, not text, not a date) stays in, so that the reader counts it.
 MESSAGES_QUERY = """
 select id, chat_jid, sender, content, timestamp, media_type
 from messages
 where coalesce(is_from_me, 0) = 0
-  and chat_jid not like ?
-  and timestamp >= ? and timestamp < ?
+  and coalesce(chat_jid, '') not like ?
+  and not (
+    typeof(timestamp) = 'text'
+    and coalesce(date(substr(timestamp, 1, 10)) = substr(timestamp, 1, 10), 0)
+    and (timestamp < ? or timestamp >= ?)
+  )
 """
 ACTIVITY_QUERY = "select timestamp from messages where timestamp >= ? and timestamp < ?"
 

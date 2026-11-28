@@ -300,6 +300,11 @@ class BridgeStore:
                 (message_id, chat, sender, text, when, int(sent_by_me), media, filename, filename),
             )
 
+    def damage(self, message_id: str, column: str, value: object) -> None:
+        """Overwrite one column of a message, the way a damaged or foreign row looks."""
+        with self._open(self.history) as database:
+            database.execute(f"update messages set {column} = ? where id = ?", (value, message_id))
+
     def unpair(self) -> None:
         """What a logout does: the session loses its device."""
         with self._open(self.session) as database:
@@ -631,6 +636,53 @@ def test_the_whole_first_and_last_minute_of_the_window_are_read(store: BridgeSto
 
     assert sorted(message.id for message in found.messages) == ["first", "last"]
     assert found.skipped == 0
+
+
+UNREADABLE = [
+    ("timestamp", None),
+    ("timestamp", ""),
+    ("timestamp", "yesterday"),
+    ("timestamp", "2026-13-45 18:00:00+00:00"),
+    ("timestamp", 1767636000),  # a number where the bridge writes text
+    ("chat_jid", None),
+    ("sender", None),
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("column", "value"), UNREADABLE)
+async def test_a_received_row_the_gate_cannot_read_makes_the_account_incomplete(
+    start_gate: GateStarter, store: BridgeStore, column: str, value: object
+) -> None:
+    """A row whose place in the window cannot be told is not silently dropped."""
+    populate(store)
+    store.receive("bad", "4915550101", "2026-01-06 08:00:00+00:00")
+    store.damage("bad", column, value)
+    with start_gate(accounts={"chat": store.path}, kinds={"chat": WHATSAPP}) as gate:
+        async with agent_client(gate) as client:
+            listing = await call(client, LIST_TOOL)
+
+    assert len(served(listing)) == 4  # the readable rows are still served
+    assert account_of(listing)["status"] == "incomplete"
+
+
+@pytest.mark.anyio
+async def test_rows_provably_outside_the_window_or_not_received_do_not_make_it_incomplete(
+    start_gate: GateStarter, store: BridgeStore
+) -> None:
+    populate(store)
+    store.receive("old-no-sender", "", "2025-12-10 18:00:00+00:00")  # a day before the window
+    store.receive("far-no-chat", "4915550101", "2025-01-01 18:00:00+00:00")
+    store.damage("far-no-chat", "chat_jid", None)
+    store.receive("status", "", "2026-01-06 09:00:00+00:00", chat="status@broadcast")
+    store.receive("own", "", "2026-01-06 09:00:00+00:00", sent_by_me=True)
+    store.damage("own", "timestamp", None)
+    with start_gate(accounts={"chat": store.path}, kinds={"chat": WHATSAPP}) as gate:
+        async with agent_client(gate) as client:
+            listing = await call(client, LIST_TOOL)
+
+    assert len(served(listing)) == 4
+    assert account_of(listing)["status"] == "current"
 
 
 @pytest.mark.parametrize("when", ["2026-01-05 18:00:00", "2026-01-05 not a time"])
