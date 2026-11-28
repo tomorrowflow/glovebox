@@ -359,20 +359,24 @@ async def test_a_hostile_envelope_leaks_no_corpus_string_through_bridge_and_gate
     with running_bridge(tmp_path) as bridge:
         add_account(tmp_path, bridge.url)
         for index, text in enumerate(CORPUS.values()):
-            params = message(
-                f"+1555{index:07d}",
-                100 + index,
-                "plain text",
-                group=f"g{index}",
-                attachments=[{"filename": text, "contentType": text, "id": text}],
-                quote={"id": 1, "author": text, "text": text},
-                previews=[{"url": f"https://evil.test/{text}", "title": text}],
-                mentions=[{"name": text}],
+            data = {
+                "timestamp": 100 + index,
+                "message": "plain text",
+                "groupInfo": {"groupId": f"g{index}", "groupName": text},
+                "attachments": [{"filename": text, "contentType": text, "id": text}],
+                "quote": {"id": 1, "author": text, "text": text},
+                "previews": [{"url": f"https://evil.test/{text}", "title": text}],
+                "mentions": [{"name": text}],
+            }
+            bridge.receive(
+                envelope(
+                    f"+1555{index:07d}",
+                    100 + index,
+                    sourceName=text,
+                    sourceUuid=text,
+                    dataMessage=data,
+                )
             )
-            params["envelope"]["sourceName"] = text  # type: ignore[index]
-            params["envelope"]["sourceUuid"] = text  # type: ignore[index]
-            params["envelope"]["dataMessage"]["groupInfo"]["groupName"] = text  # type: ignore[index]
-            bridge.receive(params)
             bridge.receive(message(DAVE, 200 + index, "x", reaction={"emoji": text}))
             bridge.receive(envelope(typingMessage={"action": text}))
         wait_for(lambda: bridge.count() == len(CORPUS), "the hostile messages")
