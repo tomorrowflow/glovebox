@@ -14,6 +14,7 @@ of corpus strings (`tests/hostile.py`).
 
 import base64
 import json
+import ssl
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -21,6 +22,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import quote
 from xml.sax.saxutils import escape
 
@@ -52,7 +54,9 @@ class CalDavStandIn:
     # One way to fail at a time: unavailable (503), reset (no answer), garbage (207 that is no
     # XML), wrong_shape (XML that is no multistatus), empty, redirect (302 to `/followed`),
     # not_multistatus (200), unauthorized (401), forbidden (403), silent (never answered),
-    # trickle (a byte at a time), oversized, or foreign_principal (the root points to `foreign`).
+    # trickle (a body byte at a time), slow_headers (a header byte at a time), stalled_body
+    # (late headers, then a body that stops), oversized, or foreign_principal (the root points
+    # to `foreign`).
     fault: str | None = None
     zone: str | None = None  # the `calendar-timezone` the work calendar names, if any
     foreign: str = ""  # where `foreign_principal` points
@@ -223,8 +227,10 @@ def caldav_serving(
     *,
     zone: str | None = None,
     foreign: str = "",
+    certificate: tuple[Path, Path] | None = None,
 ) -> Iterator[CalDavStandIn]:
-    """Serve `calendars` (the work calendar's objects, or calendar path to objects)."""
+    """Serve `calendars` (the work calendar's objects, or calendar path to objects), over TLS
+    with the certificate and key files if given."""
     if isinstance(calendars, Mapping):
         held = {path: list(objects) for path, objects in calendars.items()}
     else:
@@ -308,6 +314,22 @@ def caldav_serving(
                         self.wfile.write(b" ")
                         self.wfile.flush()
                         time.sleep(0.3)
+                case "slow_headers":
+                    # The status line and each header byte come a moment after the last, so
+                    # no read ever waits long and the headers never finish.
+                    for byte in b"HTTP/1.0 207 Multi-Status\r\nContent-Length: 100000\r\n" * 100:
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                        time.sleep(0.5)
+                case "stalled_body":
+                    # The headers are late, then the body stops after its first byte.
+                    time.sleep(1.8)
+                    self.send_response(207)
+                    self.send_header("Content-Length", "100000")
+                    self.end_headers()
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(30)
                 case "oversized":
                     self.send_response(207)
                     self.send_header("Content-Length", str(10 * 1024 * 1024))
@@ -384,9 +406,14 @@ def caldav_serving(
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
+    if certificate is not None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*certificate)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    standin.url = f"http://127.0.0.1:{server.server_port}"
+    scheme = "http" if certificate is None else "https"
+    standin.url = f"{scheme}://127.0.0.1:{server.server_port}"
     try:
         yield standin
     finally:

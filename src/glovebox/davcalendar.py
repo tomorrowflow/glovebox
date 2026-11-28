@@ -20,10 +20,11 @@ What the server says in an error never leaves this module: errors carry no detai
 """
 
 import base64
+import contextlib
 import http.client
+import socket
+import threading
 import time
-import urllib.error
-import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -52,7 +53,6 @@ from glovebox.sources import (
     FETCH_TIMEOUT_SECONDS,
     HTTP_SCHEMES,
     MAILBOX_ORG_CALENDAR_KIND,
-    NoRedirects,
     SourceBlocked,
     SourceError,
     SourceKind,
@@ -188,7 +188,6 @@ class _Server:
             f"{login.username}:{login.password.reveal()}".encode()
         ).decode("ascii")
         self._deadline_at = deadline_at
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirects)
 
     def propfind(self, url: str, depth: int) -> list[_Entry]:
         return _entries(self._request("PROPFIND", url, PROPFIND_BODY, depth), url)
@@ -208,40 +207,83 @@ class _Server:
         remaining = self._deadline_at - time.monotonic()
         if remaining <= 0:
             raise SourceError
-        request = urllib.request.Request(
-            url,
-            data=body,
-            method=method,
-            headers={
-                "Authorization": self._authorization,
-                "Content-Type": "application/xml; charset=utf-8",
-                "Depth": str(depth),
-            },
+        parts = urlsplit(url)
+        assert parts.hostname is not None  # the origin matched the source's, which has one
+        connection_class = (
+            http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
         )
+        connection = connection_class(
+            parts.hostname, parts.port, timeout=min(FETCH_TIMEOUT_SECONDS, remaining)
+        )
+        # The exchange is under one clock. A socket timeout is per read, and a server that
+        # sends a byte every few seconds never trips it, so at the deadline the socket is shut
+        # down, whatever the exchange is doing: the TLS handshake, the wait for the headers or
+        # a body that has begun.
+        cut_off = _Watchdog(connection)
+        watchdog = threading.Timer(remaining, cut_off)
+        watchdog.daemon = True
+        watchdog.start()
         try:
-            with self._opener.open(request, timeout=min(FETCH_TIMEOUT_SECONDS, remaining)) as reply:
-                if reply.status != MULTI_STATUS:
-                    raise SourceError
-                return self._read(reply)
-        except urllib.error.HTTPError as error:
-            error.close()
-            if error.code in BLOCKED_HTTP_STATUSES:
-                raise SourceBlocked from None
-            raise SourceError from None
+            connection.connect()
+            cut_off.hold()
+            connection.request(
+                method,
+                (parts.path or "/") + (f"?{parts.query}" if parts.query else ""),
+                body=body,
+                headers={
+                    "Authorization": self._authorization,
+                    "Content-Type": "application/xml; charset=utf-8",
+                    "Depth": str(depth),
+                },
+            )
+            reply = connection.getresponse()
+            if reply.status in BLOCKED_HTTP_STATUSES:
+                raise SourceBlocked
+            if reply.status != MULTI_STATUS:  # a redirect is no answer either
+                raise SourceError
+            answer = self._read(reply)
+        finally:
+            watchdog.cancel()
+            connection.close()
+        # A name lookup is the one step the watchdog cannot reach, and a read that ends after
+        # the deadline is no read.
+        if self.out_of_time():
+            raise SourceError
+        return answer
 
     def _read(self, reply: http.client.HTTPResponse) -> bytes:
-        """The whole answer, cut off at the size limit and at the deadline however slowly the
-        server sends it."""
+        """The whole answer, cut off at the size limit and at the deadline."""
         chunks: list[bytes] = []
         size = 0
-        # `read1` returns what one read of the socket gave, so the deadline is checked as the
-        # bytes trickle in, not once the whole answer has come.
         while chunk := reply.read1(READ_CHUNK_BYTES):
             size += len(chunk)
             if size > MAX_RESPONSE_BYTES or self.out_of_time():
                 raise SourceError
             chunks.append(chunk)
         return b"".join(chunks)
+
+
+class _Watchdog:
+    """Ends whatever a connection is waiting for when called: its blocked read sees the end of
+    the stream.
+
+    Once the response is taken the connection lets go of its socket, so the socket is held
+    here from the moment it exists. The plain socket's method is used, so that a TLS socket
+    is not asked to close its session from a thread that is not the one reading it.
+    """
+
+    def __init__(self, connection: http.client.HTTPConnection) -> None:
+        self._connection = connection
+        self._held: socket.socket | None = None
+
+    def hold(self) -> None:
+        self._held = self._connection.sock
+
+    def __call__(self) -> None:
+        sock = self._held or self._connection.sock
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
 
 
 def _entries(body: bytes, requested: str) -> list[_Entry]:

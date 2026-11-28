@@ -12,14 +12,16 @@ import subprocess
 import time
 import urllib.request
 from contextlib import AbstractContextManager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from glovebox.access import Access
-from glovebox.davcalendar import READ_METHODS
+from glovebox.credentials import Secret
+from glovebox.davcalendar import READ_METHODS, MailboxOrgCalendarSource
+from glovebox.sources import SourceError
 from tests.caldav_standin import (
     HOME,
     PASSWORD,
@@ -43,6 +45,7 @@ from tests.client import (
 )
 from tests.conftest import GateStarter, RunningGate, operator
 from tests.hostile import CORPUS, OK_CALLS, assert_no_corpus, observe_gate
+from tests.imap_standin import self_signed_certificate
 from tests.test_calendar import events_of, spans_of, windows_of
 from tests.test_failures import account_of
 from tests.test_gate import storage_files
@@ -53,6 +56,7 @@ KIND = "mailbox_org_calendar"
 LOGIN = f"{USER}\n{PASSWORD}\n"
 FIRST_SYNC = "2026-01-10T12:00Z"
 DEADLINE_VAR = "GLOVEBOX_MAILBOX_READ_DEADLINE_SECONDS"
+DEADLINE_TOLERANCE = 1.5  # seconds a read may take beyond its deadline: a wake-up, a teardown
 LOOK_AHEAD = ("20260110T120000Z", "20260410T120000Z")
 # What the stand-in says about itself, with the faults that look like an outage, and the ones
 # that look like access that is not granted.
@@ -432,6 +436,46 @@ async def test_the_account_reports_that_read_only_is_enforced_by_the_gateway(
         assert (entry["source_kind"], entry["read_only_enforcement"]) == (KIND, "gateway")
 
 
+def test_a_request_after_the_deadline_is_not_sent_and_an_answer_after_it_is_not_taken() -> None:
+    """Below the seam on purpose: the clock is one the test sets, not the gate's."""
+    now = datetime(2026, 1, 10, 12, tzinfo=UTC)
+    with caldav_serving([week()]) as standin:
+        late = MailboxOrgCalendarSource(standin.url, Secret(LOGIN), timedelta(seconds=-1))
+        with pytest.raises(SourceError):
+            late.fetch_events(now)
+        assert standin.requests == []
+
+        standin.fault = "slow_headers"
+        slow = MailboxOrgCalendarSource(standin.url, Secret(LOGIN), timedelta(seconds=0.3))
+        started = time.monotonic()
+        with pytest.raises(SourceError):
+            slow.fetch_events(now)
+        assert time.monotonic() - started < 0.3 + DEADLINE_TOLERANCE
+
+
+@pytest.mark.anyio
+async def test_the_servers_certificate_is_verified_before_the_login_is_sent(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    certificate = self_signed_certificate(tmp_path)
+    with caldav_serving([week()], certificate=certificate) as standin:
+        with serving_gate(start_gate, tmp_path, standin) as untrusted:
+            async with agent_client(untrusted) as client:
+                refused = await call(client, EVENTS_TOOL)
+        trust = {"SSL_CERT_FILE": str(certificate[0])}
+        restarted = start_gate(
+            accounts={ACCOUNT: standin.url}, kinds={ACCOUNT: KIND}, extra_env=trust
+        )
+        with restarted as trusted:
+            async with agent_client(trusted) as client:
+                served = await call(client, EVENTS_TOOL)
+
+    assert refused["error"] == "source_unavailable"
+    assert account_of(refused)["status"] == "stale"
+    assert account_of(served)["status"] == "current" and served["events"]
+    assert all(request.authorization for request in standin.requests)  # only once trusted
+
+
 @pytest.mark.anyio
 async def test_the_login_goes_only_to_the_server_of_the_source(
     start_gate: GateStarter, tmp_path: Path
@@ -511,10 +555,12 @@ async def test_a_wrong_password_is_blocked(start_gate: GateStarter, tmp_path: Pa
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("fault", ["silent", "trickle"])
+@pytest.mark.parametrize("fault", ["silent", "trickle", "slow_headers", "stalled_body"])
 async def test_a_server_that_stalls_or_trickles_is_cut_off_at_the_deadline(
     start_gate: GateStarter, tmp_path: Path, fault: str
 ) -> None:
+    """The whole exchange is under one clock: a server that never goes quiet for long, one that
+    dribbles its headers, and one that answers late and then stops, all end at the deadline."""
     with caldav_serving([week()]) as standin:
         standin.fault = fault
         with serving_gate(start_gate, tmp_path, standin, extra_env={DEADLINE_VAR: "2"}) as gate:
@@ -526,7 +572,7 @@ async def test_a_server_that_stalls_or_trickles_is_cut_off_at_the_deadline(
             async with agent_client(gate) as client:
                 mended = await call(client, EVENTS_TOOL)
 
-    assert took < 15
+    assert took < 2 + DEADLINE_TOLERANCE
     assert result["error"] == "source_unavailable"
     assert account_of(result)["status"] == "stale"
     assert account_of(mended)["status"] == "current" and mended["events"]
