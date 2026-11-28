@@ -2,9 +2,9 @@
 
 Run as `python fake_signal_cli.py DIR ARGS...`. It records its arguments in DIR/argv.json. For
 `link` it ends at once. For `jsonRpc` it records everything written to its input in
-DIR/stdin.log, prints each line of DIR/out.jsonl to stdout and of DIR/err.txt to stderr (and
-any line appended later), and ends when its input closes, as the real one does, or when
-DIR/exit holds an exit status.
+DIR/stdin.log, answers a `listDevices` request as DIR/probe says, prints each line of
+DIR/out.jsonl to stdout and of DIR/err.txt to stderr (and any line appended later), and ends
+when its input closes, as the real one does, or when DIR/exit holds an exit status.
 """
 
 import json
@@ -15,11 +15,37 @@ import time
 from pathlib import Path
 from typing import TextIO
 
+OUTPUT = threading.Lock()
 
-def record_input(log: Path) -> None:
+
+def answer(directory: Path, request: object) -> None:
+    """Answer a `listDevices` request as DIR/probe says: `ok` (the default), `auth` (the
+    session is gone), `offline` (an error that says nothing of the session) or `silent`."""
+    if not isinstance(request, dict) or request.get("method") != "listDevices":
+        return
+    mode = (directory / "probe").read_text().strip() if (directory / "probe").exists() else "ok"
+    reply: dict[str, object] = {"jsonrpc": "2.0", "id": request.get("id")}
+    if mode == "ok":
+        reply["result"] = [{"id": 1, "name": "primary"}]
+    elif mode == "auth":
+        reply["error"] = {"code": -32603, "message": "AuthorizationFailedException: gone"}
+    elif mode == "offline":
+        reply["error"] = {"code": -32603, "message": "Connection refused"}
+    else:
+        return
+    with OUTPUT:
+        sys.stdout.write(json.dumps(reply) + "\n")
+        sys.stdout.flush()
+
+
+def record_input(directory: Path) -> None:
     for line in sys.stdin:
-        with log.open("a") as handle:
+        with (directory / "stdin.log").open("a") as handle:
             handle.write(line)
+        try:
+            answer(directory, json.loads(line))
+        except ValueError:
+            pass
     os._exit(0)
 
 
@@ -39,13 +65,14 @@ def main() -> int:
     (directory / "argv.json").write_text(json.dumps(sys.argv[2:]))
     if "link" in sys.argv[2:]:
         return 0
-    threading.Thread(target=record_input, args=(directory / "stdin.log",), daemon=True).start()
+    threading.Thread(target=record_input, args=(directory,), daemon=True).start()
     out_offset = err_offset = 0
     while True:
         status = directory / "exit"
         if status.exists():
             return int(status.read_text() or "0")
-        out_offset = relay(directory / "out.jsonl", out_offset, sys.stdout)
+        with OUTPUT:
+            out_offset = relay(directory / "out.jsonl", out_offset, sys.stdout)
         err_offset = relay(directory / "err.txt", err_offset, sys.stderr)
         time.sleep(0.05)
 

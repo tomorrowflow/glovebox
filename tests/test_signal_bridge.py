@@ -8,6 +8,7 @@ checked by the operator (docs/signal.md). One fault at a time.
 """
 
 import json
+import sqlite3
 import stat
 import sys
 import threading
@@ -15,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -261,11 +262,14 @@ def fake_signal_cli(tmp_path: Path, state: Path) -> Path:
 
 
 @contextmanager
-def running_bridge(tmp_path: Path, *, linked: bool = True) -> Iterator[Running]:
+def running_bridge(tmp_path: Path, *, linked: bool = True, probe: str = "ok") -> Iterator[Running]:
+    """The real bridge over the signal-cli stand-in, whose answer to the session probe is
+    `probe` (see tests/fake_signal_cli.py); the probe runs every second."""
     data = private_directory(tmp_path / "data")
     config = private_directory(data / "signal-cli")
     fake = tmp_path / "fake"
     wrapper = fake_signal_cli(tmp_path, fake)
+    (fake / "probe").write_text(probe)
     if linked:
         (config / "data").mkdir()
         (config / "data" / "accounts.json").write_text(
@@ -273,21 +277,28 @@ def running_bridge(tmp_path: Path, *, linked: bool = True) -> Iterator[Running]:
         )
     clock = Clock()
     history = History(data / "history.db")
-    bridge = Bridge(ACCOUNT, config, history, clock)
+    bridge = Bridge(ACCOUNT, config, history, clock, probe_interval=timedelta(seconds=1))
     stop = threading.Event()
     command = signal_bridge.signal_cli_command(str(wrapper), config, ACCOUNT)
-    supervisor = threading.Thread(target=signal_bridge.supervise, args=(bridge, command, stop))
-    supervisor.start()
+    threads = [
+        threading.Thread(target=signal_bridge.supervise, args=(bridge, command, stop)),
+        threading.Thread(target=signal_bridge.housekeeping, args=(bridge, stop, 0.1)),
+    ]
+    for thread in threads:
+        thread.start()
     server = signal_bridge.make_server(bridge, TOKEN, "127.0.0.1", 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         wait_for(lambda: bridge.running, "signal-cli to start")
+        if probe == "ok":
+            wait_for(bridge.verified, "the session probe to succeed")
         yield Running(f"http://127.0.0.1:{server.server_port}", fake, data, bridge, history, clock)
     finally:
         stop.set()
         server.shutdown()
         server.server_close()
-        supervisor.join(timeout=10)
+        for thread in threads:
+            thread.join(timeout=10)
 
 
 def add_account(tmp_path: Path, url: str) -> None:
@@ -332,7 +343,7 @@ async def test_received_messages_are_served_live_and_a_new_one_shows_up(
 
 
 @pytest.mark.anyio
-async def test_the_bridge_sends_signal_cli_nothing_and_reads_it_only_as_a_receiver(
+async def test_the_bridge_writes_signal_cli_only_the_read_only_session_probe(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
     with running_bridge(tmp_path) as bridge:
@@ -343,10 +354,18 @@ async def test_the_bridge_sends_signal_cli_nothing_and_reads_it_only_as_a_receiv
             async with agent_client(gate) as client:
                 await call(client, LIST_TOOL)
                 await call(client, LIST_TOOL, read_status="unread")
+        wait_for(lambda: (bridge.fake / "stdin.log").read_text().count("\n") >= 2, "two probes")
         argv = json.loads((bridge.fake / "argv.json").read_text())
+        requests = [
+            json.loads(line) for line in (bridge.fake / "stdin.log").read_text().split("\n") if line
+        ]
 
-    # No request, receipt or reaction went to signal-cli's input, however often the gate read.
-    assert not (bridge.fake / "stdin.log").exists()
+    # No message, receipt, reaction or deletion went to signal-cli's input, however often the
+    # gate read: every line is the `listDevices` query and nothing else.
+    assert {(request["jsonrpc"], request["method"]) for request in requests} == {
+        ("2.0", "listDevices")
+    }
+    assert all(set(request) == {"jsonrpc", "method", "id"} for request in requests)
     assert argv[argv.index("jsonRpc") + 1 :] == ["--ignore-attachments", "--ignore-stories"]
     assert not any("receipt" in argument for argument in argv)
 
@@ -474,6 +493,131 @@ async def test_signal_cli_that_has_stopped_is_stale_and_the_history_survives_it(
     entry = account_of(stale)
     assert (entry["status"], entry["last_sync"]) == ("stale", "2026-01-10T12:00Z")
     assert bridge.count() == 1
+
+
+@pytest.mark.anyio
+async def test_a_revoked_session_that_prints_nothing_is_blocked_not_current(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """The probe, not stderr, tells a revoked device from a quiet account."""
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                quiet = await call(client, LIST_TOOL)
+                (bridge.fake / "probe").write_text("auth")  # nothing on stderr
+                wait_for(lambda: bridge.bridge.lost, "the probe to find the loss")
+                revoked = await call(client, LIST_TOOL)
+
+    assert quiet["error"] == "none" and quiet["items"] == []
+    assert account_of(quiet)["status"] == "current"
+    assert revoked["error"] == "source_unavailable" and revoked["items"] == []
+    entry = account_of(revoked)
+    assert (entry["status"], entry["last_sync"]) == ("blocked", "2026-01-10T12:00Z")
+    assert not (bridge.fake / "err.txt").exists()
+
+
+def test_a_probe_that_fails_without_saying_why_is_stale_and_never_current(tmp_path: Path) -> None:
+    with running_bridge(tmp_path) as bridge:
+        bridge.receive(message(DAVE, 1))
+        wait_for(lambda: bridge.count() == 1, "a message")
+        assert bridge.get()[0] == 200
+        (bridge.fake / "probe").write_text("offline")
+        wait_for(lambda: not bridge.bridge.verified(), "the last good probe to age out")
+        outage = bridge.get()
+        (bridge.fake / "probe").write_text("ok")
+        wait_for(lambda: bridge.get()[0] == 200, "the probe to succeed again")
+
+    assert outage == (503, b"")
+    assert not bridge.bridge.lost
+
+
+def test_a_signal_cli_that_never_answers_the_probe_is_not_served(tmp_path: Path) -> None:
+    with running_bridge(tmp_path, probe="silent") as bridge:
+        bridge.receive(message(DAVE, 1))
+        wait_for(lambda: bridge.count() == 1, "a message")
+        wait_for(lambda: (bridge.fake / "stdin.log").exists(), "the first probe")
+
+        assert bridge.get() == (503, b"")
+
+
+def test_a_lost_session_is_current_again_once_a_probe_succeeds(tmp_path: Path) -> None:
+    with running_bridge(tmp_path, probe="auth") as bridge:
+        wait_for(lambda: bridge.bridge.lost, "the probe to find the loss")
+        lost = bridge.get()
+        (bridge.fake / "probe").write_text("ok")
+        wait_for(lambda: bridge.get()[0] == 200, "the relinked session to be probed")
+
+    assert lost == (403, b"")
+
+
+def test_a_hostile_line_that_looks_like_a_loss_does_not_block_a_session_that_probes_fine(
+    tmp_path: Path,
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        bridge.stderr(f"unregistered {CORPUS['injection']}")
+        wait_for(lambda: bridge.bridge.lost, "the line to be taken for a loss")
+        wait_for(lambda: bridge.get()[0] == 200, "the next probe to clear it")
+
+
+# --- no text outlives its time on disk -----------------------------------------------------------
+
+
+def stored_texts(path: Path) -> list[str]:
+    """What the history file holds, read without going through the bridge (and so without
+    anything that prunes)."""
+    with closing(sqlite3.connect(path)) as database:
+        return [row[0] for row in database.execute("select text from messages")]
+
+
+@contextmanager
+def housekeeping_running(bridge: Bridge) -> Iterator[None]:
+    stop = threading.Event()
+    thread = threading.Thread(target=signal_bridge.housekeeping, args=(bridge, stop, 0.05))
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+
+
+def test_expired_text_leaves_the_file_with_no_message_and_no_read(tmp_path: Path) -> None:
+    """The bridge is never linked, so it refuses every read, and nothing arrives: only the
+    housekeeping can remove the text."""
+    clock = Clock()
+    config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
+    path = tmp_path / "data" / "history.db"
+    history = History(path)
+    bridge = Bridge(ACCOUNT, config, history, clock)
+    add(history, "a", NOW, text="month words")
+    add(history, "b", NOW, text="fading words", expires_in=timedelta(hours=1))
+    assert len(stored_texts(path)) == 2
+
+    with housekeeping_running(bridge):
+        clock.now = NOW + timedelta(hours=2)
+        wait_for(lambda: stored_texts(path) == ["month words"], "the disappearing text to go")
+        assert b"fading words" not in path.read_bytes()
+        clock.now = NOW + timedelta(days=31)
+        wait_for(lambda: stored_texts(path) == [], "the month-old text to go")
+
+    assert bridge.answer() == (403, b"")
+    assert b"month words" not in path.read_bytes()
+
+
+def test_a_restart_after_a_long_stop_clears_what_expired_while_it_was_down(tmp_path: Path) -> None:
+    config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
+    path = tmp_path / "data" / "history.db"
+    add(History(path), "a", NOW, text="left behind")
+    assert stored_texts(path) == ["left behind"]
+
+    later = Clock()
+    later.now = NOW + timedelta(days=45)
+    restarted = Bridge(ACCOUNT, config, History(path), later)
+    with housekeeping_running(restarted):
+        wait_for(lambda: stored_texts(path) == [], "the startup prune")
+
+    assert b"left behind" not in path.read_bytes()
 
 
 @pytest.mark.anyio

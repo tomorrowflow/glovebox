@@ -5,7 +5,9 @@ the maintained `signal-cli` (JSON-RPC mode, linked to the operator's account), k
 received messages for the 30-day window in a local history and serves them to the gate as the
 messenger document of `glovebox.sources.parse_conversations`. It holds the raw text and a
 session that could send (ADR 0004, 0005): agents never reach it, the gate asks it with GET only,
-and the bridge itself sends nothing to `signal-cli` at all: it never writes to its input.
+and the bridge itself writes exactly one kind of request to `signal-cli`, the read-only
+`listDevices` query that proves the session is still linked (`PROBE_METHOD`); it sends no
+message, reaction, receipt or deletion and changes no state.
 
     python -m glovebox.signal_bridge link --device-name Glovebox   # operator, once: pairing
     python -m glovebox.signal_bridge serve --account +49... --token-file FILE
@@ -42,7 +44,15 @@ WINDOW: Final = timedelta(days=30)
 DOCUMENT_BUDGET: Final = 3 * 1024 * 1024
 DEFAULT_PORT: Final = 9205
 RESTART_DELAY_SECONDS: Final = 5.0
-HEALTHY_AFTER_SECONDS: Final = 30.0
+TICK_SECONDS: Final = 0.1
+# A quiet account looks the same as a revoked session from the outside, so the bridge asks
+# signal-cli, which asks Signal's server, for the account's linked devices: a read that changes
+# nothing and fails for a device that is no longer linked. The account is served only while a
+# probe has succeeded within three intervals.
+PROBE_METHOD: Final = "listDevices"
+PROBE_INTERVAL: Final = timedelta(minutes=5)
+# How often expired messages are dropped from the history, whatever else is happening.
+PRUNE_INTERVAL_SECONDS: Final = 60.0
 # What signal-cli says, in lower case, when the account is no longer a linked device.
 SESSION_LOST_MARKERS: Final = (
     "not registered",
@@ -170,6 +180,12 @@ class History:
                 self._db.execute("delete from messages where key = ?", (event.key,))
             self._prune(moment)
 
+    def prune(self, now: datetime) -> None:
+        """Drop what is 30 days old or expired, so that no text outlives its time on disk
+        whether or not anything arrives or is read."""
+        with self._lock:
+            self._prune(int(now.timestamp()))
+
     def recent(self, now: datetime) -> list[tuple[str, str, str, int, bool, str]]:
         """The messages inside the window, newest first: key, conversation, sender, received
         (epoch seconds), whether there are attachments, text."""
@@ -191,25 +207,72 @@ class History:
 class Bridge:
     """The history, the session state, and the document the gate reads."""
 
-    def __init__(self, account: str, config_dir: Path, history: History, clock: Clock) -> None:
+    def __init__(
+        self,
+        account: str,
+        config_dir: Path,
+        history: History,
+        clock: Clock,
+        probe_interval: timedelta = PROBE_INTERVAL,
+    ) -> None:
         self.account = account
+        self.probe_interval = probe_interval
         self._config_dir = config_dir
         self._history = history
         self._clock = clock
         self.running = False  # signal-cli is up
-        self.lost = False  # signal-cli said the session is gone
+        self.lost = False  # signal-cli said, or the probe showed, that the session is gone
+        self._probe_id: str | None = None  # the probe whose answer is awaited
+        self._probes = 0
+        self._verified_at: float | None = None  # monotonic time of the last good probe
+
+    def prune(self) -> None:
+        self._history.prune(self._clock())
+
+    def new_probe(self) -> str:
+        """The JSON-RPC request line for the next probe, the only thing ever written to
+        signal-cli."""
+        self._probes += 1
+        self._probe_id = f"probe-{self._probes}"
+        request = {"jsonrpc": "2.0", "method": PROBE_METHOD, "id": self._probe_id}
+        return json.dumps(request) + "\n"
+
+    def verified(self) -> bool:
+        """Whether a probe has succeeded recently enough to say the session is linked."""
+        at = self._verified_at
+        return at is not None and time.monotonic() - at < 3 * self.probe_interval.total_seconds()
+
+    def restart(self) -> None:
+        """A new signal-cli run: nothing it said before counts until its own probe answers."""
+        self._probe_id = None
+        self._verified_at = None
 
     def ingest(self, line: str) -> None:
-        """One line of signal-cli's output. Anything but a message notification is dropped."""
+        """One line of signal-cli's output: a message notification or the answer to the
+        probe. Anything else is dropped."""
         try:
             notification = json.loads(line)
         except ValueError:
             return
-        if not isinstance(notification, Mapping) or notification.get("method") != "receive":
+        if not isinstance(notification, Mapping):
             return
-        event = parse_envelope(notification.get("params"))
-        if event is not None:
-            self._history.apply(event, self._clock())
+        if self._probe_id is not None and notification.get("id") == self._probe_id:
+            self._probe_answered(notification)
+        elif notification.get("method") == "receive":
+            event = parse_envelope(notification.get("params"))
+            if event is not None:
+                self._history.apply(event, self._clock())
+
+    def _probe_answered(self, answer: Mapping[str, object]) -> None:
+        self._probe_id = None
+        error = answer.get("error")
+        if error is None and isinstance(answer.get("result"), list):
+            self._verified_at = time.monotonic()
+            self.lost = False
+        elif error is not None and any(
+            m in json.dumps(error).lower() for m in SESSION_LOST_MARKERS
+        ):
+            self.lost = True
 
     def linked(self) -> bool:
         """Whether signal-cli's own account list has this account."""
@@ -223,10 +286,12 @@ class Bridge:
 
     def answer(self) -> tuple[int, bytes]:
         """The status and body for a GET: 403 for a session that is lost or was never linked,
-        503 while signal-cli is not running, else the document."""
+        503 while signal-cli is not running or no probe has shown the session to be linked
+        lately (a probe that fails without saying why is an outage, not a loss), else the
+        document."""
         if self.lost or not self.linked():
             return 403, b""
-        if not self.running:
+        if not self.running or not self.verified():
             return 503, b""
         now = self._clock()
         conversations: dict[str, list[dict[str, object]]] = {}
@@ -307,24 +372,32 @@ def pump_stdout(stream: IO[str], bridge: Bridge) -> None:
         bridge.ingest(line)
 
 
-def watch_stderr(stream: IO[str], bridge: Bridge, lost: threading.Event) -> None:
+def watch_stderr(stream: IO[str], bridge: Bridge) -> None:
     """Note that the session is gone; the text itself is dropped."""
     for line in stream:
         if any(marker in line.lower() for marker in SESSION_LOST_MARKERS):
             bridge.lost = True
-            lost.set()
+
+
+def housekeeping(bridge: Bridge, stop: threading.Event, interval: float) -> None:
+    """Drop expired messages from the history at once (a restart after a long stop clears what
+    expired meanwhile) and then every `interval`, so that no text stays on disk past its time
+    because nothing arrived and nothing was read."""
+    while True:
+        bridge.prune()
+        if stop.wait(interval):
+            return
 
 
 def supervise(bridge: Bridge, command: Sequence[str], stop: threading.Event) -> None:
     """Keep signal-cli running and feed its output to the bridge, until `stop` is set.
 
-    Its input stays open and is never written to: the bridge sends signal-cli no request.
-    The session counts as lost from the first sign of it until a later run goes on for
-    HEALTHY_AFTER_SECONDS without one (after relinking, restart the bridge).
+    Its input stays open and carries one request only, the `listDevices` probe, sent at the
+    start of each run and then every `bridge.probe_interval`. The session counts as lost from
+    the first sign of it (a lost-session line on stderr, or a probe answered with one) until a
+    probe succeeds.
     """
     while not stop.is_set():
-        lost = threading.Event()
-        started = time.monotonic()
         try:
             process = subprocess.Popen(
                 command,
@@ -339,16 +412,22 @@ def supervise(bridge: Bridge, command: Sequence[str], stop: threading.Event) -> 
             bridge.running = False
             stop.wait(RESTART_DELAY_SECONDS)
             continue
+        assert process.stdin is not None
         assert process.stdout is not None and process.stderr is not None
-        threading.Thread(
-            target=watch_stderr, args=(process.stderr, bridge, lost), daemon=True
-        ).start()
+        bridge.restart()
+        threading.Thread(target=watch_stderr, args=(process.stderr, bridge), daemon=True).start()
         reader = threading.Thread(target=pump_stdout, args=(process.stdout, bridge), daemon=True)
         reader.start()
         bridge.running = True
-        while process.poll() is None and not stop.wait(0.5):
-            if not lost.is_set() and time.monotonic() - started >= HEALTHY_AFTER_SECONDS:
-                bridge.lost = False
+        next_probe = time.monotonic()
+        while process.poll() is None and not stop.wait(TICK_SECONDS):
+            if time.monotonic() >= next_probe:
+                next_probe = time.monotonic() + bridge.probe_interval.total_seconds()
+                try:
+                    process.stdin.write(bridge.new_probe())
+                    process.stdin.flush()
+                except OSError:
+                    break  # signal-cli is going away; the run ends below
         bridge.running = False
         if process.poll() is None:
             process.terminate()
@@ -406,6 +485,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.account, config_dir, History(data_dir / "history.db"), lambda: datetime.now(UTC)
     )
     stop = threading.Event()
+    threading.Thread(
+        target=housekeeping, args=(bridge, stop, PRUNE_INTERVAL_SECONDS), daemon=True
+    ).start()
     threading.Thread(
         target=supervise,
         args=(bridge, signal_cli_command(args.signal_cli, config_dir, args.account), stop),
