@@ -649,7 +649,8 @@ UNREADABLE = [
     ("chat_jid", None),
     ("chat_jid", ""),
     ("sender", None),
-    ("is_from_me", "x"),  # whether it was received cannot be told
+    ("is_from_me", None),  # whether it was received cannot be told
+    ("is_from_me", "x"),
     ("is_from_me", 2),
 ]
 
