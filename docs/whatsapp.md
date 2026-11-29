@@ -1,20 +1,12 @@
 # Source: WhatsApp
 
-The `whatsapp` source serves the operator's received WhatsApp messages as messenger items: handles and permitted fields only, the rolling 30 days, read-only (ADR 0003, ticket 20). It is implemented and tested against the test tier's HTTP stand-in and a synthetic bridge store. **It has not been run against a real bridge or a paired account: that is the operator's acceptance run below, and until it passes the source is not delivered** (ADR 0003: a stand-in never counts as delivering a source). **The bridge the reader targets today is not a maintained one** (see "Research status", sourced on 2026-11-28): the reader is fixture-tested against the table layout of `lharries/whatsapp-mcp`, whose last release is from April 2025, and the maintained candidate, `wacli`, has a different schema and needs its own reader. Live delivery is unproven and the first ticket checkbox (a maintained bridge) is not yet met; see the status below before pairing anything.
+The `whatsapp` source serves the operator's received WhatsApp messages as messenger items: handles and permitted fields only, the rolling 30 days, read-only (ADR 0003, ticket 20). The operator decided on 2026-11-29 to adopt **`steipete/wacli` v0.26.1** as the bridge, and the gate reads its local store, `wacli.db`, in place and read-only. It is implemented and tested against the test tier's HTTP stand-in and synthetic stores. **It has not been run against a real wacli or a paired account: that is the operator's acceptance run below, and until it passes the source is not delivered** (ADR 0003: a stand-in never counts as delivering a source). Two things in the reader are assumptions to verify at that run, not facts: the `wacli.db` columns other than `msg_id`, `ts` and `display_text` (see "The layout the gate expects"), and the wacli command names in "Build and run wacli".
 
-## Status: live pairing is blocked on an operator decision
-
-The sourced comparison below closes the documentation gap of the first ticket checkbox. It does **not** close the checkbox itself, which asks for a maintained bridge that the adapter uses. Until the operator decides, the source stays blocked for live use:
-
-- **Do not pair an account**, and do not register a real WhatsApp store as an account on the test or production gate.
-- **Option A, adopt a maintained bridge:** the operator authorizes a version-pinned `wacli` (or another maintained bridge) and a reader for its schema. That adds a runtime dependency and changes what the gate trusts, so it is a separate, authorized change (see "Research status" for what the reader needs), followed by the acceptance run.
-- **Option B, close the source as blocked:** the operator records the source as `blocked` with the reason (for example, no maintained bridge adopted); the ticket then closes as blocked, not as delivered (ADR 0003).
-
-What is built stays: a read-only reader of the `lharries/whatsapp-mcp` layout, fixture-tested, and the stand-in path. Neither is a delivery claim.
+The `lharries/whatsapp-mcp` store layout is still read, as a **fixture layout only**: its last release is from April 2025 (see "Research status"), so it is not for live pairing.
 
 ## The access method, and why
 
-WhatsApp has no read API for a personal account. The only route is a **linked device**: a program that pairs with the operator's phone the way WhatsApp Web does (Settings, Linked devices, scan a QR code) and then receives the account's messages. The gate does not speak the WhatsApp protocol itself. A bridge does, keeps its history in SQLite, and the gate reads that history read-only without calling the bridge.
+WhatsApp has no read API for a personal account. The only route is a **linked device**: a program that pairs with the operator's phone the way WhatsApp Web does (Settings, Linked devices, scan a QR code) and then receives the account's messages. The gate does not speak the WhatsApp protocol itself. A bridge does, keeps its history in SQLite, and the gate reads that history read-only without calling the bridge. For wacli that history is `wacli.db`; its session keys are in a separate `session.db`, which the gate never opens.
 
 ### Research status
 
@@ -22,67 +14,102 @@ Sourced on 2026-11-28 from GitHub and WhatsApp's own pages (release pages, commi
 
 | Option | Maintenance (checked 2026-11-28) | Fit and verdict |
 |---|---|---|
-| [`lharries/whatsapp-mcp`](https://github.com/lharries/whatsapp-mcp) (MIT), Go bridge on whatsmeow | Last release v0.0.1, 2025-04-06; HEAD `7d6a06d`, 2025-07-13, a README change only. Its [`go.mod`](https://github.com/lharries/whatsapp-mcp/blob/7d6a06d/whatsapp-bridge/go.mod) pins a whatsmeow from 2025-03-18. Open [maintenance request #220](https://github.com/lharries/whatsapp-mcp/issues/220) and [dependency report #109](https://github.com/lharries/whatsapp-mcp/issues/109). | **The layout the reader targets today, and not a maintained bridge.** Its [source](https://github.com/lharries/whatsapp-mcp/blob/7d6a06d/whatsapp-bridge/main.go) confirms `store/messages.db` (`messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type, ...)`) and `store/whatsapp.db`. It does not meet the ticket's "maintained bridge" requirement, so it stays the fixture layout and is not recommended for live pairing. The bridge also logs message content and serves unauthenticated send and download endpoints on an all-interface bind ([#215](https://github.com/lharries/whatsapp-mcp/issues/215)); a read-only Glovebox connection does not contain the bridge process. |
-| [`steipete/wacli`](https://github.com/steipete/wacli) (MIT), Go CLI on whatsmeow | Release [v0.26.1](https://github.com/steipete/wacli/releases/tag/v0.26.1), 2026-11-16; HEAD `81ae2b4`, 2026-11-21. | **The recommended candidate for a version-pinned adapter; not adopted in this change.** Its [versioned integration docs](https://github.com/steipete/wacli/blob/v0.26.1/docs/integrations.md) give an explicit read-only SQLite path: `wacli.db` plus a separately held `session.db`. Its `messages` use `msg_id`, a Unix `ts` and `display_text`, so it is not drop-in. A reader would need the schema mapped, the send and state commands and the session keys kept out of the reader, and narrow evidence of logout and freshness. That is a new runtime dependency and a change to what the gate trusts, so it needs the operator's decision first. |
-| [whatsmeow](https://github.com/tulir/whatsmeow) (MPL-2.0), the library | Active: HEAD `3fe87b2`, 2026-11-27; no GitHub release. | The library under the bridges above. Its activity does not update the binaries built on an older pin. |
+| [`steipete/wacli`](https://github.com/steipete/wacli) (MIT), Go CLI on whatsmeow | Release [v0.26.1](https://github.com/steipete/wacli/releases/tag/v0.26.1), 2026-11-16; HEAD `81ae2b4`, 2026-11-21. | **Adopted by the operator on 2026-11-29, pinned to v0.26.1.** Its [versioned integration docs](https://github.com/steipete/wacli/blob/v0.26.1/docs/integrations.md) give an explicit read-only SQLite path: `wacli.db` plus a separately held `session.db`. Its `messages` use `msg_id`, a Unix `ts` and `display_text`. The gate reads `wacli.db` only. |
+| [`lharries/whatsapp-mcp`](https://github.com/lharries/whatsapp-mcp) (MIT), Go bridge on whatsmeow | Last release v0.0.1, 2025-04-06; HEAD `7d6a06d`, 2025-07-13, a README change only. Its [`go.mod`](https://github.com/lharries/whatsapp-mcp/blob/7d6a06d/whatsapp-bridge/go.mod) pins a whatsmeow from 2025-03-18. Open [maintenance request #220](https://github.com/lharries/whatsapp-mcp/issues/220) and [dependency report #109](https://github.com/lharries/whatsapp-mcp/issues/109). | **Not maintained: a fixture layout only.** Its [source](https://github.com/lharries/whatsapp-mcp/blob/7d6a06d/whatsapp-bridge/main.go) confirms `store/messages.db` and `store/whatsapp.db`; the reader keeps that layout for tests. The bridge also logs message content and serves unauthenticated send and download endpoints on an all-interface bind ([#215](https://github.com/lharries/whatsapp-mcp/issues/215)). Not for live pairing. |
+| [whatsmeow](https://github.com/tulir/whatsmeow) (MPL-2.0), the library | Active: HEAD `3fe87b2`, 2026-11-27; no GitHub release. | The library under both bridges. Its activity does not update the binaries built on an older pin. |
 | [`mautrix-whatsapp`](https://github.com/mautrix/whatsapp) (AGPL-3.0) | v0.2611.0, 2026-11-16; HEAD 2026-11-27. | Maintained, but needs Matrix infrastructure and keeps message history there. Not adopted. |
-| [Baileys](https://github.com/WhiskeySockets/Baileys) (MIT), TypeScript | v7.0.0-rc14, 2026-07-29; HEAD 2026-11-13. | A library, not a ready-made local mirror; a bridge would have to be written here. Not adopted. |
+| [Baileys](https://github.com/WhiskeySockets/Baileys) (MIT), TypeScript | v7.0.0-rc14, 2026-07-29; HEAD 2026-11-13. | A library, not a ready-made local mirror. Not adopted. |
 | [WhatsApp Business Cloud API](https://developers.facebook.com/docs/whatsapp/cloud-api/overview) | n/a | For business numbers and webhooks; no history of a personal account. Not usable. |
-| The bridge's own REST API or MCP server | n/a | Has `send` next to the reads and no read-only credential. Never called by the gate. |
 
 Unresolved:
 
-- **No maintained bridge is wired up.** Adopting `wacli` needs the reader above and the operator's go-ahead. Until then the source is fixture-tested only.
 - **History coverage, read receipts and logout behavior are untested on a real account.** Only an operator-authorized run on a nonessential number can verify them (see "Acceptance").
-- **Whether the `wacli` session or health data can show a logout** without reading session keys is not established.
-- **Whether a bridge built on the March 2025 whatsmeow pin still connects and pairs against current WhatsApp servers** is not established. The whatsmeow reports above are anecdotes, and nothing here has run against a live account.
+- **A logout cannot be seen by the gate.** Seeing it would need the session file, which holds the session keys and is never opened (see "Freshness"). The silence rule is the only signal.
+- **The `wacli.db` columns beyond the three in the integration docs are assumed.** A mismatch ends as `stale`, never empty, and acceptance step 2 checks it before anything is registered.
+- **Whether a read-only reader stays valid across wacli releases** is not established: the reader is pinned to v0.26.1, and a newer release needs its schema checked first.
 
 ### Account risk
 
-Any of these is an unofficial client of WhatsApp, and the risk to the account is the operator's, not the gate's:
+Any bridge is an unofficial client of WhatsApp, and the risk to the account is the operator's, not the gate's:
 
 - [WhatsApp's linked-device guidance](https://faq.whatsapp.com/378279804439436) says a linked device is logged out if the primary device has not been used for 14 days, and warns that linking an unofficial app or site may result in a temporary or permanent ban. The [EEA terms](https://www.whatsapp.com/legal/terms-of-service-eea) restrict unauthorized use and collection of data and reverse engineering. **Read-only ingestion is not an exemption**, and no reliable ban rate exists. The whatsmeow reports [#1203](https://github.com/tulir/whatsmeow/issues/1203) (a 401 logout) and [#810](https://github.com/tulir/whatsmeow/issues/810) (account warnings) are anecdotes, not a probability.
-- Pair only a number whose loss is acceptable, and only once the operator has authorized the run.
-- The bridge appears in the phone's Linked devices list. After a logout, or the 14 days, the account is `blocked` until the operator pairs again.
-- Whether a bridge sends a read receipt is not established by this research: marking a chat read is an explicit call in whatsmeow, but the acceptance run checks the sender's phone instead of assuming it.
+- Pair only a number whose loss is acceptable.
+- The bridge appears in the phone's Linked devices list. After a logout, or the 14 days, the bridge stops receiving until the operator pairs again, and the gate sees only the resulting silence.
+- Whether wacli sends a read receipt is not established by this research: marking a chat read is an explicit call in whatsmeow, but the acceptance run checks the sender's phone instead of assuming it.
 
 ### The layout the gate expects
 
-Fixture-tested against the `lharries/whatsapp-mcp` layout; live delivery is unproven. If a `lharries/whatsapp-mcp` store differs from this, only `whatsappdb.py` changes: its queries and two table names are all of it. A `wacli` store is a different schema and needs a reader of its own, a new source or a second mapping, after the operator's decision.
+The directory given as `--source` is wacli's store directory. If it holds a `wacli.db`, the reader uses the wacli layout; otherwise it reads the `lharries` fixture layout (below).
 
-- `<store>/whatsapp.db` has a table `whatsmeow_device`. A row means a paired device. The pinned whatsmeow [logout handler](https://github.com/tulir/whatsmeow/blob/06705625cf82/connectionevents.go) deletes the session on device removal or a recognized logout, and its [SQL store](https://github.com/tulir/whatsmeow/blob/06705625cf82/store/sqlstore/container.go) deletes the `whatsmeow_device` row. No row, a missing file or an unreadable one is **`blocked`**. A file without that table is a layout the gate does not know: `stale`. **A row is stored credentials, not proof of liveness**: a bridge that is stopped or disconnected keeps it, and the gate then sees only silence (below). The history database is separate and survives a logout.
-- `<store>/messages.db` has `messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type, ...)`. `timestamp` is the text the Go SQLite driver writes for a `time.Time` (`2026-01-05 18:00:00.123456789+01:00`; [driver v1.14.24](https://github.com/mattn/go-sqlite3/blob/v1.14.24/sqlite3.go) binds it as text with a numeric offset); a time with no offset is not understood and the message is skipped and counted.
+**wacli v0.26.1, `<store>/wacli.db`**, table `messages`, the columns the reader selects:
+
+| Column | Used as |
+|---|---|
+| `msg_id` | the message's identity (with the chat) |
+| `chat_jid` | the conversation (`thread_handle`); a chat ending `@broadcast` is left out |
+| `sender_jid` | the sender (`sender_handle`) |
+| `ts` | the time: a Unix time in seconds (named in the integration docs) |
+| `from_me` | `0` is received; `1` is the operator's own and left out; anything else is skipped and counted |
+| `display_text` | the text, for the classifier only (named in the integration docs) |
+| `media_type` | attachment presence only; its value is never served |
+
+`msg_id`, `ts` and `display_text` come from the v0.26.1 integration docs. **The other four column names are the reader's assumption, from the author's knowledge of the project, and were not checked against the real file.** If any is missing or differs, the query fails and the account is `stale` with the fixed outage error, never empty and never partial. Names, file names, file types, media paths and keys (`chat_name`, `sender_name`, `filename`, `mime_type`, `direct_path`, `media_key` and the rest) are never selected, and `session.db` is never opened.
+
+**`lharries/whatsapp-mcp` (fixture layout only)**: `<store>/messages.db` has `messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type, ...)`, with `timestamp` the text the Go SQLite driver writes for a `time.Time` (`2026-01-05 18:00:00.123456789+01:00`; [driver v1.14.24](https://github.com/mattn/go-sqlite3/blob/v1.14.24/sqlite3.go)); `<store>/whatsapp.db` has `whatsmeow_device`, and no row there is `blocked`. This layout is the only one in which the gate reads a session file, and only for that row.
 
 ## What an item is
 
-- Only **received** messages are items (`is_from_me` is `0`). A NULL or other flag does not establish that a message was received, so such a row is skipped and counted. The operator's own messages (`1`) are left out silently, and so are status updates and broadcast lists (chats ending `@broadcast`).
-- `thread_handle` stands for the chat (a direct chat or a group, by its JID) and `sender_handle` for the sender's number as the bridge records it; the gate turns both into opaque handles. Chat names, contact names, file names, media URLs and keys and every other column are never selected (`whatsappdb.MESSAGES_QUERY`).
-- `read_status` is always `unknown`: the bridge keeps no read state, and the gate asks WhatsApp for none. `has_attachments` is true when `media_type` is set; nothing of the media is read or downloaded.
-- The text goes to the quarantined classifier in memory and nowhere else; the gate stores, logs and serves none of it. A message that cannot be understood (no ID, chat or sender, a time without an offset) is skipped and counted (`incomplete`). A row whose time cannot be read (empty, not a date, not text, or a date with no offset) cannot be placed in the window, so it counts as skipped even if it is old. A row whose sender flag, chat or sender is unreadable counts as skipped when its time puts it in the window. Only a row whose time starts with a real date outside the window (its first ten characters, whatever follows), a broadcast or one of the operator's own is left out silently. So does any excess over 50,000 messages in the window.
+- Only **received** messages are items (`from_me` is `0`). A NULL or other flag does not establish that a message was received, so such a row is skipped and counted. The operator's own messages (`1`) are left out silently, and so are status updates and broadcast lists (chats ending `@broadcast`).
+- `thread_handle` stands for the chat (a direct chat or a group, by its JID) and `sender_handle` for the sender as the bridge records it; the gate turns both into opaque handles. Chat names, contact names, file names, media paths and keys and every other column are never selected (`whatsappdb.WACLI` and `whatsappdb.LHARRIES` hold the queries).
+- `read_status` is always `unknown`: the gate keeps no read state and asks WhatsApp for none. `has_attachments` is true when `media_type` is set; nothing of the media is read or downloaded.
+- The text goes to the quarantined classifier in memory and nowhere else; the gate stores, logs and serves none of it. A message that cannot be understood (no ID, chat or sender, a time that is not a number) is skipped and counted (`incomplete`). A row whose time cannot be read cannot be placed in the window, so it counts as skipped even if it is old. A row whose sender flag, chat or sender is unreadable counts as skipped when its time puts it in the window. Only a row with a real time outside the window, a broadcast or one of the operator's own is left out silently. So does any excess over 50,000 messages in the window.
 - The 30-day window is counted back from the gate's clock. A bridge has history only from pairing (plus whatever history WhatsApp sent to the new linked device, which is the bridge's to ingest), so right after pairing the window is shorter than 30 days; nothing older ever existed here.
 - The store is read at every tool call, like every source, and only the window's rows are kept.
 
 ## Read-only enforcement: gateway-only
 
-Every account entry reports `read_only_enforcement`. For WhatsApp it is **`gateway`**, not `provider`: the bridge's session holds the keys of a linked device, which can send, react, delete and mark read, and the store files are writable by their owner. What holds the line is the gate, and that agents cannot reach the bridge:
+Every account entry reports `read_only_enforcement`. For WhatsApp it is **`gateway`**, not `provider`: the bridge's session holds the keys of a linked device, which can send, react, delete and mark read, wacli has commands that do so, and the store files are writable by their owner. What holds the line is the gate, and that agents cannot reach the bridge:
 
 - The gate has no write tool and exposes no operation that sends, reacts, deletes, marks read or pairs (ADR 0003). Pairing is not an MCP operation or a `glovebox` command: it is done on the bridge itself.
-- The gate never connects to the bridge. It opens two files with `chatdb.open_read_only`: `mode=ro`, `query_only`, and an authorizer that refuses everything except reading, so an `UPDATE`, `ATTACH`, `PRAGMA` or schema change fails inside SQLite. A test attempts each of them on both files, and another checks that the files are byte-identical after reads.
+- **The gate runs no wacli command and opens no socket of the bridge.** It opens one file, `wacli.db`, with `chatdb.open_read_only`: `mode=ro`, `query_only`, and an authorizer that refuses everything except reading, so an `UPDATE`, `ATTACH`, `PRAGMA` or schema change fails inside SQLite. It never opens `session.db`. Tests put a fake `wacli` first on the gate's PATH and assert it is never run, make `session.db` unreadable and absent and assert nothing changes, attempt each write on the connection, and check that the file is byte-identical after reads.
 - With an `http(s)` source (the test tier's stand-in, or a bridge on another host) the gate makes one request, `GET` of the configured location, and no other method; a test records every request the stand-in receives and asserts that. A source on another host needs `--credentials` (a file holding its bearer token, mode `0600`, sent only over https), as for iMessage.
-- **The bridge session could write.** Agents cannot reach it: they run as other Linux users, possibly on other hosts, and reach only the gate's MCP endpoint with an agent token. Keep the bridge's REST port, if it has one, bound to loopback or off, and never expose it: the `lharries/whatsapp-mcp` bridge binds all interfaces and serves send and download without authentication ([#215](https://github.com/lharries/whatsapp-mcp/issues/215)), and it logs message content, so its logs are as sensitive as its store. Anything that can run as the gate's or the bridge's user can send as the operator; that is outside what the gate claims (ADR 0001).
+- **The bridge session could write.** Agents cannot reach it: they run as other Linux users, possibly on other hosts, and reach only the gate's MCP endpoint with an agent token. Anything that can run as the gate's or the bridge's user can send as the operator; that is outside what the gate claims (ADR 0001). Do not run wacli's send or state-changing commands against this account, and never run it under a user an agent can use.
 
-## Freshness: a lost session is never an empty result
+## Freshness: what the gate can and cannot see
 
-- **Unpaired, logged out or missing session**: `blocked`, with the fixed outage error and the last sync time kept.
-- **A bridge that stopped** (not running, no connection) leaves both files readable, so the gate cannot see the cause; the one sign it can see is silence. The account is `stale` when the history shows no activity of any kind (a received or sent message) in the last **72 hours**, and when it holds no messages at all. Set the limit with `GLOVEBOX_WHATSAPP_MAX_SILENCE_HOURS` (whole hours; `0` turns the check off; a bad value stops the service from starting). An operator who is quiet on WhatsApp for longer gets `stale` too, which is the safe side of the guess. Rows dated after the minute of the gate's clock count for nothing. The check applies to the local store only: a bridge answers for its own freshness.
-- A store the gate cannot understand (a layout change, a damaged file) is `stale`, never empty.
+- **A missing, unreadable or non-listable store** (no `wacli.db`, a mode that keeps the gate out, a directory it cannot enter) is `blocked`, with the fixed outage error and the last sync time kept.
+- **A logout is not detected.** wacli keeps its session in `session.db`, which holds the session keys; the gate never opens it, and nothing else in `wacli.db` shows a logout. So an unpaired or logged-out bridge, a bridge that stopped and a bridge that lost its connection all look the same: the history stops growing. The one sign the gate can see is silence. The account is `stale` when the history shows no activity of any kind (a received or sent message) in the last **72 hours**, and when it holds no messages at all, which is also what an account that was paired but never synced looks like. Set the limit with `GLOVEBOX_WHATSAPP_MAX_SILENCE_HOURS` (whole hours; `0` turns the check off; a bad value stops the service from starting). An operator who is quiet on WhatsApp for longer gets `stale` too, which is the safe side of the guess. Rows dated after the minute of the gate's clock count for nothing. The check applies to the local store only: a bridge answers for its own freshness. A fresh logout therefore reads `current` until the limit passes.
+- A store the gate cannot understand (a layout change, a damaged file, a missing column) is `stale`, never empty.
+
+## Build and run wacli
+
+Do this as the gate's user, on the gate's host. Pairing and the commands below are the operator's; the gate has no part in them. **The command names and flags here are the project's, as the author knew them, and were not re-checked against v0.26.1: confirm each with `wacli --help` and the project's README at the `v0.26.1` tag before running it.**
+
+1. **Install the pinned release.** Build the `v0.26.1` tag as its README describes (Go toolchain; `git clone --branch v0.26.1 --depth 1 https://github.com/steipete/wacli`), or use the release's own binary and compare its checksum with the release page. Record the version it reports.
+2. **A private store directory, before the first run:**
+
+   ```sh
+   install -d -m 700 ~/glovebox-whatsapp
+   umask 077
+   ```
+
+   wacli keeps its data in a store directory (the README names the flag or environment variable that sets it; the default is under the home directory). Point it at `~/glovebox-whatsapp`, so that `wacli.db` and `session.db` are created there with mode `0600` inside a `0700` directory.
+3. **Pair** (a nonessential number, authorized by you): `wacli auth`, then scan the QR code it prints under Settings, Linked devices on the phone.
+4. **Keep it syncing**: `wacli sync --follow` as the gate's user, for example under a LaunchAgent or a systemd user unit. The gate reads whatever that process has written.
+5. **Check the layout, read-only**, before registering the account (the gate itself is not involved):
+
+   ```sh
+   sqlite3 -readonly ~/glovebox-whatsapp/wacli.db ".schema messages"
+   ```
+
+   The columns of "The layout the gate expects" must all be there. If one differs, stop and report: `whatsappdb.py` needs the real column names first.
 
 ## Local history, and who can read it
 
-- The bridge keeps **everything it receives, forever**: `messages.db` holds the text of every message it has seen (and chat names), and `whatsapp.db` holds the **session keys**. Neither is pruned by the bridge, and the 30-day window is a limit of the gate, not of this history. Media is stored only if the bridge is asked to download it; the gate never asks.
-- Put the store in a directory owned by the gate's user, mode `0700`, with the files `0600`, and run the bridge as that user: `install -d -m 700 ~/glovebox-whatsapp && umask 077` before the first run. The agents' Linux users are other users, so they get `Permission denied`; the operator checks this at acceptance. If the Mac or the host has agent accounts, none may be in a group that can read the directory.
-- Glovebox stores no raw message text. Its database (`GLOVEBOX_DB`) holds handles, permitted fields, classifications and sync state; the SQLite connections keep temporary tables in memory.
-- To limit the bridge's own history, the operator deletes old rows or the files while the bridge is stopped; deleting `whatsapp.db` unpairs the device.
+- wacli keeps **everything it receives, forever**: `wacli.db` holds the text of every message it has seen (and chat and contact names, file names and media paths), and `session.db` holds the **session keys**. Neither is pruned by wacli, and the 30-day window is a limit of the gate, not of this history. Media is stored only if wacli is asked to download it; the gate never asks.
+- The store directory is owned by the gate's user with mode `0700` and the files `0600`, and wacli runs as that user. The agents' Linux users are other users, so they get `Permission denied`; the operator checks this at acceptance. If the host has agent accounts, none may be in a group that can read the directory.
+- Glovebox stores no raw message text. Its database (`GLOVEBOX_DB`) holds handles, permitted fields, classifications and sync state; the SQLite connection keeps temporary tables in memory.
+- To limit wacli's own history, the operator deletes old rows or the files while wacli is stopped; deleting `session.db` unpairs the device.
 
 ## The test tier
 
@@ -93,14 +120,14 @@ glovebox account add whatsapp-test --kind whatsapp --source http://127.0.0.1:910
 glovebox token issue --account whatsapp-test --label test-agent
 ```
 
-The tests (`tests/test_whatsapp.py`) drive it with a real MCP client: the mapping, `blocked` and `stale`, no request but `GET /`, no pairing tool, account scope, bearer authentication, and a hostile corpus in every field the bridge, a sender or a chat participant controls (bodies, captions, contact and group names, quotes, reactions, filenames, content types, and the bridge's error text). The store tests build `messages.db` and `whatsapp.db` with the layout above and check the mapping, offsets, unpairing, silence, the connection's read-only guarantee, and that no text is stored.
+The tests (`tests/test_whatsapp.py`) drive it with a real MCP client: the mapping, `blocked` and `stale`, no request but `GET /`, no pairing tool, account scope, bearer authentication, and a hostile corpus in every field the bridge, a sender or a chat participant controls (bodies, captions, contact and group names, quotes, reactions, filenames, content types, and the bridge's error text). `tests/test_whatsapp.py` also builds `messages.db` and `whatsapp.db` of the fixture layout; `tests/test_wacli.py` builds a `wacli.db` with the layout above and checks the mapping, the unreadable-row accounting, silence, `blocked` and `stale`, that the session file is never opened and no wacli command is run, the connection's read-only guarantee, the hostile corpus, and that no text is stored.
 
 ## Acceptance (operator-only)
 
 Run once at merge, as the gate's user on the gate's host, **in an isolated gate: a scratch database, another port, and a checkout of your own. Not the shared test tier and not the production install.** If pairing is not possible, record the source as `blocked` with the reason; the ticket then closes as blocked, not as delivered.
 
-1. **Decide on the bridge first.** "Research status" recommends a version-pinned `wacli` and not `lharries/whatsapp-mcp`, and the reader does not read `wacli`'s schema yet, so do not pair until the operator has chosen and the matching reader exists. Use a nonessential number, authorized by you. Record the bridge version and its date next to the result. Build and run it as the gate's user, following its own README, with its store in a `0700` directory.
-2. **Pair** the phone: Settings, Linked devices, scan the QR code the bridge prints. Pairing happens on the bridge; the gate has no part in it. Leave the bridge running. Then check the layout the gate expects, read-only: `sqlite3 -readonly <store>/whatsapp.db "select count(*) from whatsmeow_device"` prints `1` (or more), and `sqlite3 -readonly <store>/messages.db ".schema messages"` shows the columns of "The layout the gate expects". If either differs, stop: `whatsappdb.py` needs the real layout first.
+1. **Install wacli v0.26.1 and pair** as in "Build and run wacli" (steps 1 to 4), with the store in a `0700` directory. Record the version it reports and the date next to the result.
+2. **Check the layout**, read-only (step 5 of "Build and run wacli"). Also look at the real values: `sqlite3 -readonly <store>/wacli.db "select typeof(ts), typeof(from_me), count(*) from messages group by 1, 2"` should show `integer` for `ts` and `from_me`. If `ts` is in milliseconds or `from_me` is not 0 or 1, stop and report.
 3. **An isolated gate** on a free port with a scratch database:
 
    ```sh
@@ -110,11 +137,12 @@ Run once at merge, as the gate's user on the gate's host, **in an isolated gate:
    <checkout>/.venv/bin/glovebox serve &
    ```
 
-4. **Live messages appear as items.** `<checkout>/.venv/bin/python scripts/imessage_check.py --url http://127.0.0.1:18765/mcp` (the script is named for iMessage but asks for any account). Expect `read_only_enforcement: gateway`, status `current`, a recent last sync, and items that carry only handles, minute-precision `received`, `read_status: unknown` and `has_attachments`, with no text. If the layout differs the status is `stale` (check "The layout the gate expects"); if the session is not paired it is `blocked`.
+4. **Live messages appear as items.** `<checkout>/.venv/bin/python scripts/imessage_check.py --url http://127.0.0.1:18765/mcp` (the script is named for iMessage but asks for any account). Expect `read_only_enforcement: gateway`, status `current`, a recent last sync, and items that carry only handles, minute-precision `received`, `read_status: unknown` and `has_attachments`, with no text. `incomplete` means some rows could not be read (look at the values in step 2); `stale` means the layout did not match or the store shows no recent activity; `blocked` means the gate cannot open `wacli.db`.
 5. **A newly received message.** Send a message to the paired number from another phone, wait a few seconds, run step 4 again: one more item with a newer `received` time.
-6. **Reading sends no read receipt.** On the sender's phone the message from step 5 must still show two grey ticks (delivered, not read) after the gate has served it. Do not open the chat on the paired phone. Also check, below the gate, that the count of the operator's own messages did not change: `sqlite3 -readonly <store>/messages.db "select count(*) from messages where is_from_me = 1"` before and after.
-7. **Lost session.** Unlink the device on the phone (or delete the device from Linked devices), restart the bridge so it notices, and run step 4: the status is `blocked` or `stale`, never `current` with no items. If it is still `current`, the bridge left the device row in place after the unlink: the gate then sees the loss only as silence (`stale` after the limit, 72 hours by default). Record that, and the bridge's behavior, with the result.
-8. **Agents cannot read the history.** For each agent user that exists on this host: `sudo -u <user> cat <store>/messages.db` and the same for `whatsapp.db` fail with `Permission denied`. Agents on other hosts have no account here.
-9. Stop the isolated gate (`kill %1`) and delete the scratch directory. Leave the bridge running if the account stays in use.
+6. **Reading sends no read receipt.** On the sender's phone the message from step 5 must still show two grey ticks (delivered, not read) after the gate has served it. Do not open the chat on the paired phone. Also check, below the gate, that the count of the operator's own messages did not change: `sqlite3 -readonly <store>/wacli.db "select count(*) from messages where from_me = 1"` before and after.
+7. **Lost session (the documented gap).** Unlink the device on the phone, restart wacli so it notices, and run step 4. The gate cannot see the logout, so expect `current` until the silence limit passes (72 hours by default; set `GLOVEBOX_WHATSAPP_MAX_SILENCE_HOURS=1` for the check, with no new messages arriving) and then `stale`, never `current` with no items. Record what you saw.
+8. **The gate never ran wacli or opened the session.** While the gate is running, `ls -l <store>/session.db` shows an unchanged modification time between two runs of step 4, and no `wacli` process was started by the gate (`ps` shows only the one you started).
+9. **Agents cannot read the history.** For each agent user that exists on this host: `sudo -u <user> cat <store>/wacli.db` and the same for `session.db` fail with `Permission denied`. Agents on other hosts have no account here.
+10. Stop the isolated gate (`kill %1`) and delete the scratch directory. Leave wacli running if the account stays in use.
 
 Record the result on the ticket: delivered (all steps pass), or `blocked` with the step that failed and the reason.

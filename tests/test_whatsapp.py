@@ -618,7 +618,7 @@ def test_the_store_connections_cannot_write(store: BridgeStore) -> None:
 
 
 def test_the_reader_selects_no_name_file_or_media_column() -> None:
-    selected = whatsappdb.MESSAGES_QUERY + whatsappdb.ACTIVITY_QUERY
+    selected = whatsappdb.LHARRIES.messages_query + whatsappdb.LHARRIES.activity_query
     for column in ("name", "filename", "url", "media_key", "file_sha256", "file_length"):
         assert column not in selected
 

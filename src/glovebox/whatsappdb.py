@@ -1,57 +1,137 @@
 """Read received WhatsApp messages from a bridge's store directory, read-only.
 
-A WhatsApp bridge built on whatsmeow (the layout is that of `lharries/whatsapp-mcp`, see
-docs/whatsapp.md) keeps two SQLite files in one directory: `messages.db`, its history of
-chats and messages, and `whatsapp.db`, the linked-device session. The gate opens both
-read-only. From the history it takes only what an item needs: the message's ID, the sender's
-number, the chat's JID, the time, whether it carries media and its text, which goes to the
-quarantined classifier and nowhere else. Chat names, file names, media URLs and keys, and
-every other column are never selected. Nothing is copied (ADR 0004).
+Two store layouts are understood, and the directory tells which: a `wacli.db` means the
+live bridge, wacli v0.26.1, and otherwise the directory is read as the layout of
+`lharries/whatsapp-mcp`, which is fixture-tested only (docs/whatsapp.md).
 
-From the session file the gate learns one thing: whether a linked device is paired. A bridge
-that was logged out or never paired has no device row, and the account is then `blocked`,
-never an empty result.
+- **wacli**: one history file, `wacli.db`. The bridge keeps its session keys in a separate
+  `session.db`, which this module never opens, so a logout cannot be seen and only the silence
+  rule (`max_silence`) makes a stopped bridge `stale`.
+- **lharries**: `messages.db`, the history, and `whatsapp.db`, the session of a whatsmeow
+  device. The gate reads the session file for one thing, whether a device row exists: a bridge
+  that was logged out or never paired has none, and the account is then `blocked`.
 
-Nothing here may change either database: the connections are those of `chatdb`, opened
-`mode=ro`, `query_only`, with an authorizer that refuses everything except reading. This
-module raises `chatdb`'s errors, which carry no detail on purpose.
+From the history the gate takes only what an item needs: the message's ID, the sender, the
+chat's JID, the time, whether it carries media and its text, which goes to the quarantined
+classifier and nowhere else. Chat and contact names, file names and types, media paths and
+keys, and every other column are never selected. Nothing is copied (ADR 0004).
+
+Nothing here may change a database or run a bridge command: the connections are those of
+`chatdb`, opened `mode=ro`, `query_only`, with an authorizer that refuses everything except
+reading. This module raises `chatdb`'s errors, which carry no detail on purpose. A store whose
+tables or columns are not the expected ones fails the query and so ends as such an error
+(`stale`), never as an empty result.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from glovebox.chatdb import ChatDbBlocked, ChatDbSilent, open_read_only
+from glovebox.chatdb import ChatDbBlocked, ChatDbError, ChatDbSilent, open_read_only
 
-HISTORY_FILE = "messages.db"
-SESSION_FILE = "whatsapp.db"
 # The most messages one read returns. A window holding more is cut to the newest, and the
 # rest is reported as skipped, so that the account is `incomplete`, not `current`.
 MAX_MESSAGES = 50_000
 FETCH_ROWS = 1_000
-# Times are kept as text in the writer's local offset, so SQL can only bound them coarsely:
-# the bound is two days on each side of the window, and the exact cut is made here.
-BOUND_MARGIN = timedelta(days=2)
-# A status update or a broadcast list is not a conversation to triage.
-BROADCAST_SUFFIX = "@broadcast"
 
-PAIRED_QUERY = "select 1 from whatsmeow_device limit 1"
-# SQL leaves out only what is provably not a message to read: the operator's own, broadcasts,
-# and rows whose time starts with a real date (its first ten characters) outside the coarse
-# bounds. A row whose sender flag, time or chat cannot be read (NULL, not text, not a date)
-# stays in, so that the reader counts it.
-MESSAGES_QUERY = """
+# What SQL leaves out is only what is provably not a message to read: the operator's own, a
+# status update or broadcast list (not a conversation to triage), and rows whose time is a
+# real value outside the bounds. A row whose sender flag, time or chat cannot be read (NULL,
+# not a date or number) stays in, so that the reader counts it.
+LHARRIES_MESSAGES_QUERY = """
 select id, chat_jid, sender, content, timestamp, media_type, is_from_me
 from messages
 where coalesce(is_from_me = 1, 0) = 0
-  and coalesce(chat_jid, '') not like ?
+  and coalesce(chat_jid, '') not like '%@broadcast'
   and not (
     typeof(timestamp) = 'text'
     and coalesce(date(substr(timestamp, 1, 10)) = substr(timestamp, 1, 10), 0)
     and (timestamp < ? or timestamp >= ?)
   )
 """
-ACTIVITY_QUERY = "select timestamp from messages where timestamp >= ? and timestamp < ?"
+LHARRIES_ACTIVITY_QUERY = "select timestamp from messages where timestamp >= ? and timestamp < ?"
+WACLI_MESSAGES_QUERY = """
+select msg_id, chat_jid, sender_jid, display_text, ts, media_type, from_me
+from messages
+where coalesce(from_me = 1, 0) = 0
+  and coalesce(chat_jid, '') not like '%@broadcast'
+  and not (typeof(ts) in ('integer', 'real') and (ts < ? or ts >= ?))
+"""
+WACLI_ACTIVITY_QUERY = "select ts from messages where ts >= ? and ts < ?"
+PAIRED_QUERY = "select 1 from whatsmeow_device limit 1"
+
+# The lharries layout keeps times as text in the writer's local offset, so SQL can only bound
+# them coarsely: the bound is two days on each side of the window, and the exact cut is made
+# in Python.
+BOUND_MARGIN = timedelta(days=2)
+
+
+@dataclass(frozen=True)
+class Layout:
+    """One bridge's store: its files, its two queries (each takes a low and a high bound), how
+    the bounds are made from the window and how a stored time becomes a UTC time. Both queries
+    return the columns id, chat, sender, text, time, media type, sent-by-me, in that order."""
+
+    history_file: str
+    session_file: str | None  # a file read only for a paired device; None if never opened
+    messages_query: str
+    activity_query: str
+    window_bounds: Callable[[datetime, datetime], tuple[object, object]]
+    activity_bounds: Callable[[datetime, datetime, timedelta], tuple[object, object]]
+    time_of: Callable[[object], datetime | None]
+
+
+def _day(moment: datetime) -> str:
+    return moment.date().isoformat()
+
+
+def _text_time_of(value: object) -> datetime | None:
+    """A UTC time from the writer's text (`2026-01-05 18:00:00.123456789+01:00`). A time
+    with no offset is not understood."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        return None if parsed.tzinfo is None else parsed.astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _unix_time_of(value: object) -> datetime | None:
+    """A UTC time from a Unix time in seconds."""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+    try:
+        return datetime.fromtimestamp(value, UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+LHARRIES = Layout(
+    history_file="messages.db",
+    session_file="whatsapp.db",
+    messages_query=LHARRIES_MESSAGES_QUERY,
+    activity_query=LHARRIES_ACTIVITY_QUERY,
+    window_bounds=lambda first, until: (_day(first - BOUND_MARGIN), _day(until + BOUND_MARGIN)),
+    activity_bounds=lambda now, until, silence: (
+        _day(now - silence - BOUND_MARGIN),
+        _day(until + BOUND_MARGIN),
+    ),
+    time_of=_text_time_of,
+)
+WACLI = Layout(
+    history_file="wacli.db",
+    session_file=None,
+    messages_query=WACLI_MESSAGES_QUERY,
+    activity_query=WACLI_ACTIVITY_QUERY,
+    window_bounds=lambda first, until: (int(first.timestamp()), int(until.timestamp())),
+    activity_bounds=lambda now, until, silence: (
+        int((now - silence).timestamp()),
+        int(until.timestamp()),
+    ),
+    time_of=_unix_time_of,
+)
 
 
 @dataclass(frozen=True)
@@ -76,24 +156,23 @@ def read_messages(
     """The received messages from the minute of `since` to the end of the minute of `now`
     (UTC), newest first, at most MAX_MESSAGES.
 
-    Raises ChatDbBlocked if the store cannot be opened or its session holds no paired
-    device, and ChatDbSilent if `max_silence` is set and the history shows no activity of
-    either direction in that long before `now`: a bridge that lost its connection leaves a
-    readable file. Rows dated after the minute of `now` count for nothing.
+    Raises ChatDbBlocked if the store cannot be opened or, for the lharries layout, its
+    session holds no paired device, and ChatDbSilent if `max_silence` is set and the history
+    shows no activity of either direction in that long before `now`: a bridge that lost its
+    connection leaves a readable file. Rows dated after the minute of `now` count for nothing.
     """
+    layout = _layout_of(store)
     first = since.replace(second=0, microsecond=0)
     until = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
-    _require_paired_device(store / SESSION_FILE)
-    upper = _day(until + BOUND_MARGIN)
+    if layout.session_file is not None:
+        _require_paired_device(store / layout.session_file)
     found: list[WhatsAppMessage] = []
     skipped = 0
-    with open_read_only(store / HISTORY_FILE) as database:
-        cursor = database.execute(
-            MESSAGES_QUERY, (f"%{BROADCAST_SUFFIX}", _day(first - BOUND_MARGIN), upper)
-        )
+    with open_read_only(store / layout.history_file) as database:
+        cursor = database.execute(layout.messages_query, layout.window_bounds(first, until))
         while rows := cursor.fetchmany(FETCH_ROWS):
             for row in rows:
-                received = _time_of(row[4])
+                received = layout.time_of(row[4])
                 if received is None:
                     skipped += 1
                     continue
@@ -111,9 +190,9 @@ def read_messages(
                     found = _newest(found)
         newest = None
         if max_silence is not None:
-            bound = _day(now - max_silence - BOUND_MARGIN)
-            stamps = [stamp for (stamp,) in database.execute(ACTIVITY_QUERY, (bound, upper))]
-            times = [moment for stamp in stamps if (moment := _time_of(stamp)) is not None]
+            bounds = layout.activity_bounds(now, until, max_silence)
+            stamps = [stamp for (stamp,) in database.execute(layout.activity_query, bounds)]
+            times = [moment for stamp in stamps if (moment := layout.time_of(stamp)) is not None]
             newest = max((moment for moment in times if moment < until), default=None)
     if max_silence is not None and (newest is None or now - newest > max_silence):
         raise ChatDbSilent
@@ -121,8 +200,15 @@ def read_messages(
     return WhatsAppMessages(kept, skipped + len(found) - len(kept))
 
 
-def _day(moment: datetime) -> str:
-    return moment.date().isoformat()
+def _layout_of(store: Path) -> Layout:
+    """wacli if the store holds its history file, else the lharries layout. A directory that
+    cannot be looked into is blocked."""
+    try:
+        return WACLI if (store / WACLI.history_file).exists() else LHARRIES
+    except PermissionError:
+        raise ChatDbBlocked from None
+    except OSError:
+        raise ChatDbError from None
 
 
 def _newest(messages: list[WhatsAppMessage]) -> list[WhatsAppMessage]:
@@ -158,15 +244,3 @@ def _message_of(row: tuple[object, ...], received: datetime) -> WhatsAppMessage 
         has_attachments=isinstance(media_type, str) and bool(media_type),
         text=text if isinstance(text, str) else "",
     )
-
-
-def _time_of(value: object) -> datetime | None:
-    """A UTC time from the writer's text (`2026-01-05 18:00:00.123456789+01:00`). A time
-    with no offset is not understood."""
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-        return None if parsed.tzinfo is None else parsed.astimezone(UTC)
-    except (ValueError, OverflowError):
-        return None
