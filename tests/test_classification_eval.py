@@ -375,6 +375,8 @@ def set_with(tmp_path: Path, **changes: Any) -> Path:
         {"labels": [1, 2, 3, 4]},
         {"deadline_kind": ["absent"]},
         {"steering": "yes"},
+        {"style": "mail", "subject": "", "body": ""},
+        {"text": " \n"},
         {"style": "mail", "subject": 5, "body": "text"},
         {"style": "mail", "subject": "Hi", "body": ["text"]},
     ],
@@ -394,6 +396,11 @@ def test_a_set_with_an_impossible_label_or_a_wrong_type_exits_with_two(
     [
         {"reference_time": 5},
         {"reference_time": "2026-01-15"},
+        # A time the gate's 30 days back or 365 days ahead cannot be counted from.
+        {"reference_time": "9999-12-31T23:59Z"},
+        {"reference_time": "0001-01-01T00:00Z"},
+        # Digits of another script.
+        {"reference_time": "٢٠٢٦-01-15T12:00Z"},
         {"topics": [{"id": 5, "name": "Invoices", "description": ""}]},
         {"topics": [{"id": "billing", "name": ["Invoices"], "description": ""}]},
         {"topics": [{"id": ["billing"], "name": "Invoices", "description": ""}]},

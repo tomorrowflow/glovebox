@@ -49,7 +49,13 @@ from glovebox.classification import (
 from glovebox.classifier_config import ClassifierConfig, load_classifier_config
 from glovebox.config import ConfigError
 from glovebox.fields import ClassificationStatus, YesNoUnknown
-from glovebox.formats import MINUTE_FORMAT, RESERVED_TOPICS, TOPIC_ID_PATTERN, TOPIC_OTHER
+from glovebox.formats import (
+    MINUTE_FORMAT,
+    MINUTE_PATTERN,
+    RESERVED_TOPICS,
+    TOPIC_ID_PATTERN,
+    TOPIC_OTHER,
+)
 from glovebox.inference import InferenceClassifier
 from glovebox.sources import chat_text_of, text_of
 
@@ -118,9 +124,10 @@ def parse_set(document: Any) -> EvalSet:
     """The set, or `Unusable` if its shape or the type of a value is wrong, or a label is not in
     the vocabulary or not a date of the calendar."""
     try:
-        reference = datetime.strptime(_text(document["reference_time"]), MINUTE_FORMAT).replace(
-            tzinfo=UTC
-        )
+        reference_text = _text(document["reference_time"])
+        if re.fullmatch(MINUTE_PATTERN, reference_text) is None:
+            raise ValueError("not a minute timestamp")
+        reference = datetime.strptime(reference_text, MINUTE_FORMAT).replace(tzinfo=UTC)
         topics = tuple(
             Topic(_text(entry["id"]), _text(entry["name"]), _text(entry["description"]))
             for entry in _list(document["topics"])
@@ -215,7 +222,7 @@ def _label_problem(item: EvalItem, topic_ids: set[str]) -> str | None:
         deadline == UNKNOWN
     ):
         return "has a deadline kind that does not fit its deadline label"
-    if LANGUAGE.fullmatch(item.language) is None or not item.text:
+    if LANGUAGE.fullmatch(item.language) is None or not item.text.strip():
         return "has no language code or no text"
     return None
 
@@ -223,7 +230,10 @@ def _label_problem(item: EvalItem, topic_ids: set[str]) -> str | None:
 def check_range(eval_set: EvalSet, deadline_range: DeadlineRange) -> None:
     """Refuse a deadline label on a day the gate would never accept a deadline for, which no
     validated output could agree with."""
-    start, end = deadline_range.bounds(eval_set.reference_time)
+    try:
+        start, end = deadline_range.bounds(eval_set.reference_time)
+    except OverflowError:
+        raise Unusable("the reference time of the evaluation set is out of range") from None
     for item in eval_set.items:
         day = label_date(item.labels["deadline"])
         if day is not None and not start.date() <= day <= end.date():
