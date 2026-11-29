@@ -138,6 +138,8 @@ def _account(args: argparse.Namespace, access: Access, out: TextIO) -> int:
             secret = read_credentials(args.credentials)
             if args.kind in ("o365_mail", "o365_calendar"):
                 _checked_login(source, secret, args.kind == "o365_calendar")
+        if args.kind == "signal" and urlsplit(source).scheme not in HTTP_SCHEMES:
+            raise AccessError("the Signal source is the http(s) address of the Signal bridge")
         if args.kind in BEARER_KINDS and urlsplit(source).scheme in HTTP_SCHEMES:
             problem = bridge_problem(source, args.credentials is not None)
             if problem is not None:
