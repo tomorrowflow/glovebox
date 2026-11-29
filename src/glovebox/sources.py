@@ -15,7 +15,7 @@ import json
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Final, Literal, Protocol, get_args
 from urllib.parse import urlsplit
 
-from glovebox import chatdb, imapmail
+from glovebox import chatdb, imapmail, whatsappdb
 from glovebox.credentials import Secret, read_credentials
 
 ReadStatus = Literal["read", "unread", "unknown"]
@@ -34,6 +34,7 @@ SourceKind = Literal[
     "fixture_messenger",
     "imessage",
     "signal",
+    "whatsapp",
     "fixture_calendar",
     "o365_mail",
     "o365_calendar",
@@ -267,17 +268,52 @@ def bridge_problem(location: str, has_credentials: bool) -> str | None:
     return None
 
 
-class IMessageSource(FixtureSource):
-    """iMessage conversations, from the Messages database or from a bridge.
+def store_item(
+    upstream_id: str,
+    sender: str,
+    chat: str,
+    received: datetime,
+    read_status: ReadStatus,
+    has_attachments: bool,
+    text: str,
+) -> SourceItem | None:
+    """One message of a device's local store as an item, or None if it has no usable sender."""
+    sender_key = chat_sender_key_of(sender)
+    if sender_key is None:
+        return None
+    return SourceItem(
+        upstream_id=upstream_id,
+        sender_key=sender_key,
+        thread_key=chat,
+        received=received.replace(second=0, microsecond=0),
+        read_status=read_status,
+        has_attachments=has_attachments,
+        text=text[:MAX_TEXT_CHARS],
+    )
 
-    A file location is the Messages database (`chat.db`), read in place and read-only; see
-    `glovebox.chatdb`. An http(s) location is a bridge, such as the test tier's stand-in,
-    that answers a GET with the messenger document of `FixtureMessengerSource`; the account's
-    credentials file, if it has one, holds the bearer token the bridge asks for. Only received
-    messages are items: the operator's own, reactions and system messages are not.
+
+def store_mailbox(
+    account_key: str, candidates: Iterable[SourceItem | None], skipped: int
+) -> SourceMailbox:
+    """The items of a local store, the first of any repeated ID kept; a None is counted."""
+    items: dict[str, SourceItem] = {}
+    for item in candidates:
+        if item is None:
+            skipped += 1
+        else:
+            items.setdefault(item.upstream_id, item)
+    return SourceMailbox(account_key=account_key, items=list(items.values()), skipped=skipped)
+
+
+class LocalOrBridgeSource(FixtureSource, ABC):
+    """A messenger read from the device's own store or from a bridge.
+
+    A file location is the store, read in place and read-only; a subclass says how. An
+    http(s) location is a bridge, such as the test tier's stand-in, that answers a GET with
+    the messenger document of `FixtureMessengerSource`; the account's credentials file, if
+    it has one, holds the bearer token the bridge asks for. Only received messages are
+    items: the operator's own, reactions and system messages are not.
     """
-
-    kind: SourceKind = "imessage"
 
     def __init__(
         self,
@@ -286,7 +322,7 @@ class IMessageSource(FixtureSource):
         max_silence: timedelta | None = None,
     ) -> None:
         super().__init__(location, bearer)
-        # For the local database only: a bridge answers for its own freshness.
+        # For the local store only: a bridge answers for its own freshness.
         self._max_silence = max_silence
 
     def parse(self, document: object) -> SourceMailbox:
@@ -294,40 +330,82 @@ class IMessageSource(FixtureSource):
 
     def fetch(self, since: datetime, now: datetime) -> SourceMailbox:
         if isinstance(self._location, Path):
-            return self._read_database(self._location, since, now)
+            return self._read_store(self._location, since, now)
         if bridge_problem(self._location, self._bearer is not None) is not None:
             # Also enforced when the account is added; this holds if the stored source or
             # credentials changed since. Nothing is sent: access is not granted.
             raise SourceBlocked
         return super().fetch(since, now)
 
-    def _read_database(self, path: Path, since: datetime, now: datetime) -> SourceMailbox:
+    @abstractmethod
+    def _read_store(self, path: Path, since: datetime, now: datetime) -> SourceMailbox: ...
+
+
+class WhatsAppSource(LocalOrBridgeSource):
+    """WhatsApp conversations, from a bridge's store directory or from a bridge.
+
+    A directory location is the store of a whatsmeow bridge, read in place and read-only; see
+    `glovebox.whatsappdb`. The bridge keeps no read state, so every item is `unknown`.
+    """
+
+    kind: SourceKind = "whatsapp"
+
+    def _read_store(self, path: Path, since: datetime, now: datetime) -> SourceMailbox:
+        try:
+            found = whatsappdb.read_messages(path, since, now=now, max_silence=self._max_silence)
+        except chatdb.ChatDbBlocked:
+            raise SourceBlocked from None
+        except chatdb.ChatDbError:
+            raise SourceError from None
+        return store_mailbox(
+            self.kind,
+            (
+                store_item(
+                    f"{message.chat}\0{message.id}",
+                    message.sender,
+                    message.chat,
+                    message.received,
+                    "unknown",
+                    message.has_attachments,
+                    message.text,
+                )
+                for message in found.messages
+            ),
+            found.skipped,
+        )
+
+
+class IMessageSource(LocalOrBridgeSource):
+    """iMessage conversations, from the Messages database or from a bridge.
+
+    A file location is the Messages database (`chat.db`); see `glovebox.chatdb`.
+    """
+
+    kind: SourceKind = "imessage"
+
+    def _read_store(self, path: Path, since: datetime, now: datetime) -> SourceMailbox:
         try:
             found = chatdb.read_messages(path, since, now=now, max_silence=self._max_silence)
         except chatdb.ChatDbBlocked:
             raise SourceBlocked from None
         except chatdb.ChatDbError:
             raise SourceError from None
-        items: dict[str, SourceItem] = {}
-        skipped = found.skipped
-        for message in found.messages:
-            sender_key = chat_sender_key_of(message.sender)
-            if sender_key is None:
-                skipped += 1
-                continue
-            items.setdefault(
-                message.guid,
-                SourceItem(
-                    upstream_id=message.guid,
-                    sender_key=sender_key,
-                    thread_key=message.chat,
-                    received=message.received.replace(second=0, microsecond=0),
-                    read_status=read_status_of(message.is_read),
-                    has_attachments=message.has_attachments,
-                    text=message.text[:MAX_TEXT_CHARS],
-                ),
-            )
-        return SourceMailbox(account_key="imessage", items=list(items.values()), skipped=skipped)
+        return store_mailbox(
+            self.kind,
+            (
+                store_item(
+                    message.guid,
+                    message.sender,
+                    message.chat,
+                    message.received,
+                    read_status_of(message.is_read),
+                    message.has_attachments,
+                    message.text,
+                )
+                for message in found.messages
+            ),
+            found.skipped,
+        )
 
 
 class SignalSource(FixtureSource):
@@ -574,9 +652,10 @@ FIXTURE_SOURCES: dict[str, type[FixtureSource]] = {
     "fixture_messenger": FixtureMessengerSource,
     "imessage": IMessageSource,
     "signal": SignalSource,
+    "whatsapp": WhatsAppSource,
 }
 # Kinds that send their credentials, as a bearer token, to the HTTP source they read.
-BEARER_KINDS: frozenset[str] = frozenset({"imessage", "signal"})
+BEARER_KINDS: frozenset[str] = frozenset({"imessage", "signal", "whatsapp"})
 
 
 def open_source(
@@ -585,11 +664,12 @@ def open_source(
     credentials: Path | None,
     imessage_max_silence: timedelta | None = None,
     mailbox_read_deadline: timedelta = imapmail.DEFAULT_READ_DEADLINE,
+    whatsapp_max_silence: timedelta | None = None,
 ) -> ItemSource:
     """The adapter for one account, once its credentials file has passed the mode check.
 
-    `imessage_max_silence` is the setting of the iMessage source alone, and
-    `mailbox_read_deadline` that of the mailbox.org source.
+    `imessage_max_silence` is the setting of the iMessage source alone, `whatsapp_max_silence`
+    that of the WhatsApp source and `mailbox_read_deadline` that of the mailbox.org source.
     Raises CredentialsError, which carries no detail, if the file cannot be used.
     """
     secret = read_credentials(credentials) if credentials is not None else None
@@ -612,4 +692,6 @@ def open_source(
     bearer = secret if is_url and kind in BEARER_KINDS else None
     if adapter is IMessageSource:
         return IMessageSource(where, bearer, imessage_max_silence)
+    if adapter is WhatsAppSource:
+        return WhatsAppSource(where, bearer, whatsapp_max_silence)
     return adapter(where, bearer)
