@@ -1,0 +1,971 @@
+"""Tests of the Signal bridge (ADR 0003, 0004, 0005), alone and behind a running gate.
+
+The bridge runs for real: its supervisor starts a stand-in for `signal-cli` (`tests/
+fake_signal_cli.py`), which prints the JSON-RPC notifications a test appends and records
+everything the bridge writes to its input; its HTTP server answers real requests; the gate
+reads it as a `signal` account. What a real signal-cli prints and a real Signal account does is
+checked by the operator (docs/signal.md). One fault at a time.
+"""
+
+import io
+import json
+import sqlite3
+import stat
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from glovebox import signal_bridge
+from glovebox.signal_bridge import Bridge, Event, History, parse_envelope, private_directory
+from tests.client import LIST_TOOL, agent_client
+from tests.conftest import GateStarter, operator
+from tests.hostile import CORPUS, assert_no_corpus, observe_gate
+from tests.test_failures import account_of
+from tests.test_gate import storage_files
+from tests.test_queries import call
+from tests.test_signal import CAROL, DAVE, SIGNAL, served
+
+ACCOUNT = "+15550100"
+TOKEN = "bridge-secret-0123456789abcdef"
+NOW = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+FAKE = Path(__file__).with_name("fake_signal_cli.py")
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = NOW
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def envelope(sender: str = DAVE, sent: int = 1, **content: object) -> dict[str, object]:
+    return {"envelope": {"sourceNumber": sender, "timestamp": sent, **content}, "account": ACCOUNT}
+
+
+def message(
+    sender: str = DAVE,
+    sent: int = 1,
+    text: str | None = "hello",
+    group: str | None = None,
+    **extra: object,
+) -> dict[str, object]:
+    data: dict[str, object] = {"timestamp": sent, **extra}
+    if text is not None:
+        data["message"] = text
+    if group is not None:
+        data["groupInfo"] = {"groupId": group}
+    return envelope(sender, sent, dataMessage=data)
+
+
+def notification(params: dict[str, object]) -> str:
+    return json.dumps({"jsonrpc": "2.0", "method": "receive", "params": params}) + "\n"
+
+
+def wait_for(condition: Callable[[], bool], what: str) -> None:
+    deadline = time.monotonic() + 10
+    while not condition():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.02)
+
+
+# --- reading an envelope ---------------------------------------------------------------------
+
+
+def test_a_direct_message_a_group_message_and_an_attachment_are_events() -> None:
+    direct = parse_envelope(message(text="hi", sent=7))
+    group = parse_envelope(message(text="hi all", group="g1", sent=8))
+    media = parse_envelope(message(text=None, attachments=[{"id": "x"}], sent=9))
+    sticker = parse_envelope(message(text=None, sticker={"packId": "p"}, sent=10))
+
+    assert direct == Event("add", f"{DAVE}|7", f"dm:{DAVE}", DAVE, "hi")
+    assert group == Event("add", f"{DAVE}|8", "group:g1", DAVE, "hi all")
+    assert media is not None and media.has_media and media.text == ""
+    assert sticker is not None and sticker.has_media
+
+
+def test_a_sender_without_a_number_is_known_by_its_uuid() -> None:
+    event = parse_envelope(
+        {"envelope": {"sourceUuid": "u-1", "dataMessage": {"message": "x", "timestamp": 3}}}
+    )
+
+    assert event is not None and event.sender == "u-1"
+
+
+def test_a_disappearing_message_carries_its_lifetime() -> None:
+    event = parse_envelope(message(expiresInSeconds=3600))
+
+    assert event is not None and event.expires_in == timedelta(hours=1)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        envelope(),
+        message(reaction={"emoji": "x", "targetAuthor": ACCOUNT}, text=None),
+        message(text=None),
+        message(text=""),
+        envelope(syncMessage={"sentMessage": {"message": "mine", "timestamp": 5}}),
+        envelope(receiptMessage={"isRead": True}),
+        envelope(typingMessage={"action": "STARTED"}),
+        envelope(storyMessage={"textAttachment": {"text": "story"}}),
+        envelope(callMessage={"offerMessage": {}}),
+        {"envelope": {"dataMessage": {"message": "no sender", "timestamp": 1}}},
+        {"envelope": "not an object"},
+        {},
+        "not an object",
+        None,
+    ],
+)
+def test_everything_that_is_not_a_message_from_someone_else_is_no_event(params: object) -> None:
+    assert parse_envelope(params) is None
+
+
+def test_an_edit_and_a_remote_delete_name_the_message_they_are_about() -> None:
+    edit = parse_envelope(
+        envelope(editMessage={"targetSentTimestamp": 4, "dataMessage": {"message": "fixed"}})
+    )
+    delete = parse_envelope(message(text=None, sent=6, remoteDelete={"timestamp": 4}))
+
+    assert edit == Event("edit", f"{DAVE}|4", text="fixed")
+    assert delete == Event("delete", f"{DAVE}|4")
+
+
+def test_a_notification_wrapped_in_a_result_is_read_too() -> None:
+    assert parse_envelope({"subscription": 0, "result": message(text="x")}) is not None
+
+
+# --- the history -----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def history(tmp_path: Path) -> History:
+    return History(private_directory(tmp_path / "data") / "history.db")
+
+
+def add(history: History, key: str, when: datetime, **fields: Any) -> None:
+    event = Event(
+        "add", key, fields.pop("conversation", "dm:x"), "x", fields.pop("text", "t"), **fields
+    )
+    history.apply(event, when)
+
+
+def test_messages_are_kept_for_thirty_days_and_not_longer(history: History) -> None:
+    add(history, "a", NOW)
+    add(history, "b", NOW + timedelta(days=29))
+
+    assert [row[0] for row in history.recent(NOW + timedelta(days=29, hours=23))] == ["b", "a"]
+    assert [row[0] for row in history.recent(NOW + timedelta(days=30, seconds=1))] == ["b"]
+    assert history.recent(NOW + timedelta(days=60)) == []
+
+
+def test_a_disappearing_message_is_dropped_when_it_expires(history: History) -> None:
+    add(history, "a", NOW, expires_in=timedelta(hours=1))
+    add(history, "b", NOW, expires_in=timedelta(days=90))  # never longer than the window
+
+    assert len(history.recent(NOW + timedelta(minutes=59))) == 2
+    assert [row[0] for row in history.recent(NOW + timedelta(hours=2))] == ["b"]
+    assert history.recent(NOW + timedelta(days=31)) == []
+
+
+def test_a_message_that_arrives_twice_is_kept_once_with_its_first_time(history: History) -> None:
+    add(history, "a", NOW, text="first")
+    add(history, "a", NOW + timedelta(hours=1), text="again")
+
+    ((_, _, _, received, _, text),) = history.recent(NOW + timedelta(hours=2))
+    assert (received, text) == (int(NOW.timestamp()), "first")
+
+
+def test_an_edit_replaces_the_text_and_a_delete_removes_the_message(
+    history: History, tmp_path: Path
+) -> None:
+    add(history, "a", NOW, text="first words")
+    add(history, "b", NOW, text="secret words")
+    history.apply(Event("edit", "a", text="second words"), NOW)
+    history.apply(Event("delete", "b"), NOW)
+
+    assert [(row[0], row[5]) for row in history.recent(NOW)] == [("a", "second words")]
+    # Deleted and replaced text is overwritten in the file, not left in a free page.
+    content = (tmp_path / "data" / "history.db").read_bytes()
+    assert b"secret words" not in content and b"first words" not in content
+
+
+def test_the_history_is_closed_to_everyone_but_the_bridge_user(tmp_path: Path) -> None:
+    data = private_directory(tmp_path / "nested" / "data")
+    History(data / "history.db")
+
+    assert stat.S_IMODE(data.stat().st_mode) == 0o700
+    assert stat.S_IMODE((data / "history.db").stat().st_mode) == 0o600
+
+
+def test_a_data_directory_open_to_others_is_refused(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    data.chmod(0o755)
+
+    with pytest.raises(SystemExit):
+        private_directory(data)
+
+
+# --- the bridge behind a gate ---------------------------------------------------------------
+
+
+@dataclass
+class Running:
+    url: str
+    fake: Path  # the directory the signal-cli stand-in reads and writes
+    data: Path
+    bridge: Bridge
+    history: History
+    clock: Clock
+
+    def receive(self, params: dict[str, object]) -> None:
+        with (self.fake / "out.jsonl").open("a") as out:
+            out.write(notification(params))
+
+    def stderr(self, text: str) -> None:
+        with (self.fake / "err.txt").open("a") as err:
+            err.write(text + "\n")
+
+    def count(self) -> int:
+        return len(self.history.recent(self.clock.now))
+
+    def get(
+        self, token: str | None = TOKEN, method: str = "GET", path: str = "/"
+    ) -> tuple[int, bytes]:
+        request = urllib.request.Request(self.url + path, method=method)
+        if token is not None:
+            request.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()
+
+
+def fake_signal_cli(tmp_path: Path, state: Path) -> Path:
+    """An executable `signal-cli` that runs the stand-in with `state` as its directory."""
+    state.mkdir()
+    wrapper = tmp_path / "signal-cli"
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "{state}" "$@"\n')
+    wrapper.chmod(0o755)
+    return wrapper
+
+
+def link_account(config: Path) -> None:
+    """What signal-cli's own account list holds once the number is linked."""
+    (config / "data").mkdir()
+    (config / "data" / "accounts.json").write_text(
+        json.dumps({"accounts": [{"number": ACCOUNT, "uuid": "u"}]})
+    )
+
+
+@contextmanager
+def running_bridge(
+    tmp_path: Path, *, linked: bool = True, probe: str = "ok", wait_verified: bool = True
+) -> Iterator[Running]:
+    """The real bridge over the signal-cli stand-in, whose answer to the session probe is
+    `probe` (see tests/fake_signal_cli.py); the probe runs every two seconds
+    (so a good one is valid for six). It is handed over once the first probe has succeeded,
+    unless `wait_verified` is off."""
+    data = private_directory(tmp_path / "data")
+    config = private_directory(data / "signal-cli")
+    fake = tmp_path / "fake"
+    wrapper = fake_signal_cli(tmp_path, fake)
+    (fake / "probe").write_text(probe)
+    if linked:
+        link_account(config)
+    clock = Clock()
+    history = History(data / "history.db")
+    bridge = Bridge(ACCOUNT, config, history, clock, probe_interval=timedelta(seconds=2))
+    stop = threading.Event()
+    command = signal_bridge.signal_cli_command(str(wrapper), config, ACCOUNT)
+    threads = [
+        threading.Thread(target=signal_bridge.supervise, args=(bridge, command, stop)),
+        threading.Thread(target=signal_bridge.housekeeping, args=(bridge, stop, 0.1)),
+    ]
+    for thread in threads:
+        thread.start()
+    server = signal_bridge.make_server(bridge, TOKEN, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        wait_for(lambda: bridge.running, "signal-cli to start")
+        if probe == "ok" and wait_verified:
+            wait_for(bridge.verified, "the session probe to succeed")
+        yield Running(f"http://127.0.0.1:{server.server_port}", fake, data, bridge, history, clock)
+    finally:
+        stop.set()
+        server.shutdown()
+        server.server_close()
+        for thread in threads:
+            thread.join(timeout=10)
+
+
+def add_account(tmp_path: Path, url: str) -> None:
+    credentials = tmp_path / "bridge-token"
+    credentials.write_text(TOKEN)
+    credentials.chmod(0o600)
+    added = operator(
+        tmp_path / "glovebox.db",
+        *("account", "add", "chat", "--kind", SIGNAL, "--source", url),
+        *("--credentials", str(credentials)),
+    )
+    assert added.returncode == 0, added.stderr
+
+
+@pytest.mark.anyio
+async def test_received_messages_are_served_live_and_a_new_one_shows_up(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        bridge.clock.now = NOW - timedelta(hours=1)
+        bridge.receive(message(DAVE, 1, "first"))
+        bridge.receive(message(CAROL, 2, "in the club", group="club", attachments=[{"id": "a"}]))
+        wait_for(lambda: bridge.count() == 2, "two messages")
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                first = await call(client, LIST_TOOL, sort="received_asc")
+                bridge.clock.now = NOW - timedelta(minutes=4, seconds=20)
+                bridge.receive(message(DAVE, 3, "third"))
+                wait_for(lambda: bridge.count() == 3, "a third message")
+                second = await call(client, LIST_TOOL, sort="received_asc")
+
+    assert len(served(first)) == 2 and len(served(second)) == 3
+    assert sorted(item["has_attachments"] for item in served(first)) == [False, True]
+    assert {item["read_status"] for item in served(second)} == {"unknown"}
+    assert {item["source_kind"] for item in served(second)} == {SIGNAL}
+    assert [item["received"] for item in served(second)][-1] == "2026-01-10T11:55Z"
+    assert account_of(second)["status"] == "current"
+    assert account_of(second)["read_only_enforcement"] == "gateway"
+    # The bridge's own times are what is served, not the sender's timestamp (1, 2, 3 ms).
+    assert {item["received"] for item in served(first)} == {"2026-01-10T11:00Z"}
+
+
+@pytest.mark.anyio
+async def test_the_bridge_writes_signal_cli_only_the_read_only_session_probe(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        bridge.receive(message(DAVE, 1))
+        wait_for(lambda: bridge.count() == 1, "a message")
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                await call(client, LIST_TOOL)
+                await call(client, LIST_TOOL, read_status="unread")
+        wait_for(lambda: (bridge.fake / "stdin.log").read_text().count("\n") >= 2, "two probes")
+        argv = json.loads((bridge.fake / "argv.json").read_text())
+        written = (bridge.fake / "stdin.log").read_text().rpartition("\n")[0]  # whole lines only
+        requests = [json.loads(line) for line in written.splitlines()]
+
+    # No message, receipt, reaction or deletion went to signal-cli's input, however often the
+    # gate read: every line is the `listDevices` query and nothing else.
+    assert {(request["jsonrpc"], request["method"]) for request in requests} == {
+        ("2.0", "listDevices")
+    }
+    assert all(set(request) == {"jsonrpc", "method", "id"} for request in requests)
+    assert argv[argv.index("jsonRpc") + 1 :] == ["--ignore-attachments", "--ignore-stories"]
+    assert not any("receipt" in argument for argument in argv)
+
+
+@pytest.mark.anyio
+async def test_a_hostile_envelope_leaks_no_corpus_string_through_bridge_and_gate(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        for index, text in enumerate(CORPUS.values()):
+            data = {
+                "timestamp": 100 + index,
+                "message": "plain text",
+                "groupInfo": {"groupId": f"g{index}", "groupName": text},
+                "attachments": [{"filename": text, "contentType": text, "id": text}],
+                "quote": {"id": 1, "author": text, "text": text},
+                "previews": [{"url": f"https://evil.test/{text}", "title": text}],
+                "mentions": [{"name": text}],
+            }
+            bridge.receive(
+                envelope(
+                    f"+1555{index:07d}",
+                    100 + index,
+                    sourceName=text,
+                    sourceUuid=text,
+                    dataMessage=data,
+                )
+            )
+            bridge.receive(message(DAVE, 200 + index, "x", reaction={"emoji": text}))
+            bridge.receive(envelope(typingMessage={"action": text}))
+        wait_for(lambda: bridge.count() == len(CORPUS), "the hostile messages")
+        status, body = bridge.get()
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            channels = await observe_gate(gate)
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL)
+            channels["log"] = gate.log.read_text(errors="replace")
+
+    assert status == 200
+    # What the bridge hands the gate holds the sender, the group, the text and nothing else.
+    assert_no_corpus({"document": body.decode()})
+    assert len(served(listing)) == len(CORPUS)
+    assert_no_corpus(channels)
+    assert_no_corpus(storage_files(gate.db))
+
+
+@pytest.mark.anyio
+async def test_a_hostile_message_text_reaches_no_channel_of_the_gate(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        for index, text in enumerate(CORPUS.values()):
+            bridge.receive(message(DAVE, index + 1, text))
+        wait_for(lambda: bridge.count() == len(CORPUS), "the messages")
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            channels = await observe_gate(gate)
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL)
+            channels["log"] = gate.log.read_text(errors="replace")
+
+    assert len(served(listing)) == len(CORPUS)
+    assert_no_corpus(channels)
+    assert_no_corpus(storage_files(gate.db))
+
+
+@pytest.mark.anyio
+async def test_a_lost_session_is_blocked_with_the_last_sync_kept_and_leaks_nothing(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        bridge.receive(message(DAVE, 1))
+        wait_for(lambda: bridge.count() == 1, "a message")
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                before = await call(client, LIST_TOOL)
+                bridge.stderr(f"AuthorizationFailedException: {CORPUS['injection']}")
+                wait_for(lambda: bridge.bridge.lost, "the loss to be noticed")
+                lost = await call(client, LIST_TOOL)
+            channels = {"lost": json.dumps(lost), "log": gate.log.read_text(errors="replace")}
+        status, body = bridge.get()
+
+    assert account_of(before)["status"] == "current" and len(served(before)) == 1
+    assert lost["error"] == "source_unavailable" and lost["items"] == []
+    entry = account_of(lost)
+    assert (entry["status"], entry["last_sync"]) == ("blocked", "2026-01-10T12:00Z")
+    # The bridge's answer says nothing of what signal-cli said.
+    assert (status, body) == (403, b"")
+    assert_no_corpus(channels)
+
+
+@pytest.mark.anyio
+async def test_a_device_that_was_never_linked_is_blocked_not_empty(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with running_bridge(tmp_path, linked=False) as bridge:
+        add_account(tmp_path, bridge.url)
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                result = await call(client, LIST_TOOL)
+
+    assert result["error"] == "source_unavailable" and result["items"] == []
+    entry = account_of(result)
+    assert (entry["status"], entry["last_sync"]) == ("blocked", None)
+
+
+@pytest.mark.anyio
+async def test_signal_cli_that_has_stopped_is_stale_and_the_history_survives_it(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        bridge.receive(message(DAVE, 1))
+        wait_for(lambda: bridge.count() == 1, "a message")
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                await call(client, LIST_TOOL)
+                (bridge.fake / "exit").write_text("1")
+                wait_for(lambda: not bridge.bridge.running, "signal-cli to stop")
+                stale = await call(client, LIST_TOOL)
+
+    assert stale["error"] == "source_unavailable" and stale["items"] == []
+    entry = account_of(stale)
+    assert (entry["status"], entry["last_sync"]) == ("stale", "2026-01-10T12:00Z")
+    assert bridge.count() == 1
+
+
+@pytest.mark.anyio
+async def test_a_revoked_session_that_prints_nothing_is_blocked_not_current(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """The probe, not stderr, tells a revoked device from a quiet account."""
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                quiet = await call(client, LIST_TOOL)
+                (bridge.fake / "probe").write_text("auth")  # nothing on stderr
+                wait_for(lambda: bridge.bridge.lost, "the probe to find the loss")
+                revoked = await call(client, LIST_TOOL)
+
+    assert quiet["error"] == "none" and quiet["items"] == []
+    assert account_of(quiet)["status"] == "current"
+    assert revoked["error"] == "source_unavailable" and revoked["items"] == []
+    entry = account_of(revoked)
+    assert (entry["status"], entry["last_sync"]) == ("blocked", "2026-01-10T12:00Z")
+    assert not (bridge.fake / "err.txt").exists()
+
+
+def test_a_probe_that_fails_without_saying_why_is_stale_and_never_current(tmp_path: Path) -> None:
+    with running_bridge(tmp_path) as bridge:
+        bridge.receive(message(DAVE, 1))
+        wait_for(lambda: bridge.count() == 1, "a message")
+        assert bridge.get()[0] == 200
+        (bridge.fake / "probe").write_text("offline")
+        wait_for(lambda: not bridge.bridge.verified(), "the last good probe to age out")
+        outage = bridge.get()
+        (bridge.fake / "probe").write_text("ok")
+        wait_for(lambda: bridge.get()[0] == 200, "the probe to succeed again")
+
+    assert outage == (503, b"")
+    assert not bridge.bridge.lost
+
+
+def test_a_signal_cli_that_never_answers_the_probe_is_not_served(tmp_path: Path) -> None:
+    with running_bridge(tmp_path, probe="silent") as bridge:
+        bridge.receive(message(DAVE, 1))
+        wait_for(lambda: bridge.count() == 1, "a message")
+        wait_for(lambda: (bridge.fake / "stdin.log").exists(), "the first probe")
+
+        assert bridge.get() == (503, b"")
+
+
+def test_a_lost_session_is_current_again_once_a_probe_succeeds(tmp_path: Path) -> None:
+    with running_bridge(tmp_path, probe="auth") as bridge:
+        wait_for(lambda: bridge.bridge.lost, "the probe to find the loss")
+        lost = bridge.get()
+        (bridge.fake / "probe").write_text("ok")
+        wait_for(lambda: bridge.get()[0] == 200, "the relinked session to be probed")
+
+    assert lost == (403, b"")
+
+
+def probed_bridge(
+    tmp_path: Path, history: History | None = None, clock: Clock | None = None
+) -> Bridge:
+    """A linked, running bridge with no signal-cli behind it, whose probe answers a test feeds
+    to `ingest` itself."""
+    config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
+    link_account(config)
+    history = history or History(tmp_path / "data" / "history.db")
+    bridge = Bridge(ACCOUNT, config, history, clock or Clock())
+    bridge.running = True
+    return bridge
+
+
+def answer_probe(bridge: Bridge, **answer: object) -> None:
+    probe = json.loads(bridge.new_probe())
+    bridge.ingest(json.dumps({"jsonrpc": "2.0", "id": probe["id"], **answer}))
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"error": {"code": -32603, "message": "Connection refused"}},
+        {"error": "not even an object"},
+        {"result": {"not": "a list"}},
+        {"result": None},
+        {},
+    ],
+)
+def test_a_failed_probe_ends_the_earlier_success_until_a_new_good_one(
+    tmp_path: Path, failure: dict[str, object]
+) -> None:
+    bridge = probed_bridge(tmp_path)
+    answer_probe(bridge, result=[])
+    served = bridge.answer()[0]
+
+    answer_probe(bridge, **failure)
+    failed = bridge.answer()
+    answer_probe(bridge, result=[])
+    recovered = bridge.answer()[0]
+
+    # Stale (503), not a document served on the strength of the success before it.
+    assert (served, failed, recovered) == (200, (503, b""), 200)
+    assert not bridge.lost
+
+
+def test_a_probe_that_says_the_session_is_gone_still_blocks(tmp_path: Path) -> None:
+    bridge = probed_bridge(tmp_path)
+    answer_probe(bridge, result=[])
+
+    answer_probe(bridge, error={"code": -32603, "message": "AuthorizationFailedException"})
+
+    assert bridge.lost and not bridge.verified()
+    assert bridge.answer() == (403, b"")
+
+
+def test_a_failed_probe_does_not_lift_a_loss_that_was_already_found(tmp_path: Path) -> None:
+    bridge = probed_bridge(tmp_path)
+    answer_probe(bridge, error={"message": "AuthorizationFailedException"})
+
+    answer_probe(bridge, error={"message": "Connection refused"})
+
+    assert bridge.lost and bridge.answer() == (403, b"")
+
+
+def test_an_answer_that_matches_no_outstanding_probe_changes_nothing(tmp_path: Path) -> None:
+    bridge = probed_bridge(tmp_path)
+    answer_probe(bridge, result=[])
+    bridge.new_probe()  # the next probe is out and unanswered
+
+    bridge.ingest(json.dumps({"jsonrpc": "2.0", "id": "probe-99", "error": {"message": "x"}}))
+
+    assert bridge.verified() and bridge.answer()[0] == 200
+
+
+def test_a_line_that_looks_like_a_loss_blocks_only_until_a_probe_succeeds(tmp_path: Path) -> None:
+    bridge = probed_bridge(tmp_path)
+
+    signal_bridge.watch_stderr(io.StringIO(f"unregistered {CORPUS['injection']}\n"), bridge)
+    blocked = bridge.lost
+    answer_probe(bridge, result=[])
+
+    assert blocked
+    assert not bridge.lost and bridge.verified()
+
+
+def test_the_housekeeping_goes_on_after_a_pass_that_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock()
+    config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
+    path = tmp_path / "data" / "history.db"
+    history = History(path)
+    bridge = Bridge(ACCOUNT, config, history, clock)
+    add(history, "a", NOW, text="expired words")
+    clock.now = NOW + timedelta(days=31)
+    real_prune = history.prune
+    failures: list[str] = []
+
+    def failing_once(now: datetime) -> None:
+        if not failures:
+            failures.append("disk full")
+            raise sqlite3.OperationalError("disk full")
+        real_prune(now)
+
+    monkeypatch.setattr(history, "prune", failing_once)
+    with housekeeping_running(bridge):
+        wait_for(lambda: stored_texts(path) == [], "a later pass to drop the expired text")
+
+    assert failures == ["disk full"]
+
+
+# --- no text outlives its time on disk -----------------------------------------------------------
+
+
+def stored_texts(path: Path) -> list[str]:
+    """What the history file holds, read without going through the bridge (and so without
+    anything that prunes)."""
+    with closing(sqlite3.connect(path)) as database:
+        return [row[0] for row in database.execute("select text from messages")]
+
+
+@contextmanager
+def housekeeping_running(bridge: Bridge) -> Iterator[None]:
+    stop = threading.Event()
+    thread = threading.Thread(target=signal_bridge.housekeeping, args=(bridge, stop, 0.05))
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+
+
+def test_expired_text_leaves_the_file_with_no_message_and_no_read(tmp_path: Path) -> None:
+    """The bridge is never linked, so it refuses every read, and nothing arrives: only the
+    housekeeping can remove the text."""
+    clock = Clock()
+    config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
+    path = tmp_path / "data" / "history.db"
+    history = History(path)
+    bridge = Bridge(ACCOUNT, config, history, clock)
+    add(history, "a", NOW, text="month words")
+    add(history, "b", NOW, text="fading words", expires_in=timedelta(hours=1))
+    assert len(stored_texts(path)) == 2
+
+    with housekeeping_running(bridge):
+        clock.now = NOW + timedelta(hours=2)
+        wait_for(lambda: stored_texts(path) == ["month words"], "the disappearing text to go")
+        assert b"fading words" not in path.read_bytes()
+        clock.now = NOW + timedelta(days=31)
+        wait_for(lambda: stored_texts(path) == [], "the month-old text to go")
+
+    assert bridge.answer() == (403, b"")
+    assert b"month words" not in path.read_bytes()
+
+
+def test_a_restart_after_a_long_stop_clears_what_expired_while_it_was_down(tmp_path: Path) -> None:
+    config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
+    path = tmp_path / "data" / "history.db"
+    add(History(path), "a", NOW, text="left behind")
+    assert stored_texts(path) == ["left behind"]
+
+    later = Clock()
+    later.now = NOW + timedelta(days=45)
+    restarted = Bridge(ACCOUNT, config, History(path), later)
+    with housekeeping_running(restarted):
+        wait_for(lambda: stored_texts(path) == [], "the startup prune")
+
+    assert b"left behind" not in path.read_bytes()
+
+
+@pytest.mark.anyio
+async def test_messages_beyond_the_document_budget_make_the_account_incomplete(
+    start_gate: GateStarter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", 400)
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        for index in range(6):
+            bridge.receive(message(DAVE, index + 1, "x" * 50))
+        wait_for(lambda: bridge.count() == 6, "six messages")
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                result = await call(client, LIST_TOOL)
+
+    assert 0 < len(served(result)) < 6
+    assert account_of(result)["status"] == "incomplete"
+
+
+# --- the bridge's own HTTP side ------------------------------------------------------------------
+
+
+def test_the_bridge_answers_only_an_authenticated_get_of_the_root(tmp_path: Path) -> None:
+    with running_bridge(tmp_path) as bridge:
+        bridge.receive(message(DAVE, 1))
+        wait_for(lambda: bridge.count() == 1, "a message")
+        ok = bridge.get()
+        refused = [bridge.get(token) for token in (None, "wrong")]
+        elsewhere = bridge.get(path="/history")
+        writes = [bridge.get(method=method) for method in ("POST", "PUT", "DELETE", "PATCH")]
+
+    assert ok[0] == 200 and json.loads(ok[1])["account"] == ACCOUNT
+    assert refused == [(401, b""), (401, b"")]
+    assert elsewhere == (404, b"")
+    assert writes == [(405, b"")] * 4
+    # Nothing a client does changes the history.
+    assert bridge.count() == 1
+
+
+def test_an_empty_history_is_an_empty_document_not_an_error(tmp_path: Path) -> None:
+    with running_bridge(tmp_path) as bridge:
+        status, body = bridge.get()
+
+    assert status == 200 and json.loads(body) == {"account": ACCOUNT, "conversations": []}
+
+
+def test_the_window_moves_with_the_clock(tmp_path: Path) -> None:
+    with running_bridge(tmp_path) as bridge:
+        bridge.receive(message(DAVE, 1))
+        wait_for(lambda: bridge.count() == 1, "a message")
+        bridge.clock.now = NOW + timedelta(days=31)
+        _, body = bridge.get()
+
+    assert json.loads(body)["conversations"] == []
+
+
+# --- a message the bridge cannot keep -----------------------------------------------------------
+
+
+def failing_once(history: History, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Make the history's next write fail, as a locked or full disk does, and only that one."""
+    failures: list[str] = []
+    real_apply = history.apply
+
+    def apply(event: Event, now: datetime) -> None:
+        if not failures:
+            failures.append("locked")
+            raise sqlite3.OperationalError("database is locked")
+        real_apply(event, now)
+
+    monkeypatch.setattr(history, "apply", apply)
+    return failures
+
+
+def missing_messages(body: bytes) -> int:
+    """How many empty objects the document carries, which the gate counts as missing."""
+    messages = [m for c in json.loads(body)["conversations"] for m in c["messages"]]
+    return messages.count({})
+
+
+def test_a_failed_history_write_costs_that_message_only_and_is_reported_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+    failures = failing_once(history, monkeypatch)
+    answer_probe(bridge, result=[])
+
+    bridge.ingest(notification(message(DAVE, 1, "lost words")))
+    bridge.ingest(notification(message(DAVE, 2, "kept words")))
+    status, body = bridge.answer()
+
+    assert failures == ["locked"] and status == 200
+    assert stored_texts(tmp_path / "data" / "history.db") == ["kept words"]
+    assert missing_messages(body) == 1  # the gate reads this as `incomplete`
+
+
+def test_a_message_that_could_not_be_kept_is_reported_for_as_long_as_it_would_have_been(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    clock = Clock()
+    bridge = probed_bridge(tmp_path, history, clock)
+    failing_once(history, monkeypatch)
+    answer_probe(bridge, result=[])
+    bridge.ingest(notification(message(DAVE, 1, "lost words")))
+    assert missing_messages(bridge.answer()[1]) == 1
+
+    clock.now = NOW + timedelta(days=31)
+    answer_probe(bridge, result=[])
+
+    assert json.loads(bridge.answer()[1])["conversations"] == []
+
+
+@pytest.mark.parametrize("line", ["[" * 200_000, "not json at all", "\x00\ud800 {", "123", "[]"])
+def test_a_line_that_cannot_be_read_is_dropped_and_the_next_one_is_kept(
+    tmp_path: Path, line: str
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+
+    bridge.ingest(line + "\n")
+    bridge.ingest(notification(message(DAVE, 1, "kept words")))
+
+    assert stored_texts(tmp_path / "data" / "history.db") == ["kept words"]
+
+
+def test_a_text_the_history_cannot_store_is_a_missing_message_not_a_dead_reader(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+
+    bridge.ingest(notification(message(DAVE, 1, "lone surrogate \ud800")))
+    bridge.ingest(notification(message(DAVE, 2, "kept words")))
+
+    assert stored_texts(tmp_path / "data" / "history.db") == ["kept words"]
+    assert missing_messages(bridge.answer()[1]) == 1
+
+
+def test_a_dropped_notification_is_logged_by_its_error_type_and_never_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+    failing_once(history, monkeypatch)
+
+    bridge.ingest(notification(message(DAVE, 1, "secret words")))
+
+    logged = capsys.readouterr().err
+    assert "OperationalError" in logged
+    assert "secret words" not in logged and "locked" not in logged
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_reader_that_died_is_replaced_by_restarting_signal_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_ingest = Bridge.ingest
+    deaths: list[str] = []
+
+    def dying_once(self: Bridge, line: str) -> None:
+        if not deaths:
+            deaths.append("died")
+            raise RuntimeError("the reader dies on this line")
+        real_ingest(self, line)
+
+    monkeypatch.setattr(Bridge, "ingest", dying_once)
+    # The first run's reader dies on its first line (the probe's answer), so only a second run
+    # of signal-cli, started by the supervisor, can verify the session.
+    with running_bridge(tmp_path, wait_verified=False) as bridge:
+        wait_for(lambda: bridge.bridge.verified(), "a restarted signal-cli to be probed")
+
+    assert deaths == ["died"]
+
+
+def test_an_absurd_disappearing_timer_is_a_message_not_a_crash() -> None:
+    event = parse_envelope(message(expiresInSeconds=10**30))
+
+    assert event is not None and event.expires_in == signal_bridge.WINDOW
+
+
+@pytest.mark.anyio
+async def test_the_reader_goes_on_after_a_failed_write_and_the_account_is_incomplete(
+    start_gate: GateStarter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        failing_once(bridge.history, monkeypatch)
+        bridge.clock.now = NOW - timedelta(hours=1)
+        bridge.receive(message(DAVE, 1, "lost words"))
+        bridge.receive(message(DAVE, 2, "kept words"))
+        wait_for(lambda: bridge.count() == 1, "the message after the failed write")
+        bridge.receive(message(CAROL, 3, "and a later one"))
+        wait_for(lambda: bridge.count() == 2, "a message after that")
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL)
+
+    assert len(served(listing)) == 2
+    assert account_of(listing)["status"] == "incomplete"
+
+
+# --- the command line ----------------------------------------------------------------------------
+
+
+def test_pairing_runs_signal_cli_link_in_the_bridge_data_directory(tmp_path: Path) -> None:
+    fake = tmp_path / "fake"
+    wrapper = fake_signal_cli(tmp_path, fake)
+    data = tmp_path / "data"
+
+    code = signal_bridge.main(
+        ["--data-dir", str(data), "--signal-cli", str(wrapper), "link", "--device-name", "Box"]
+    )
+
+    assert code == 0
+    assert json.loads((fake / "argv.json").read_text()) == [
+        "--config",
+        str(data / "signal-cli"),
+        "link",
+        "-n",
+        "Box",
+    ]
+    assert stat.S_IMODE(data.stat().st_mode) == 0o700
+
+
+def test_the_bridge_serves_only_this_host_and_needs_a_closed_token_file(tmp_path: Path) -> None:
+    token = tmp_path / "token"
+    token.write_text(TOKEN)
+    token.chmod(0o600)
+    base = ["--data-dir", str(tmp_path / "data"), "serve", "--account", ACCOUNT]
+
+    elsewhere = signal_bridge.main([*base, "--token-file", str(token), "--host", "0.0.0.0"])
+    token.chmod(0o644)
+    open_file = signal_bridge.main([*base, "--token-file", str(token)])
+    missing = signal_bridge.main([*base, "--token-file", str(tmp_path / "none")])
+
+    assert (elsewhere, open_file, missing) == (2, 2, 2)
