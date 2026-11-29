@@ -10,7 +10,7 @@ WhatsApp has no read API for a personal account. The only route is a **linked de
 
 ### Research status
 
-Sourced on 2026-11-28 from GitHub and WhatsApp's own pages (release pages, commit logs, source at the pinned revisions, open issues). Nothing was paired and no account, credential or message was touched. Dates are the days the pages showed; check them again before relying on them.
+Sourced on 2026-11-28 by the operator's researcher (the author of the reader could not fetch these pages) from GitHub and WhatsApp's own pages (release pages, commit logs, source at the pinned revisions, open issues). Nothing was paired and no account, credential or message was touched. Dates are the days the pages showed; check them again before relying on them.
 
 | Option | Maintenance (checked 2026-11-28) | Fit and verdict |
 |---|---|---|
@@ -48,7 +48,7 @@ The directory given as `--source` is wacli's store directory. If it holds a `wac
 | `msg_id` | the message's identity (with the chat) |
 | `chat_jid` | the conversation (`thread_handle`); a chat ending `@broadcast` is left out |
 | `sender_jid` | the sender (`sender_handle`) |
-| `ts` | the time: a Unix time in seconds (named in the integration docs) |
+| `ts` | the time: a Unix time (named in the integration docs); **seconds is the reader's assumption**. A value that is not seconds (milliseconds, say) cannot be placed, so that row is skipped and counted, and the account is `incomplete`, never silently empty |
 | `from_me` | `0` is received; `1` is the operator's own and left out; anything else is skipped and counted |
 | `display_text` | the text, for the classifier only (named in the integration docs) |
 | `media_type` | attachment presence only; its value is never served |
@@ -60,7 +60,7 @@ The directory given as `--source` is wacli's store directory. If it holds a `wac
 ## What an item is
 
 - Only **received** messages are items (`from_me` is `0`). A NULL or other flag does not establish that a message was received, so such a row is skipped and counted. The operator's own messages (`1`) are left out silently, and so are status updates and broadcast lists (chats ending `@broadcast`).
-- `thread_handle` stands for the chat (a direct chat or a group, by its JID) and `sender_handle` for the sender as the bridge records it; the gate turns both into opaque handles. Chat names, contact names, file names, media paths and keys and every other column are never selected (`whatsappdb.WACLI` and `whatsappdb.LHARRIES` hold the queries).
+- `thread_handle` stands for the chat (a direct chat or a group, by its JID) and `sender_handle` for the sender as the bridge records it; the gate turns both into opaque handles. Chat names, contact names, file names, media paths and keys and every other column are never selected (`whatsappdb.WACLI` and `whatsappdb.WHATSAPP_MCP` hold the queries).
 - `read_status` is always `unknown`: the gate keeps no read state and asks WhatsApp for none. `has_attachments` is true when `media_type` is set; nothing of the media is read or downloaded.
 - The text goes to the quarantined classifier in memory and nowhere else; the gate stores, logs and serves none of it. A message that cannot be understood (no ID, chat or sender, a time that is not a number) is skipped and counted (`incomplete`). A row whose time cannot be read cannot be placed in the window, so it counts as skipped even if it is old. A row whose sender flag, chat or sender is unreadable counts as skipped when its time puts it in the window. Only a row with a real time outside the window, a broadcast or one of the operator's own is left out silently. So does any excess over 50,000 messages in the window.
 - The 30-day window is counted back from the gate's clock. A bridge has history only from pairing (plus whatever history WhatsApp sent to the new linked device, which is the bridge's to ingest), so right after pairing the window is shorter than 30 days; nothing older ever existed here.
@@ -71,7 +71,7 @@ The directory given as `--source` is wacli's store directory. If it holds a `wac
 Every account entry reports `read_only_enforcement`. For WhatsApp it is **`gateway`**, not `provider`: the bridge's session holds the keys of a linked device, which can send, react, delete and mark read, wacli has commands that do so, and the store files are writable by their owner. What holds the line is the gate, and that agents cannot reach the bridge:
 
 - The gate has no write tool and exposes no operation that sends, reacts, deletes, marks read or pairs (ADR 0003). Pairing is not an MCP operation or a `glovebox` command: it is done on the bridge itself.
-- **The gate runs no wacli command and opens no socket of the bridge.** It opens one file, `wacli.db`, with `chatdb.open_read_only`: `mode=ro`, `query_only`, and an authorizer that refuses everything except reading, so an `UPDATE`, `ATTACH`, `PRAGMA` or schema change fails inside SQLite. It never opens `session.db`. Tests put a fake `wacli` first on the gate's PATH and assert it is never run, make `session.db` unreadable and absent and assert nothing changes, attempt each write on the connection, and check that the file is byte-identical after reads.
+- **The gate runs no wacli command and opens no socket of the bridge.** It opens one file, `wacli.db`, with `chatdb.open_read_only`: `mode=ro`, `query_only`, and an authorizer that refuses everything except reading, so an `UPDATE`, `ATTACH`, `PRAGMA` or schema change fails inside SQLite. It never opens `session.db`. Tests put a fake `wacli` first on the gate's PATH and assert it is never run, make `session.db` unreadable and absent and assert nothing changes, attempt each write on the connection, and check that the rows and the session file are unchanged after reads.
 - With an `http(s)` source (the test tier's stand-in, or a bridge on another host) the gate makes one request, `GET` of the configured location, and no other method; a test records every request the stand-in receives and asserts that. A source on another host needs `--credentials` (a file holding its bearer token, mode `0600`, sent only over https), as for iMessage.
 - **The bridge session could write.** Agents cannot reach it: they run as other Linux users, possibly on other hosts, and reach only the gate's MCP endpoint with an agent token. Anything that can run as the gate's or the bridge's user can send as the operator; that is outside what the gate claims (ADR 0001). Do not run wacli's send or state-changing commands against this account, and never run it under a user an agent can use.
 
@@ -106,7 +106,7 @@ Do this as the gate's user, on the gate's host. Pairing and the commands below a
 
 ## Local history, and who can read it
 
-- wacli keeps **everything it receives, forever**: `wacli.db` holds the text of every message it has seen (and chat and contact names, file names and media paths), and `session.db` holds the **session keys**. Neither is pruned by wacli, and the 30-day window is a limit of the gate, not of this history. Media is stored only if wacli is asked to download it; the gate never asks.
+- As far as wacli's design shows (check it at acceptance), wacli keeps **everything it receives, forever**: `wacli.db` holds the text of every message it has seen (and chat and contact names, file names and media paths), and `session.db` holds the **session keys**. Neither is pruned by wacli, and the 30-day window is a limit of the gate, not of this history. Media is stored only if wacli is asked to download it; the gate never asks.
 - The store directory is owned by the gate's user with mode `0700` and the files `0600`, and wacli runs as that user. The agents' Linux users are other users, so they get `Permission denied`; the operator checks this at acceptance. If the host has agent accounts, none may be in a group that can read the directory.
 - Glovebox stores no raw message text. Its database (`GLOVEBOX_DB`) holds handles, permitted fields, classifications and sync state; the SQLite connection keeps temporary tables in memory.
 - To limit wacli's own history, the operator deletes old rows or the files while wacli is stopped; deleting `session.db` unpairs the device.

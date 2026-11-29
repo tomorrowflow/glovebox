@@ -226,12 +226,39 @@ async def test_no_message_text_or_jid_is_stored_by_the_gate(
     assert b"4915550101" not in kept
 
 
+@pytest.mark.anyio
+async def test_a_token_reaches_only_the_wacli_accounts_it_covers(
+    start_gate: GateStarter, store: WacliStore, tmp_path: Path
+) -> None:
+    populate(store)
+    other = WacliStore(tmp_path / "other")
+    other.receive("x1", "4915550109", "2026-01-08T10:00:00Z", chat=CAROL_CHAT)
+    with start_gate(
+        accounts={"mine": store.path, "theirs": other.path},
+        kinds={"mine": WHATSAPP, "theirs": WHATSAPP},
+        tokens={"both": ["mine", "theirs"], "mine": ["mine"], "theirs": ["theirs"]},
+    ) as gate:
+        async with agent_client(gate, token=gate.tokens["mine"]) as client:
+            only_mine = await call(client, LIST_TOOL)
+            (handle,) = [entry["account_handle"] for entry in only_mine["accounts"]]
+        async with agent_client(gate, token=gate.tokens["theirs"]) as client:
+            asked_for_mine = await call(client, LIST_TOOL, account_handle=handle)
+        async with agent_client(gate, token=gate.tokens["both"]) as client:
+            both = await call(client, COUNT_TOOL)
+
+    assert len(served(only_mine)) == 4
+    # Another account's handle selects nothing, exactly as one that does not exist does.
+    assert served(asked_for_mine) == [] and asked_for_mine["accounts"] == []
+    assert both["count"] == "5"
+
+
 # --- rows the reader cannot place ------------------------------------------------------------
 
 UNREADABLE = [
     ("ts", None),
     ("ts", ""),
     ("ts", "yesterday"),
+    ("ts", unix("2026-01-06T08:00:00Z") * 1000),  # milliseconds: a unit this reader does not know
     ("chat_jid", None),
     ("chat_jid", ""),
     ("sender_jid", None),
@@ -522,11 +549,10 @@ def test_the_reader_selects_no_name_file_media_or_key_column() -> None:
     for column in ("chat_name", "sender_name", "filename", "mime_type", "direct_path", "media_key"):
         assert column not in selected
     assert "session" not in selected
+    assert whatsappdb.WACLI.session_file is None  # the reader has no session file to open
 
 
-def test_the_wacli_layout_wins_where_both_layouts_are_present(
-    store: WacliStore, tmp_path: Path
-) -> None:
+def test_the_wacli_layout_wins_where_both_layouts_are_present(store: WacliStore) -> None:
     populate(store)
     for name in ("messages.db", "whatsapp.db"):
         (store.path / name).write_bytes(CORPUS["injection"].encode())

@@ -39,7 +39,7 @@ FETCH_ROWS = 1_000
 # status update or broadcast list (not a conversation to triage), and rows whose time is a
 # real value outside the bounds. A row whose sender flag, time or chat cannot be read (NULL,
 # not a date or number) stays in, so that the reader counts it.
-LHARRIES_MESSAGES_QUERY = """
+WHATSAPP_MCP_MESSAGES_QUERY = """
 select id, chat_jid, sender, content, timestamp, media_type, is_from_me
 from messages
 where coalesce(is_from_me = 1, 0) = 0
@@ -50,13 +50,17 @@ where coalesce(is_from_me = 1, 0) = 0
     and (timestamp < ? or timestamp >= ?)
   )
 """
-LHARRIES_ACTIVITY_QUERY = "select timestamp from messages where timestamp >= ? and timestamp < ?"
+WHATSAPP_MCP_ACTIVITY_QUERY = (
+    "select timestamp from messages where timestamp >= ? and timestamp < ?"
+)
+# A wacli time at or past 100000000000 is not seconds (that is the year 5138), so it is
+# milliseconds or damage: it is kept in, to be counted, not taken for a future row.
 WACLI_MESSAGES_QUERY = """
 select msg_id, chat_jid, sender_jid, display_text, ts, media_type, from_me
 from messages
 where coalesce(from_me = 1, 0) = 0
   and coalesce(chat_jid, '') not like '%@broadcast'
-  and not (typeof(ts) in ('integer', 'real') and (ts < ? or ts >= ?))
+  and not (typeof(ts) in ('integer', 'real') and (ts < ? or (ts >= ? and ts < 100000000000)))
 """
 WACLI_ACTIVITY_QUERY = "select ts from messages where ts >= ? and ts < ?"
 PAIRED_QUERY = "select 1 from whatsmeow_device limit 1"
@@ -108,11 +112,11 @@ def _unix_time_of(value: object) -> datetime | None:
         return None
 
 
-LHARRIES = Layout(
+WHATSAPP_MCP = Layout(
     history_file="messages.db",
     session_file="whatsapp.db",
-    messages_query=LHARRIES_MESSAGES_QUERY,
-    activity_query=LHARRIES_ACTIVITY_QUERY,
+    messages_query=WHATSAPP_MCP_MESSAGES_QUERY,
+    activity_query=WHATSAPP_MCP_ACTIVITY_QUERY,
     window_bounds=lambda first, until: (_day(first - BOUND_MARGIN), _day(until + BOUND_MARGIN)),
     activity_bounds=lambda now, until, silence: (
         _day(now - silence - BOUND_MARGIN),
@@ -204,7 +208,7 @@ def _layout_of(store: Path) -> Layout:
     """wacli if the store holds its history file, else the lharries layout. A directory that
     cannot be looked into is blocked."""
     try:
-        return WACLI if (store / WACLI.history_file).exists() else LHARRIES
+        return WACLI if (store / WACLI.history_file).exists() else WHATSAPP_MCP
     except PermissionError:
         raise ChatDbBlocked from None
     except OSError:
