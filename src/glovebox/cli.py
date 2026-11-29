@@ -69,9 +69,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     login = commands.add_parser(
         "o365-login",
-        help="sign in to Office 365 with read-only mail access, for an o365_mail account",
+        help=(
+            "sign in to Office 365 with read-only mail access, for an o365_mail account, or "
+            "with --calendar read-only calendar access, for an o365_calendar account"
+        ),
     )
     login.add_argument("--client-id", required=True, help="the app registration's client ID")
+    login.add_argument(
+        "--calendar",
+        action="store_true",
+        help="ask for read access to calendars (Calendars.Read) instead of to mail",
+    )
+    login.add_argument(
+        "--timezone",
+        help="with --calendar, the calendar's IANA time zone, for all-day events (default: UTC)",
+    )
     login.add_argument(
         "--tenant",
         default="organizations",
@@ -124,8 +136,8 @@ def _account(args: argparse.Namespace, access: Access, out: TextIO) -> int:
         if args.credentials is not None:
             # Refuse a file that is open to others now, not at the first request.
             secret = read_credentials(args.credentials)
-            if args.kind == "o365_mail":
-                _checked_login(source, secret)
+            if args.kind in ("o365_mail", "o365_calendar"):
+                _checked_login(source, secret, args.kind == "o365_calendar")
         if args.kind in BEARER_KINDS and urlsplit(source).scheme in HTTP_SCHEMES:
             problem = bridge_problem(source, args.credentials is not None)
             if problem is not None:
@@ -167,27 +179,44 @@ def _account(args: argparse.Namespace, access: Access, out: TextIO) -> int:
     return 0
 
 
-def _checked_login(source: str, secret: Secret) -> None:
+def _checked_login(source: str, secret: Secret, calendar: bool) -> None:
     """Refuse an Office 365 account whose Graph endpoint or credentials file cannot work."""
     # Imported late, like `sources.open_source` does: MSAL loads only when it is needed.
-    from glovebox.o365 import Login, LoginError, graph_problem
+    from glovebox.o365 import Login, LoginError, graph_problem, time_zone_of
 
     problem = graph_problem(source)
     if problem is not None:
         raise AccessError(problem)
     try:
-        Login.parse(secret)
+        login = Login.parse(secret)
+        if calendar:
+            time_zone_of(login)
     except LoginError as error:
         raise AccessError(f"{error}; make it with `glovebox o365-login`") from None
 
 
 def _o365_login(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
-    """Sign the operator in at Microsoft, asking for read access to mail only (docs/o365.md)."""
-    from glovebox.o365 import AUTHORITY_URL, SignInFailed, sign_in
+    """Sign the operator in at Microsoft, asking for read access to mail, or with --calendar to
+    calendars, and nothing else (docs/o365.md, docs/office365-calendar.md)."""
+    from glovebox.o365 import (
+        AUTHORITY_URL,
+        CALENDAR_SCOPES,
+        SCOPES,
+        SignInFailed,
+        sign_in,
+    )
 
+    if args.timezone is not None and not args.calendar:
+        raise AccessError("--timezone is for a calendar login: add --calendar")
     authority = args.authority or f"{AUTHORITY_URL}/{args.tenant}"
     try:
-        login = sign_in(args.client_id, authority, lambda message: print(message, file=err))
+        login = sign_in(
+            args.client_id,
+            authority,
+            lambda message: print(message, file=err),
+            CALENDAR_SCOPES if args.calendar else SCOPES,
+            (args.timezone or "UTC") if args.calendar else None,
+        )
     except SignInFailed as error:
         print(f"glovebox: the sign-in failed: {error}", file=err)
         return 1
