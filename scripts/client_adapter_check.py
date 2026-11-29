@@ -103,9 +103,10 @@ def words(text: str, placeholders: bool = False) -> list[Word]:
 
 class Vocabulary:
     """Sequences of words that are allowed. A text is covered where it reads, word for word,
-    as one of them; numbers are always covered, since they carry no text."""
+    as one of them; numbers are covered too if `numbers`, since they carry no text."""
 
-    def __init__(self, sequences: Iterable[list[str]]) -> None:
+    def __init__(self, sequences: Iterable[list[str]], numbers: bool = True) -> None:
+        self._numbers = numbers
         self._by_first: dict[str, list[list[str]]] = {}
         for sequence in sequences:
             if sequence:
@@ -126,15 +127,28 @@ class Vocabulary:
                 return len(sequence)
         return 0
 
-    def mask(self, text: str) -> tuple[str, list[str]]:
-        """`text` with its covered words blanked, and the words that were left, as written."""
+    def covered(self, found: list[Word]) -> set[int]:
+        """The places in `found` of words that read as a part of an allowed sequence, wherever
+        in the text that sequence starts."""
+        return {
+            place
+            for start in range(len(found))
+            for place in range(start, start + self._covering(found, start))
+        }
+
+    def mask(self, text: str, standing: "Vocabulary | None" = None) -> tuple[str, list[str]]:
+        """`text` with its covered words blanked, and the words that were left, as written.
+        A word that reads as a part of a sequence of `standing` is not blanked."""
         found = words(text)
+        kept = standing.covered(found) if standing is not None else set()
         characters = list(text)
         left: list[str] = []
         previous_end = -1
         at = 0
         while at < len(found):
-            length = self._covering(found, at) or (1 if found[at].text.isdigit() else 0)
+            length = self._covering(found, at) or (
+                1 if self._numbers and found[at].text.isdigit() else 0
+            )
             if not length:
                 word = found[at]
                 written = text[word.start : word.end]
@@ -146,8 +160,10 @@ class Vocabulary:
                 previous_end = word.end
                 at += 1
                 continue
-            for word in found[at : at + length]:
-                characters[word.start : word.end] = " " * (word.end - word.start)
+            for place in range(at, at + length):
+                if place not in kept:
+                    word = found[place]
+                    characters[word.start : word.end] = " " * (word.end - word.start)
             at += length
         return "".join(characters), left
 
@@ -176,8 +192,8 @@ class Declared:
             match = pattern.fullmatch(text.strip())
             if match is None:
                 continue
-            identifier = match.group("id") if "id" in pattern.groupindex else None
-            if identifier is None or is_hex_value(identifier):
+            captured = (value for name, value in match.groupdict().items() if name != "body")
+            if all(is_hex_value(value) for value in captured):
                 return match.group("body")
         return None
 
@@ -207,17 +223,21 @@ class Declared:
 
 def wrapper_pattern(prefix: str, suffix: str) -> re.Pattern[str]:
     """The pattern of a text that is `prefix`, a body, then `suffix`. Whitespace is flexible,
-    `{hex}` is any hex string and `{id}` a hex string that is the same each time."""
+    `{hex}` is any hex string and `{id}` a hex string that is the same each time. Each is a
+    named group, so that `Declared.unwrap` can check what it captured."""
     seen: list[str] = []
+    marks = 0
 
     def pattern(template: str) -> str:
+        nonlocal marks
         pieces = []
         for part in PLACEHOLDER.split(template):
             if part == "{id}":
                 pieces.append("(?P=id)" if seen else f"(?P<id>{HEX})")
                 seen.append(part)
             elif part == HEX_MARK:
-                pieces.append(HEX)
+                pieces.append(f"(?P<hex{marks}>{HEX})")
+                marks += 1
             elif part.isspace():
                 pieces.append(r"\s*")
             else:
@@ -284,10 +304,12 @@ class Rules:
         """What of `value` is neither declared client text nor the gate's, and what leaks.
 
         Whole corpus and cast strings are looked for in everything of the section. Fragments
-        are looked for only in what is not declared: the client's own wording has fragments
-        of the corpus in it by chance.
+        are looked for in everything but declared client text that is not also the gate's
+        tool text: the client's own wording has fragments of the corpus in it by chance.
         """
         listing = section == "tool_listing"
+        framing = Vocabulary(declared.vocabulary_sequences, numbers=False)
+        gate = Vocabulary(self.tool_sequences if listing else [], numbers=False)
         vocabulary = Vocabulary(
             [*declared.vocabulary_sequences, *(self.tool_sequences if listing else [])]
         )
@@ -302,10 +324,13 @@ class Rules:
                     unpermitted += 1
                 derived += [*dumps(part.payload), *strings(part.payload)]
                 continue
-            masked, left = vocabulary.mask(part.text)
+            # What reads as the gate's tool text is the gate's, whether or not the client
+            # declares the same words: only declared text that is not that is blanked before
+            # the fragment scan, so a fragment may run across words the two share.
+            derived.append(framing.mask(part.text, standing=gate)[0])
+            _, left = vocabulary.mask(part.text)
             if left:
                 unpermitted += 1
-                derived.append(masked)
                 undeclared.append(" ".join(left))
         everything = [*dumps(value), *strings(value)]
         leaked = self.whole_matches([t.lower() for t in everything])
