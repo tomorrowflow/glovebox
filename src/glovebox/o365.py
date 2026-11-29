@@ -24,10 +24,11 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit
+from zoneinfo import ZoneInfo
 
 import msal
 
@@ -60,6 +61,9 @@ AUTHORITY_URL = "https://login.microsoftonline.com"
 # What the login asks for. MSAL adds `openid`, `profile` and `offline_access` itself; they sign
 # the operator in and keep the refresh token, and open no mailbox operation.
 SCOPES = ["Mail.Read"]
+# What an Office 365 calendar account's login asks for (`glovebox.o365_calendar`): read access
+# to the signed-in user's calendars, which cannot create, change or answer an event.
+CALENDAR_SCOPES = ["Calendars.Read"]
 # A token is used only if every permission it carries is one of these: the sign-in scopes, or
 # a read permission. Anything else (`Mail.ReadWrite`, `Mail.Send`, `Directory.AccessAsUser.All`)
 # means the credential could write, and the account would no longer be provider-enforced.
@@ -104,6 +108,9 @@ class Login:
     client_id: str
     authority: str
     token_cache: str
+    # A calendar account's IANA time zone, where an all-day event's midnights are; a mail
+    # account's login has none.
+    timezone: str | None = None
 
     @classmethod
     def parse(cls, secret: Secret) -> "Login":
@@ -127,7 +134,10 @@ class Login:
             raise LoginError("the credentials file is not a Microsoft login")
         if urlsplit(authority).scheme != "https":
             raise LoginError("the authority of the login must be an https URL")
-        return cls(client_id, authority, token_cache)
+        timezone = document.get("timezone")
+        if timezone is not None and not isinstance(timezone, str):
+            raise LoginError("the credentials file is not a Microsoft login")
+        return cls(client_id, authority, token_cache, timezone)
 
     def text(self) -> str:
         document = {
@@ -135,7 +145,20 @@ class Login:
             "authority": self.authority,
             "token_cache": self.token_cache,
         }
+        if self.timezone is not None:
+            document["timezone"] = self.timezone
         return json.dumps(document, indent=2) + "\n"
+
+
+def time_zone_of(login: Login) -> ZoneInfo:
+    """The IANA time zone of a calendar account's login (UTC if it names none).
+
+    Raises LoginError, with fixed text, if the name is not a time zone.
+    """
+    try:
+        return ZoneInfo(login.timezone or "UTC")
+    except (ValueError, OSError, KeyError):
+        raise LoginError("the credentials file names no usable time zone") from None
 
 
 def graph_problem(location: str) -> str | None:
@@ -192,14 +215,15 @@ def public_client(
 class Session:
     """One account's access token, refreshed through its token cache."""
 
-    def __init__(self, login: Login) -> None:
+    def __init__(self, login: Login, scopes: list[str] = SCOPES) -> None:
         self.login = login
+        self.scopes = scopes
         self.cache = msal.SerializableTokenCache()
         self.cache.deserialize(login.token_cache)
         self.app = public_client(login.client_id, login.authority, self.cache)
 
     def access_token(self) -> str:
-        """A token for `Mail.Read`, from the cache or by refreshing it.
+        """A token for the account's read permission, from the cache or by refreshing it.
 
         Raises SourceBlocked if access is not granted and SourceError for any other failure.
         """
@@ -208,7 +232,7 @@ class Session:
             # The `_with_error` form tells a refresh that failed (and why) from a cache with no
             # refresh token to try, which is the only case where it answers None.
             result = (
-                self.app.acquire_token_silent_with_error(SCOPES, account=accounts[0])
+                self.app.acquire_token_silent_with_error(self.scopes, account=accounts[0])
                 if len(accounts) == 1
                 else None
             )
@@ -237,7 +261,7 @@ class Session:
         """The login with MSAL's current cache, if refreshing changed it."""
         if not self.cache.has_state_changed:
             return None
-        return Login(self.login.client_id, self.login.authority, self.cache.serialize())
+        return replace(self.login, token_cache=self.cache.serialize())
 
 
 class O365MailSource:
@@ -277,14 +301,7 @@ class O365MailSource:
             raise
 
     def _remember(self, session: Session) -> None:
-        """Keep a refreshed token cache: Microsoft replaces the refresh token as it is used."""
-        refreshed = session.refreshed()
-        if refreshed is None:
-            return
-        try:
-            write_credentials(self._credentials, refreshed.text())
-        except CredentialsError:
-            logger.warning("the refreshed Microsoft login could not be saved")
+        remember(self._credentials, session)
 
     def _read(self, token: str, since: datetime, deadline: float) -> SourceMailbox:
         base = self._location.rstrip("/")
@@ -317,6 +334,17 @@ class O365MailSource:
         return SourceMailbox(account_key="o365", items=kept, skipped=skipped)
 
 
+def remember(credentials: Path, session: Session) -> None:
+    """Keep a refreshed token cache: Microsoft replaces the refresh token as it is used."""
+    refreshed = session.refreshed()
+    if refreshed is None:
+        return
+    try:
+        write_credentials(credentials, refreshed.text())
+    except CredentialsError:
+        logger.warning("the refreshed Microsoft login could not be saved")
+
+
 def utc_text(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -332,8 +360,9 @@ def next_page(document: Mapping[str, object], origin: tuple[str, str]) -> str | 
     return link
 
 
-def get_page(url: str, token: str, deadline: float) -> Mapping[str, object]:
-    """One `GET` of a Graph URL: the JSON object it answers with.
+def get_page(url: str, token: str, deadline: float, prefer: str = PREFER) -> Mapping[str, object]:
+    """One `GET` of a Graph URL, with the `Prefer` header `prefer`: the JSON object it answers
+    with.
 
     Raises SourceBlocked if Graph refuses the token and SourceError for any other failure.
     """
@@ -343,7 +372,7 @@ def get_page(url: str, token: str, deadline: float) -> Mapping[str, object]:
     request = urllib.request.Request(url, method="GET")
     request.add_header("Authorization", f"Bearer {token}")
     request.add_header("Accept", "application/json")
-    request.add_header("Prefer", PREFER)
+    request.add_header("Prefer", prefer)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirects)
     try:
         with opener.open(request, timeout=min(FETCH_TIMEOUT_SECONDS, remaining)) as response:
@@ -415,18 +444,32 @@ class SignInFailed(Exception):
     Microsoft defines; it holds no token."""
 
 
-def sign_in(client_id: str, authority: str, announce: Callable[[str], None]) -> Login:
+def sign_in(
+    client_id: str,
+    authority: str,
+    announce: Callable[[str], None],
+    scopes: list[str] = SCOPES,
+    timezone: str | None = None,
+) -> Login:
     """Sign the operator in with the device code flow and return the login to store.
 
-    Asks for `Mail.Read` and nothing else. The operator's own command, outside MCP: the
-    error it reports is for the operator and is not served to anyone.
+    Asks for `scopes` (`Mail.Read` for mail, `Calendars.Read` for a calendar) and nothing
+    else; `timezone` is stored in a calendar account's login. The operator's own command,
+    outside MCP: the error it reports is for the operator and is not served to anyone.
     """
+    if timezone is not None:
+        try:
+            time_zone_of(Login(client_id, authority, "", timezone))  # before anything is asked
+        except LoginError as error:
+            raise SignInFailed(str(error)) from None
     cache = msal.SerializableTokenCache()
     app = public_client(client_id, authority, cache)
-    flow = app.initiate_device_flow(scopes=SCOPES)
-    if "user_code" not in flow:
+    flow = app.initiate_device_flow(scopes=scopes)
+    code, address = flow.get("user_code"), flow.get("verification_uri")
+    if not isinstance(code, str) or not isinstance(address, str):
         raise SignInFailed(describe(flow))
-    announce(str(flow["message"]))
+    # The prompt is built here, not taken from the service's own message.
+    announce(f"To sign in, open {address} and enter the code {code}.")
     result = app.acquire_token_by_device_flow(flow)
     token = result.get("access_token")
     if not isinstance(token, str):
@@ -434,10 +477,10 @@ def sign_in(client_id: str, authority: str, announce: Callable[[str], None]) -> 
     if not read_only(token_scopes(cache, token)):
         raise SignInFailed(
             "the login is not shown to be read-only: the app registration grants more than "
-            "read access to mail (remove its write permissions in the Entra admin center, or "
+            "read access (remove its write permissions in the Entra admin center, or "
             "use another registration), or the authority did not say what it grants"
         )
-    return Login(client_id, authority, cache.serialize())
+    return Login(client_id, authority, cache.serialize(), timezone)
 
 
 def describe(result: Mapping[str, object]) -> str:
