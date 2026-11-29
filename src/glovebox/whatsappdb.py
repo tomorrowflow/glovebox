@@ -4,17 +4,21 @@ Two store layouts are understood, and the directory tells which: a `wacli.db` me
 live bridge, wacli v0.26.1, and otherwise the directory is read as the layout of
 `lharries/whatsapp-mcp`, which is fixture-tested only (docs/whatsapp.md).
 
-- **wacli**: one history file, `wacli.db`. The bridge keeps its session keys in a separate
-  `session.db`, which this module never opens, so a logout cannot be seen and only the silence
-  rule (`max_silence`) makes a stopped bridge `stale`.
+- **wacli**: one history file, `wacli.db`, whose `messages` columns are those of the pinned
+  source (docs/whatsapp.md). The bridge keeps its session keys in a separate `session.db`,
+  which this module never opens. wacli records a remote revocation it saw in a
+  `SESSION_REVOKED` file beside the store; this module checks that the file exists, never
+  reads it, and the account is then `blocked`. A logout that wacli did not see leaves no mark,
+  so the silence rule (`max_silence`) is what makes a stopped bridge `stale`.
 - **lharries**: `messages.db`, the history, and `whatsapp.db`, the session of a whatsmeow
   device. The gate reads the session file for one thing, whether a device row exists: a bridge
   that was logged out or never paired has none, and the account is then `blocked`.
 
 From the history the gate takes only what an item needs: the message's ID, the sender, the
-chat's JID, the time, whether it carries media and its text, which goes to the quarantined
-classifier and nowhere else. Chat and contact names, file names and types, media paths and
-keys, and every other column are never selected. Nothing is copied (ADR 0004).
+chat's JID, the time, whether it carries media (a flag made in SQL, never the type) and its
+text, which goes to the quarantined classifier and nowhere else. Chat and contact names, file
+names and types, media paths and keys, and every other column are never selected. Nothing is
+copied (ADR 0004).
 
 Nothing here may change a database or run a bridge command: the connections are those of
 `chatdb`, opened `mode=ro`, `query_only`, with an authorizer that refuses everything except
@@ -40,7 +44,8 @@ FETCH_ROWS = 1_000
 # real value outside the bounds. A row whose sender flag, time or chat cannot be read (NULL,
 # not a date or number) stays in, so that the reader counts it.
 WHATSAPP_MCP_MESSAGES_QUERY = """
-select id, chat_jid, sender, content, timestamp, media_type, is_from_me
+select id, chat_jid, sender, content, timestamp,
+  coalesce(trim(media_type), '') <> '' as has_attachment, is_from_me
 from messages
 where coalesce(is_from_me = 1, 0) = 0
   and coalesce(chat_jid, '') not like '%@broadcast'
@@ -53,14 +58,21 @@ where coalesce(is_from_me = 1, 0) = 0
 WHATSAPP_MCP_ACTIVITY_QUERY = (
     "select timestamp from messages where timestamp >= ? and timestamp < ?"
 )
-# A wacli time at or past 100000000000 is not seconds (that is the year 5138), so it is
-# milliseconds or damage: it is kept in, to be counted, not taken for a future row.
-WACLI_MESSAGES_QUERY = """
-select msg_id, chat_jid, sender_jid, display_text, ts, media_type, from_me
+# wacli stores `ts` as Unix seconds (the pinned writer), so the one range a time can have is
+# below this limit (the year 5138). SQL and the decoder both use it: a time below it is placed
+# by its value, and a future one is left out; a time at or above it is milliseconds or damage,
+# so it is kept in and counted, whatever a clock would make of it.
+UNIX_SECONDS_LIMIT = 100_000_000_000
+WACLI_MESSAGES_QUERY = f"""
+select msg_id, chat_jid, sender_jid, display_text, ts,
+  coalesce(trim(media_type), '') <> '' as has_attachment, from_me
 from messages
 where coalesce(from_me = 1, 0) = 0
   and coalesce(chat_jid, '') not like '%@broadcast'
-  and not (typeof(ts) in ('integer', 'real') and (ts < ? or (ts >= ? and ts < 100000000000)))
+  and not (
+    typeof(ts) in ('integer', 'real')
+    and (ts < ? or (ts >= ? and ts < {UNIX_SECONDS_LIMIT}))
+  )
 """
 WACLI_ACTIVITY_QUERY = "select ts from messages where ts >= ? and ts < ?"
 PAIRED_QUERY = "select 1 from whatsmeow_device limit 1"
@@ -75,10 +87,11 @@ BOUND_MARGIN = timedelta(days=2)
 class Layout:
     """One bridge's store: its files, its two queries (each takes a low and a high bound), how
     the bounds are made from the window and how a stored time becomes a UTC time. Both queries
-    return the columns id, chat, sender, text, time, media type, sent-by-me, in that order."""
+    return the columns id, chat, sender, text, time, has-media flag, sent-by-me, in that order."""
 
     history_file: str
     session_file: str | None  # a file read only for a paired device; None if never opened
+    revoked_marker: str | None  # a file whose presence, never its content, means a lost session
     messages_query: str
     activity_query: str
     window_bounds: Callable[[datetime, datetime], tuple[object, object]]
@@ -103,8 +116,10 @@ def _text_time_of(value: object) -> datetime | None:
 
 
 def _unix_time_of(value: object) -> datetime | None:
-    """A UTC time from a Unix time in seconds."""
+    """A UTC time from a Unix time in seconds, within the range the query uses."""
     if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+    if not 0 <= value < UNIX_SECONDS_LIMIT:
         return None
     try:
         return datetime.fromtimestamp(value, UTC)
@@ -115,6 +130,7 @@ def _unix_time_of(value: object) -> datetime | None:
 WHATSAPP_MCP = Layout(
     history_file="messages.db",
     session_file="whatsapp.db",
+    revoked_marker=None,
     messages_query=WHATSAPP_MCP_MESSAGES_QUERY,
     activity_query=WHATSAPP_MCP_ACTIVITY_QUERY,
     window_bounds=lambda first, until: (_day(first - BOUND_MARGIN), _day(until + BOUND_MARGIN)),
@@ -127,6 +143,7 @@ WHATSAPP_MCP = Layout(
 WACLI = Layout(
     history_file="wacli.db",
     session_file=None,
+    revoked_marker="SESSION_REVOKED",
     messages_query=WACLI_MESSAGES_QUERY,
     activity_query=WACLI_ACTIVITY_QUERY,
     window_bounds=lambda first, until: (int(first.timestamp()), int(until.timestamp())),
@@ -160,14 +177,17 @@ def read_messages(
     """The received messages from the minute of `since` to the end of the minute of `now`
     (UTC), newest first, at most MAX_MESSAGES.
 
-    Raises ChatDbBlocked if the store cannot be opened or, for the lharries layout, its
-    session holds no paired device, and ChatDbSilent if `max_silence` is set and the history
+    Raises ChatDbBlocked if the store cannot be opened, for the wacli layout its revocation
+    marker exists, or for the lharries layout its session holds no paired device, and
+    ChatDbSilent if `max_silence` is set and the history
     shows no activity of either direction in that long before `now`: a bridge that lost its
     connection leaves a readable file. Rows dated after the minute of `now` count for nothing.
     """
     layout = _layout_of(store)
     first = since.replace(second=0, microsecond=0)
     until = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    if layout.revoked_marker is not None and _present(store / layout.revoked_marker):
+        raise ChatDbBlocked
     if layout.session_file is not None:
         _require_paired_device(store / layout.session_file)
     found: list[WhatsAppMessage] = []
@@ -205,10 +225,15 @@ def read_messages(
 
 
 def _layout_of(store: Path) -> Layout:
-    """wacli if the store holds its history file, else the lharries layout. A directory that
-    cannot be looked into is blocked."""
+    """wacli if the store holds its history file, else the lharries layout."""
+    return WACLI if _present(store / WACLI.history_file) else WHATSAPP_MCP
+
+
+def _present(path: Path) -> bool:
+    """Whether a file exists, by looking at the directory entry and nothing else: the file is
+    never opened. A directory that cannot be looked into is blocked."""
     try:
-        return WACLI if (store / WACLI.history_file).exists() else WHATSAPP_MCP
+        return path.exists()
     except PermissionError:
         raise ChatDbBlocked from None
     except OSError:
@@ -229,7 +254,7 @@ def _require_paired_device(session: Path) -> None:
 
 
 def _message_of(row: tuple[object, ...], received: datetime) -> WhatsAppMessage | None:
-    message_id, chat, sender, text, _, media_type, from_me = row
+    message_id, chat, sender, text, _, has_attachment, from_me = row
     if (
         from_me != 0  # a NULL or foreign flag does not establish that it was received
         or not isinstance(message_id, str)
@@ -245,6 +270,6 @@ def _message_of(row: tuple[object, ...], received: datetime) -> WhatsAppMessage 
         sender=sender,
         chat=chat,
         received=received,
-        has_attachments=isinstance(media_type, str) and bool(media_type),
+        has_attachments=has_attachment == 1,
         text=text if isinstance(text, str) else "",
     )

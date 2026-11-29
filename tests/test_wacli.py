@@ -2,11 +2,14 @@
 
 The live bridge is wacli v0.26.1 (docs/whatsapp.md). The gate reads its `wacli.db` in place and
 read-only; it never opens `session.db`, which holds the session keys, and never runs a wacli
-command. These tests build `wacli.db` with the table layout the reader expects and fictional
-content, and drive a running gate with a real MCP client. What a real wacli writes is checked by
-the operator (docs/whatsapp.md): the columns other than `msg_id`, `ts` and `display_text` are
-the reader's assumption, so a layout that does not match must end as `stale`, never as an empty
-or partial result, and these tests pin that too. Tests that reach below the seam say so.
+command. These tests build `wacli.db` with fictional content and drive a running gate with a real
+MCP client. The seven columns the reader selects, with their types and NOT NULL constraints, are
+those of the pinned v0.26.1 source (`internal/store/schema.sql` at commit 83869f1; docs/whatsapp.md
+links it); `ts` is Unix seconds and `from_me` is 0 or 1 there. The other columns exist so that the
+tests can put hostile text where wacli stores names and files: their names are illustrative, the
+reader never selects them. The pinned source is not a real store, so what a real wacli writes is
+still checked by the operator at acceptance. A store that differs must end as `stale`, never as an
+empty or partial result, and these tests pin that too. Tests that reach below the seam say so.
 """
 
 import json
@@ -41,13 +44,17 @@ SCHEMA = """
 create table chats (jid text primary key, kind text, name text, last_message_ts integer);
 create table messages (
     rowid integer primary key autoincrement,
-    chat_jid text, chat_name text, msg_id text, sender_jid text, sender_name text,
-    ts integer, from_me integer, text text, display_text text,
-    media_type text, media_caption text, filename text, mime_type text,
+    chat_jid text not null, chat_name text, msg_id text not null, sender_jid text,
+    sender_name text, ts integer not null, from_me integer not null, text text,
+    display_text text, media_type text, media_caption text, filename text, mime_type text,
     direct_path text, media_key blob,
     unique (chat_jid, msg_id)
 );
 """
+# The same table without the constraints, for a store that does not follow the pinned DDL: the
+# reader still counts what it cannot read there.
+LOOSE_SCHEMA = SCHEMA.replace(" not null", "")
+REVOKED_MARKER = "SESSION_REVOKED"
 
 
 def unix(when: str) -> int:
@@ -57,13 +64,13 @@ def unix(when: str) -> int:
 class WacliStore:
     """A wacli store directory with fictional content, written the way wacli writes it."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, *, pinned_ddl: bool = True) -> None:
         directory.mkdir()
         self.path = directory
         self.db = directory / "wacli.db"
         self.session = directory / "session.db"
         with self._open() as database:
-            database.executescript(SCHEMA)
+            database.executescript(SCHEMA if pinned_ddl else LOOSE_SCHEMA)
         self.session.write_bytes(b"session keys, never read by the gate")
 
     def _open(self) -> sqlite3.Connection:
@@ -254,18 +261,26 @@ async def test_a_token_reaches_only_the_wacli_accounts_it_covers(
 
 # --- rows the reader cannot place ------------------------------------------------------------
 
+# What a row of the pinned DDL can still hold that the reader cannot use: the writer stores
+# seconds and 0 or 1, but SQLite lets a column take any type and a sender is nullable.
 UNREADABLE = [
-    ("ts", None),
     ("ts", ""),
     ("ts", "yesterday"),
-    ("ts", unix("2026-01-06T08:00:00Z") * 1000),  # milliseconds: a unit this reader does not know
-    ("chat_jid", None),
+    ("ts", unix("2026-01-06T08:00:00Z") * 1000),  # milliseconds: not seconds
+    ("ts", 173568960000),  # a value a clock can represent, far past the seconds range
+    ("ts", 100000000000),  # the first value past the range
     ("chat_jid", ""),
-    ("sender_jid", None),
-    ("msg_id", None),
-    ("from_me", None),  # whether it was received cannot be told
+    ("sender_jid", None),  # nullable in the pinned DDL
+    ("sender_jid", ""),
     ("from_me", "x"),
     ("from_me", 2),
+]
+# What only a store that does not follow the pinned DDL can hold: NULL where wacli has NOT NULL.
+OFF_DDL_UNREADABLE = [
+    ("ts", None),
+    ("chat_jid", None),
+    ("msg_id", None),
+    ("from_me", None),  # whether it was received cannot be told
 ]
 
 
@@ -286,22 +301,69 @@ async def test_a_received_row_the_gate_cannot_read_makes_the_account_incomplete(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(("column", "value"), OFF_DDL_UNREADABLE)
+async def test_a_null_in_a_store_off_the_pinned_ddl_makes_the_account_incomplete(
+    start_gate: GateStarter, tmp_path: Path, column: str, value: object
+) -> None:
+    store = WacliStore(tmp_path / "off-ddl", pinned_ddl=False)
+    populate(store)
+    store.receive("bad", "4915550101", "2026-01-06T08:00:00Z")
+    store.damage("bad", column, value)
+    with start_gate(accounts={"chat": store.path}, kinds={"chat": WHATSAPP}) as gate:
+        async with agent_client(gate) as client:
+            listing = await call(client, LIST_TOOL)
+
+    assert len(served(listing)) == 4
+    assert account_of(listing)["status"] == "incomplete"
+
+
+def test_the_decoder_and_the_query_agree_on_the_range_of_seconds(store: WacliStore) -> None:
+    """The top of the range is one number for both: below it a row is placed by its time (and
+    a future one is left out); at or above it the row is counted, whatever a clock makes of it."""
+    store.receive("inside", "4915550101", "2026-01-05T18:00:00Z")
+    store.receive("future", "4915550101", "2026-01-05T18:00:00Z")
+    store.damage("future", "ts", 99999999999)  # seconds, in the year 5138: a future row
+    store.receive("over", "4915550101", "2026-01-05T18:00:00Z")
+    store.damage("over", "ts", 100000000000)
+    store.receive("representable", "4915550101", "2026-01-05T18:00:00Z")
+    store.damage("representable", "ts", 173568960000)
+    found = whatsappdb.read_messages(store.path, SINCE, now=NOW, max_silence=None)
+
+    assert [message.id for message in found.messages] == ["inside"]
+    assert found.skipped == 2
+
+
+@pytest.mark.anyio
 async def test_rows_provably_outside_the_window_or_not_received_do_not_make_it_incomplete(
     start_gate: GateStarter, store: WacliStore
 ) -> None:
     populate(store)
     store.receive("old-no-sender", "", "2025-12-10T18:00:00Z")
     store.receive("far-no-chat", "4915550101", "2025-01-01T18:00:00Z")
-    store.damage("far-no-chat", "chat_jid", None)
+    store.damage("far-no-chat", "chat_jid", "")
+    store.receive("future", "4915550101", "2026-02-20T12:00:00Z")
     store.receive("status", "", "2026-01-06T09:00:00Z", chat="status@broadcast")
     store.receive("own", "", "2026-01-06T09:00:00Z", sent_by_me=True)
-    store.damage("own", "ts", None)
+    store.damage("own", "ts", "yesterday")
     with start_gate(accounts={"chat": store.path}, kinds={"chat": WHATSAPP}) as gate:
         async with agent_client(gate) as client:
             listing = await call(client, LIST_TOOL)
 
     assert len(served(listing)) == 4
     assert account_of(listing)["status"] == "current"
+
+
+def test_attachment_presence_is_a_flag_made_from_a_trimmed_media_type(store: WacliStore) -> None:
+    store.receive("none", "4915550101", "2026-01-05T18:00:00Z")
+    store.receive("blank", "4915550101", "2026-01-05T18:01:00Z", media="   ")
+    store.receive("image", "4915550101", "2026-01-05T18:02:00Z", media="image/jpeg")
+    found = whatsappdb.read_messages(store.path, SINCE, now=NOW, max_silence=None)
+
+    assert {message.id: message.has_attachments for message in found.messages} == {
+        "none": False,
+        "blank": False,
+        "image": True,
+    }
 
 
 def test_the_whole_first_and_last_minute_of_the_window_are_read(store: WacliStore) -> None:
@@ -396,11 +458,9 @@ async def test_a_gate_restart_keeps_the_last_sync_and_reads_again(
 
 
 @pytest.mark.anyio
-async def test_a_logout_is_not_seen_and_the_session_file_is_never_opened(
-    start_gate: GateStarter, store: WacliStore
-) -> None:
+async def test_the_session_file_is_never_opened(start_gate: GateStarter, store: WacliStore) -> None:
     """Below the seam on purpose. The session file holds the keys and the gate never opens it,
-    so whether it is present, unreadable or gone changes nothing: only silence shows a stop."""
+    so whether it is present, unreadable or gone changes nothing."""
     populate(store)
     with start_gate(accounts={"chat": store.path}, kinds={"chat": WHATSAPP}) as gate:
         async with agent_client(gate) as client:
@@ -414,6 +474,42 @@ async def test_a_logout_is_not_seen_and_the_session_file_is_never_opened(
     for result in (present, unreadable, gone):
         assert result["count"] == "4"
         assert account_of(result)["status"] == "current"
+
+
+@pytest.mark.anyio
+async def test_a_revoked_session_marker_makes_the_account_blocked_until_it_is_cleared(
+    start_gate: GateStarter, store: WacliStore
+) -> None:
+    """wacli records a remote revocation it saw in a `SESSION_REVOKED` file beside the store and
+    clears it on a confirmed login. The gate checks only that the file is there: it never reads
+    it (its text is the server's), and a fresh, readable history does not outweigh it."""
+    populate(store)
+    marker = store.path / REVOKED_MARKER
+    with start_gate(accounts={"chat": store.path}, kinds={"chat": WHATSAPP}) as gate:
+        async with agent_client(gate) as client:
+            before = await call(client, LIST_TOOL)
+            marker.write_text("\n".join(CORPUS.values()))
+            marker.chmod(0o000)  # reading it would fail; its presence is enough
+            revoked = await call(client, LIST_TOOL)
+            counted = await call(client, COUNT_TOOL)
+            marker.chmod(0o600)
+            marker.unlink()  # a confirmed login clears it
+            after = await call(client, LIST_TOOL)
+        channels = {
+            "revoked": json.dumps(revoked),
+            "counted": json.dumps(counted),
+            "log": gate.log.read_text(errors="replace"),
+        }
+
+    assert account_of(before)["status"] == "current"
+    for result in (revoked, counted):
+        assert result["error"] == "source_unavailable"
+        entry = account_of(result)
+        assert (entry["status"], entry["last_sync"]) == ("blocked", FIRST_SYNC)
+    assert revoked["items"] == [] and counted["count"] == "0"
+    assert served(after) == served(before)
+    assert account_of(after)["status"] == "current"
+    assert_no_corpus(channels)
 
 
 @pytest.mark.anyio
