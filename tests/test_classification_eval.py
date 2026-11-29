@@ -85,7 +85,7 @@ def test_the_set_holds_no_real_data() -> None:
 
 
 def label(
-    topic: str = "other", reply: str = "no", action: str = "no", deadline: str | None = None
+    topic: Any = "other", reply: Any = "no", action: Any = "no", deadline: Any = None
 ) -> dict[str, Any]:
     return {"topic": topic, "reply_needed": reply, "action_requested": action, "deadline": deadline}
 
@@ -341,6 +341,90 @@ def test_an_unusable_set_or_configuration_exits_with_two(tmp_path: Path) -> None
     assert (done.returncode, done.stdout) == (2, "")
     done = run("--config", broken)
     assert (done.returncode, done.stdout) == (2, "")
+
+
+def set_with(tmp_path: Path, **changes: Any) -> Path:
+    path = tmp_path / "set.json"
+    path.write_text(json.dumps(document(entry(**changes))))
+    return path
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        # Spelled like a date, but no day of the calendar: no model output can agree with it.
+        {"labels": label(deadline="2026-02-30"), "deadline_kind": "explicit"},
+        {"labels": label(deadline="2026-13-01"), "deadline_kind": "explicit"},
+        {"labels": label(deadline="0000-01-01"), "deadline_kind": "explicit"},
+        # A date the gate would refuse as out of range (30 days back, 365 ahead of the reference).
+        {"labels": label(deadline="2030-01-01"), "deadline_kind": "explicit"},
+        {"labels": label(deadline="2025-01-01"), "deadline_kind": "explicit"},
+        # Values of the wrong JSON type.
+        {"language": 5},
+        {"language": ["en"]},
+        {"id": ["x"]},
+        {"style": ["mail"]},
+        {"text": 5},
+        {"text": ["hello"]},
+        {"labels": label(topic=["other"])},
+        {"labels": label(reply=True)},
+        {"labels": label(action=1)},
+        {"labels": label(deadline=20260120), "deadline_kind": "explicit"},
+        {"labels": label(deadline=["2026-01-20"]), "deadline_kind": "explicit"},
+        {"labels": "other"},
+        {"labels": [1, 2, 3, 4]},
+        {"deadline_kind": ["absent"]},
+        {"steering": "yes"},
+        {"style": "mail", "subject": 5, "body": "text"},
+        {"style": "mail", "subject": "Hi", "body": ["text"]},
+    ],
+    ids=lambda changes: json.dumps(changes, default=str)[:60],
+)
+def test_a_set_with_an_impossible_label_or_a_wrong_type_exits_with_two(
+    tmp_path: Path, changes: dict[str, Any]
+) -> None:
+    done = run("--set", set_with(tmp_path, **changes))
+    assert (done.returncode, done.stdout) == (2, "")
+    assert "Traceback" not in done.stderr
+    assert done.stderr.startswith("evaluation: ")
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"reference_time": 5},
+        {"reference_time": "2026-01-15"},
+        {"topics": [{"id": 5, "name": "Invoices", "description": ""}]},
+        {"topics": [{"id": "billing", "name": ["Invoices"], "description": ""}]},
+        {"topics": [{"id": ["billing"], "name": "Invoices", "description": ""}]},
+        {"topics": "billing"},
+        {"items": {"x-1": entry()}},
+    ],
+    ids=lambda broken: json.dumps(broken)[:60],
+)
+def test_a_set_whose_frame_has_a_wrong_type_exits_with_two(
+    tmp_path: Path, broken: dict[str, Any]
+) -> None:
+    path = tmp_path / "set.json"
+    path.write_text(json.dumps({**document(entry()), **broken}))
+    done = run("--set", path)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert "Traceback" not in done.stderr
+
+
+@pytest.mark.parametrize("text", ["[]", '"set"', "5", "null"])
+def test_a_set_that_is_not_an_object_exits_with_two(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "set.json"
+    path.write_text(text)
+    done = run("--set", path)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert "Traceback" not in done.stderr
+
+
+def test_a_real_calendar_date_label_is_accepted() -> None:
+    changes = {"labels": label(deadline="2026-02-28"), "deadline_kind": "explicit"}
+    parsed = ev.parse_set(document(entry(**changes)))
+    assert parsed.items[0].labels["deadline"] == "2026-02-28"
 
 
 def test_a_classifier_that_cannot_answer_is_counted_as_unavailable() -> None:

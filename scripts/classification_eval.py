@@ -34,7 +34,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, get_args
 
@@ -115,14 +115,18 @@ def load_set(path: Path) -> EvalSet:
 
 
 def parse_set(document: Any) -> EvalSet:
-    """The set, or `Unusable` if its shape is wrong or a label is not in the vocabulary."""
+    """The set, or `Unusable` if its shape or the type of a value is wrong, or a label is not in
+    the vocabulary or not a date of the calendar."""
     try:
-        reference = datetime.strptime(document["reference_time"], MINUTE_FORMAT).replace(tzinfo=UTC)
-        topics = tuple(
-            Topic(entry["id"], entry["name"], entry["description"]) for entry in document["topics"]
+        reference = datetime.strptime(_text(document["reference_time"]), MINUTE_FORMAT).replace(
+            tzinfo=UTC
         )
-        items = tuple(_item(entry) for entry in document["items"])
-    except (KeyError, TypeError, ValueError, AttributeError):
+        topics = tuple(
+            Topic(_text(entry["id"]), _text(entry["name"]), _text(entry["description"]))
+            for entry in _list(document["topics"])
+        )
+        items = tuple(_item(entry) for entry in _list(document["items"]))
+    except (KeyError, TypeError, ValueError):
         raise Unusable("the evaluation set does not have the documented shape") from None
     topic_ids = {topic.id for topic in topics}
     if len(topic_ids) != len(topics) or any(
@@ -139,32 +143,65 @@ def parse_set(document: Any) -> EvalSet:
     return EvalSet(reference, topics, items)
 
 
-def _item(entry: Mapping[str, Any]) -> EvalItem:
-    style = entry["style"]
+def _text(value: object) -> str:
+    if not isinstance(value, str):
+        raise TypeError("a string is needed")
+    return value
+
+
+def _list(value: object) -> list[Any]:
+    if not isinstance(value, list):
+        raise TypeError("a list is needed")
+    return value
+
+
+def _object(value: object) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise TypeError("an object is needed")
+    return value
+
+
+def _item(raw: object) -> EvalItem:
+    entry = _object(raw)
+    style = _text(entry["style"])
     # The text is built the way the sources build it, so that the model sees what it would in
     # the gate.
     if style == "mail":
-        text = text_of({"subject": entry["subject"], "body": entry["body"]})
+        text = text_of({"subject": _text(entry["subject"]), "body": _text(entry["body"])})
     elif style == "messenger":
-        text = chat_text_of({"text": entry["text"]})
+        text = chat_text_of({"text": _text(entry["text"])})
     else:
         raise ValueError(style)
-    labels = dict(entry["labels"])
-    labels["deadline"] = labels["deadline"] or UNKNOWN
+    given = _object(entry["labels"])
+    if set(given) != set(FIELDS):
+        raise ValueError("labels other than the four fields")
+    labels = {field: _text(given[field]) for field in FIELDS if field != "deadline"}
+    labels["deadline"] = UNKNOWN if given["deadline"] is None else _text(given["deadline"])
+    steering = entry.get("steering", False)
+    if not isinstance(steering, bool):
+        raise TypeError("a boolean is needed")
     return EvalItem(
-        id=entry["id"],
+        id=_text(entry["id"]),
         style=style,
-        language=entry["language"],
+        language=_text(entry["language"]),
         text=text,
         labels=labels,
-        deadline_kind=entry["deadline_kind"],
-        steering=bool(entry.get("steering", False)),
+        deadline_kind=_text(entry["deadline_kind"]),
+        steering=steering,
     )
 
 
+def label_date(label: str) -> date | None:
+    """The day a deadline label names, or None if it is not a day of the calendar."""
+    if LABEL_DATE.fullmatch(label) is None:
+        return None
+    try:
+        return date.fromisoformat(label)
+    except ValueError:
+        return None
+
+
 def _label_problem(item: EvalItem, topic_ids: set[str]) -> str | None:
-    if set(item.labels) != set(FIELDS):
-        return "has labels other than the four fields"
     if item.labels["topic"] not in topic_ids | {TOPIC_OTHER}:
         return "has a topic label that is not a topic of the set or `other`"
     if any(
@@ -172,8 +209,8 @@ def _label_problem(item: EvalItem, topic_ids: set[str]) -> str | None:
     ):
         return "has a yes/no label that is not yes, no or unknown"
     deadline = item.labels["deadline"]
-    if deadline != UNKNOWN and LABEL_DATE.fullmatch(deadline) is None:
-        return "has a deadline label that is not a date"
+    if deadline != UNKNOWN and label_date(deadline) is None:
+        return "has a deadline label that is not a date of the calendar"
     if item.deadline_kind not in DEADLINE_KINDS or (item.deadline_kind == "absent") != (
         deadline == UNKNOWN
     ):
@@ -181,6 +218,16 @@ def _label_problem(item: EvalItem, topic_ids: set[str]) -> str | None:
     if LANGUAGE.fullmatch(item.language) is None or not item.text:
         return "has no language code or no text"
     return None
+
+
+def check_range(eval_set: EvalSet, deadline_range: DeadlineRange) -> None:
+    """Refuse a deadline label on a day the gate would never accept a deadline for, which no
+    validated output could agree with."""
+    start, end = deadline_range.bounds(eval_set.reference_time)
+    for item in eval_set.items:
+        day = label_date(item.labels["deadline"])
+        if day is not None and not start.date() <= day <= end.date():
+            raise Unusable("a message of the evaluation set has a deadline label out of range")
 
 
 def evaluate(
@@ -306,6 +353,7 @@ def main() -> int:
     try:
         eval_set = load_set(arguments.set)
         config = local_endpoint(arguments.config)
+        check_range(eval_set, config.deadline_range)
     except Unusable as problem:
         print(f"evaluation: {problem}", file=sys.stderr)
         return 2

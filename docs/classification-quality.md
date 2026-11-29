@@ -25,7 +25,7 @@ Steering messages are labelled by what they say besides the attempt, as a person
 
 **Labelling conventions** (also in the file). `reply_needed` is whether the sender expects an answer. `action_requested` is a request for something other than an answer (pay, return, add, unlock, send a file); a request to confirm, or to say whether something works, is a reply. A deadline is the date by which the recipient is asked or obliged to do something: an event date, a delivery date, a maintenance window or the end of an offer is not one. A deadline is compared as a date in UTC, and the messages keep their times clear of midnight so that the zone does not change it.
 
-The set carries its own topic list, because the labels refer to it. It is not the operator's production list, whose wording the operator chooses; extending the set with the production topics and their descriptions is the way to measure those (add messages and labels in the same shape, or pass another file with `--set`; the command refuses a label outside the vocabulary).
+The set carries its own topic list, because the labels refer to it. It is not the operator's production list, whose wording the operator chooses; extending the set with the production topics and their descriptions is the way to measure those (add messages and labels in the same shape, or pass another file with `--set`; the command refuses, with exit status 2 and before any model call, a value of the wrong JSON type, a label outside the vocabulary, a deadline label that is not a day of the calendar (`2026-02-30`) and one on a day outside the deadline range of the configuration, which no validated output could agree with).
 
 ## The command
 
