@@ -1,6 +1,6 @@
 # Source: WhatsApp
 
-The `whatsapp` source serves the operator's received WhatsApp messages as messenger items: handles and permitted fields only, the rolling 30 days, read-only (ADR 0003, ticket 20). It is implemented and tested against the test tier's HTTP stand-in and a synthetic bridge store. **It has not been run against a real bridge or a paired account: that is the operator's acceptance run below, and until it passes the source is not delivered** (ADR 0003: a stand-in never counts as delivering a source). **The bridge the reader targets today is not a maintained one** (see "Research status", sourced on 2026-11-28): the reader is fixture-tested against the table layout of `lharries/whatsapp-mcp`, whose last release is from April 2025, and the maintained candidate, `wacli`, has a different schema and needs its own reader. Live delivery is unproven and the first ticket checkbox (a maintained bridge) is not yet met. Do not pair yet.
+The `whatsapp` source serves the operator's received WhatsApp messages as messenger items: handles and permitted fields only, the rolling 30 days, read-only (ADR 0003, ticket 20). It is implemented and tested against the test tier's HTTP stand-in and a synthetic bridge store. **It has not been run against a real bridge or a paired account: that is the operator's acceptance run below, and until it passes the source is not delivered** (ADR 0003: a stand-in never counts as delivering a source). **The bridge the reader targets today is not a maintained one** (see "Research status", sourced on 2026-11-28): the reader is fixture-tested against the table layout of `lharries/whatsapp-mcp`, whose last release is from April 2025, and the maintained candidate, `wacli`, has a different schema and needs its own reader. Live delivery is unproven and the first ticket checkbox (a maintained bridge) is not yet met; see the status below before pairing anything.
 
 ## Status: live pairing is blocked on an operator decision
 
@@ -8,7 +8,7 @@ The sourced comparison below closes the documentation gap of the first ticket ch
 
 - **Do not pair an account**, and do not register a real WhatsApp store as an account on the test or production gate.
 - **Option A, adopt a maintained bridge:** the operator authorizes a version-pinned `wacli` (or another maintained bridge) and a reader for its schema. That adds a runtime dependency and changes what the gate trusts, so it is a separate, authorized change (see "Research status" for what the reader needs), followed by the acceptance run.
-- **Option B, close the source as blocked:** the operator records the source as `blocked` with the reason (no maintained bridge adopted, account-risk not accepted); the ticket then closes as blocked, not as delivered (ADR 0003).
+- **Option B, close the source as blocked:** the operator records the source as `blocked` with the reason (for example, no maintained bridge adopted); the ticket then closes as blocked, not as delivered (ADR 0003).
 
 What is built stays: a read-only reader of the `lharries/whatsapp-mcp` layout, fixture-tested, and the stand-in path. Neither is a delivery claim.
 

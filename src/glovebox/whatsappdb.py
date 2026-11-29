@@ -139,9 +139,9 @@ def _require_paired_device(session: Path) -> None:
 
 
 def _message_of(row: tuple[object, ...], received: datetime) -> WhatsAppMessage | None:
-    message_id, chat, sender, text, _, media_type, own = row
+    message_id, chat, sender, text, _, media_type, from_me = row
     if (
-        own != 0  # a NULL or foreign flag does not establish that it was received
+        from_me != 0  # a NULL or foreign flag does not establish that it was received
         or not isinstance(message_id, str)
         or not message_id
         or not isinstance(chat, str)
