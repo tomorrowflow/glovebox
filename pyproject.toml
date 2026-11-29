@@ -10,10 +10,12 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "anyio==4.16.0",
+    "icalendar==7.3.2",
     "imapclient==4.3.0",
     "mcp==2.3.0",
     "msal==1.39.0",
     "pydantic==2.14.3",
+    "recurring-ical-events==3.8.2",
     "starlette==1.10.0",
     "uvicorn==0.54.0",
 ]
@@ -47,7 +49,8 @@ select = ["E", "F", "I", "B", "UP"]
 strict = true
 files = ["src", "tests"]
 
-# IMAPClient and MSAL ship no type information (no stubs, no py.typed marker).
+# IMAPClient, MSAL and recurring-ical-events ship no type information (no stubs, no
+# py.typed marker).
 [[tool.mypy.overrides]]
-module = ["imapclient", "imapclient.*", "msal", "msal.*"]
+module = ["imapclient", "imapclient.*", "msal", "msal.*", "recurring_ical_events"]
 ignore_missing_imports = true
