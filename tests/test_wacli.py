@@ -14,6 +14,7 @@ empty or partial result, and these tests pin that too. Tests that reach below th
 
 import json
 import os
+import re
 import sqlite3
 import stat
 from datetime import UTC, datetime
@@ -53,7 +54,7 @@ create table messages (
 """
 # The same table without the constraints, for a store that does not follow the pinned DDL: the
 # reader still counts what it cannot read there.
-LOOSE_SCHEMA = SCHEMA.replace(" not null", "")
+LOOSE_SCHEMA = re.sub(r"\s+not null", "", SCHEMA, flags=re.IGNORECASE)
 REVOKED_MARKER = "SESSION_REVOKED"
 
 
@@ -268,7 +269,9 @@ UNREADABLE = [
     ("ts", "yesterday"),
     ("ts", unix("2026-01-06T08:00:00Z") * 1000),  # milliseconds: not seconds
     ("ts", 173568960000),  # a value a clock can represent, far past the seconds range
-    ("ts", 100000000000),  # the first value past the range
+    ("ts", whatsappdb.UNIX_SECONDS_LIMIT),  # the first value past the range
+    ("ts", 0),  # wacli writes 0 when it had no time
+    ("ts", -1),
     ("chat_jid", ""),
     ("sender_jid", None),  # nullable in the pinned DDL
     ("sender_jid", ""),
@@ -322,9 +325,9 @@ def test_the_decoder_and_the_query_agree_on_the_range_of_seconds(store: WacliSto
     a future one is left out); at or above it the row is counted, whatever a clock makes of it."""
     store.receive("inside", "4915550101", "2026-01-05T18:00:00Z")
     store.receive("future", "4915550101", "2026-01-05T18:00:00Z")
-    store.damage("future", "ts", 99999999999)  # seconds, in the year 5138: a future row
+    store.damage("future", "ts", whatsappdb.UNIX_SECONDS_LIMIT - 1)  # in the year 5138: future
     store.receive("over", "4915550101", "2026-01-05T18:00:00Z")
-    store.damage("over", "ts", 100000000000)
+    store.damage("over", "ts", whatsappdb.UNIX_SECONDS_LIMIT)
     store.receive("representable", "4915550101", "2026-01-05T18:00:00Z")
     store.damage("representable", "ts", 173568960000)
     found = whatsappdb.read_messages(store.path, SINCE, now=NOW, max_silence=None)
@@ -351,6 +354,19 @@ async def test_rows_provably_outside_the_window_or_not_received_do_not_make_it_i
 
     assert len(served(listing)) == 4
     assert account_of(listing)["status"] == "current"
+
+
+def test_a_directory_that_cannot_be_looked_into_is_blocked_by_the_reader_itself(
+    store: WacliStore,
+) -> None:
+    """Below the seam: the reader must raise `blocked` for an unlistable store on every Python,
+    not fall through to another layout that happens to fail the same way."""
+    store.path.chmod(0o000)
+    try:
+        with pytest.raises(chatdb.ChatDbBlocked):
+            whatsappdb.read_messages(store.path, SINCE, now=NOW, max_silence=None)
+    finally:
+        store.path.chmod(0o700)
 
 
 def test_attachment_presence_is_a_flag_made_from_a_trimmed_media_type(store: WacliStore) -> None:

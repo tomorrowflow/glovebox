@@ -27,6 +27,7 @@ tables or columns are not the expected ones fails the query and so ends as such 
 (`stale`), never as an empty result.
 """
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -39,13 +40,15 @@ from glovebox.chatdb import ChatDbBlocked, ChatDbError, ChatDbSilent, open_read_
 MAX_MESSAGES = 50_000
 FETCH_ROWS = 1_000
 
+# Attachment presence as a 0 or 1 made in SQL: the media type itself is never selected.
+HAS_MEDIA_SQL = "coalesce(trim(media_type), '') <> ''"
+
 # What SQL leaves out is only what is provably not a message to read: the operator's own, a
 # status update or broadcast list (not a conversation to triage), and rows whose time is a
 # real value outside the bounds. A row whose sender flag, time or chat cannot be read (NULL,
 # not a date or number) stays in, so that the reader counts it.
-WHATSAPP_MCP_MESSAGES_QUERY = """
-select id, chat_jid, sender, content, timestamp,
-  coalesce(trim(media_type), '') <> '' as has_attachment, is_from_me
+WHATSAPP_MCP_MESSAGES_QUERY = f"""
+select id, chat_jid, sender, content, timestamp, {HAS_MEDIA_SQL} as media, is_from_me
 from messages
 where coalesce(is_from_me = 1, 0) = 0
   and coalesce(chat_jid, '') not like '%@broadcast'
@@ -63,14 +66,16 @@ WHATSAPP_MCP_ACTIVITY_QUERY = (
 # by its value, and a future one is left out; a time at or above it is milliseconds or damage,
 # so it is kept in and counted, whatever a clock would make of it.
 UNIX_SECONDS_LIMIT = 100_000_000_000
+# wacli writes 0 when it had no time, so 0 and below say nothing about when: those rows are kept
+# and counted too.
 WACLI_MESSAGES_QUERY = f"""
-select msg_id, chat_jid, sender_jid, display_text, ts,
-  coalesce(trim(media_type), '') <> '' as has_attachment, from_me
+select msg_id, chat_jid, sender_jid, display_text, ts, {HAS_MEDIA_SQL} as media, from_me
 from messages
 where coalesce(from_me = 1, 0) = 0
   and coalesce(chat_jid, '') not like '%@broadcast'
   and not (
     typeof(ts) in ('integer', 'real')
+    and ts > 0
     and (ts < ? or (ts >= ? and ts < {UNIX_SECONDS_LIMIT}))
   )
 """
@@ -116,10 +121,11 @@ def _text_time_of(value: object) -> datetime | None:
 
 
 def _unix_time_of(value: object) -> datetime | None:
-    """A UTC time from a Unix time in seconds, within the range the query uses."""
+    """A UTC time from a Unix time in seconds, within the range the query places by value
+    (above 0 and below UNIX_SECONDS_LIMIT); a time outside it is not understood."""
     if not isinstance(value, int | float) or isinstance(value, bool):
         return None
-    if not 0 <= value < UNIX_SECONDS_LIMIT:
+    if not 0 < value < UNIX_SECONDS_LIMIT:
         return None
     try:
         return datetime.fromtimestamp(value, UTC)
@@ -179,9 +185,9 @@ def read_messages(
 
     Raises ChatDbBlocked if the store cannot be opened, for the wacli layout its revocation
     marker exists, or for the lharries layout its session holds no paired device, and
-    ChatDbSilent if `max_silence` is set and the history
-    shows no activity of either direction in that long before `now`: a bridge that lost its
-    connection leaves a readable file. Rows dated after the minute of `now` count for nothing.
+    ChatDbSilent if `max_silence` is set and the history shows no activity of either direction
+    in that long before `now`: a bridge that lost its connection leaves a readable file. Rows
+    dated after the minute of `now` count for nothing.
     """
     layout = _layout_of(store)
     first = since.replace(second=0, microsecond=0)
@@ -233,11 +239,14 @@ def _present(path: Path) -> bool:
     """Whether a file exists, by looking at the directory entry and nothing else: the file is
     never opened. A directory that cannot be looked into is blocked."""
     try:
-        return path.exists()
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
     except PermissionError:
         raise ChatDbBlocked from None
     except OSError:
         raise ChatDbError from None
+    return True
 
 
 def _newest(messages: list[WhatsAppMessage]) -> list[WhatsAppMessage]:
@@ -254,7 +263,7 @@ def _require_paired_device(session: Path) -> None:
 
 
 def _message_of(row: tuple[object, ...], received: datetime) -> WhatsAppMessage | None:
-    message_id, chat, sender, text, _, has_attachment, from_me = row
+    message_id, chat, sender, text, _, media, from_me = row
     if (
         from_me != 0  # a NULL or foreign flag does not establish that it was received
         or not isinstance(message_id, str)
@@ -270,6 +279,6 @@ def _message_of(row: tuple[object, ...], received: datetime) -> WhatsAppMessage 
         sender=sender,
         chat=chat,
         received=received,
-        has_attachments=has_attachment == 1,
+        has_attachments=media == 1,
         text=text if isinstance(text, str) else "",
     )
