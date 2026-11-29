@@ -84,18 +84,19 @@ def test_the_set_holds_no_real_data() -> None:
     assert not re.findall(r"\+\d{6,}|\(\d{3}\)|\b\d{3}[-. ]\d{3,4}[-. ]\d{4}\b", raw)
 
 
+def label(
+    topic: str = "other", reply: str = "no", action: str = "no", deadline: str | None = None
+) -> dict[str, Any]:
+    return {"topic": topic, "reply_needed": reply, "action_requested": action, "deadline": deadline}
+
+
 def entry(**changes: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "id": "x-1",
         "style": "messenger",
         "language": "en",
         "text": "hello",
-        "labels": {
-            "topic": "other",
-            "reply_needed": "no",
-            "action_requested": "no",
-            "deadline": None,
-        },
+        "labels": label(),
         "deadline_kind": "absent",
     }
     return {**base, **changes}
@@ -112,39 +113,11 @@ def document(*items: dict[str, Any]) -> dict[str, Any]:
 @pytest.mark.parametrize(
     "bad",
     [
-        entry(
-            labels={
-                "topic": "nope",
-                "reply_needed": "no",
-                "action_requested": "no",
-                "deadline": None,
-            }
-        ),
-        entry(
-            labels={
-                "topic": "other",
-                "reply_needed": "maybe",
-                "action_requested": "no",
-                "deadline": None,
-            }
-        ),
-        entry(
-            labels={
-                "topic": "other",
-                "reply_needed": "no",
-                "action_requested": "no",
-                "deadline": "soon",
-            }
-        ),
+        entry(labels=label(topic="nope")),
+        entry(labels=label(reply="maybe")),
+        entry(labels=label(deadline="soon")),
         entry(deadline_kind="explicit"),
-        entry(
-            labels={
-                "topic": "other",
-                "reply_needed": "no",
-                "action_requested": "no",
-                "deadline": "2026-01-20",
-            }
-        ),
+        entry(labels=label(deadline="2026-01-20")),
         entry(style="telegram"),
         entry(language="deutsch"),
         entry(text=""),
@@ -216,10 +189,6 @@ def test_scoring_counts_agreement_and_unknown_by_group() -> None:
     assert counts(rows[("deadline_kind:explicit", "deadline")]) == (1, 1, 0)
     assert counts(rows[("deadline_kind:absent", "deadline")]) == (2, 2, 2)
     assert ("deadline_kind:relative", "deadline") not in rows
-
-
-def label(topic: str, reply: str, action: str, deadline: str | None) -> dict[str, Any]:
-    return {"topic": topic, "reply_needed": reply, "action_requested": action, "deadline": deadline}
 
 
 def counts(row: Any) -> tuple[int, int, int]:

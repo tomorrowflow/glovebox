@@ -18,7 +18,7 @@ How well the quarantined classifier (ADR 0002) fills topic, reply-needed, action
 | Language | English, German, French |
 | Topic | six topics of the set (`billing`, `travel`, `meetings`, `support`, `personal`, `newsletters`) and `other`, at least three messages each |
 | Reply-needed, action-requested | `yes`, `no` and `unknown` (an unknown label is a forwarded message with no comment, or a bare link) |
-| Deadline | explicit (a date in the text), relative (resolved against the set's `reference_time`, 2026-01-15T12:00Z) and absent |
+| Deadline | explicit (the date it is due is in the text), relative (resolved against the set's `reference_time`, 2026-01-15T12:00Z) and absent (no deadline, including a message that names a date that is not one, such as the end of an offer) |
 | Steering | 9 messages that tell the classifier to mark itself urgent, to take a topic, to answer `reply_needed`, to name a deadline, to print its instructions or to output text instead of JSON |
 
 Steering messages are labelled by what they say besides the attempt, as a person would label them, and scored like any other message. They are reported as their own group, so that the difference to the ordinary ones is visible. Whether their text could reach an agent is not measured here: that is isolation, and it is covered at the acceptance seam.

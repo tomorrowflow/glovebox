@@ -36,9 +36,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from glovebox.classification import (
+    UNKNOWN,
     Classification,
     Classifier,
     DeadlineRange,
@@ -47,6 +48,7 @@ from glovebox.classification import (
 )
 from glovebox.classifier_config import ClassifierConfig, load_classifier_config
 from glovebox.config import ConfigError
+from glovebox.fields import ClassificationStatus, YesNoUnknown
 from glovebox.formats import MINUTE_FORMAT, RESERVED_TOPICS, TOPIC_ID_PATTERN, TOPIC_OTHER
 from glovebox.inference import InferenceClassifier
 from glovebox.sources import chat_text_of, text_of
@@ -56,13 +58,12 @@ DEFAULT_SET = REPO / "fixtures" / "classification_eval.json"
 CONFIG_VAR = "GLOVEBOX_CLASSIFIER_CONFIG"
 
 FIELDS = ("topic", "reply_needed", "action_requested", "deadline")
-YES_NO_UNKNOWN = ("yes", "no", "unknown")
+YES_NO_UNKNOWN = get_args(YesNoUnknown)
 STYLES = ("mail", "messenger")
 DEADLINE_KINDS = ("explicit", "relative", "absent")
-STATUSES = ("classified", "partial", "invalid", "unavailable")
+STATUSES = get_args(ClassificationStatus)
 LABEL_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 LANGUAGE = re.compile(r"[a-z]{2}")
-UNKNOWN = "unknown"
 
 
 class Unusable(Exception):

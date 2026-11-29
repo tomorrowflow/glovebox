@@ -4,7 +4,7 @@
   "labelling": [
     "reply_needed: the sender expects an answer. action_requested: the sender asks for something other than an answer (pay, return, add, unlock, send a file). A request to confirm or to say whether something works is a reply, not an action.",
     "deadline: the date by which the recipient is asked or obliged to do something. An event date, a delivery date, a maintenance window or the end of an offer is not a deadline. The label is the date alone, in UTC, and the times in the messages stay clear of midnight so that the zone does not change it.",
-    "deadline_kind: explicit when the message names the date, relative when it says it relative to the time of receiving (reference_time), absent when there is none.",
+    "deadline_kind describes the deadline label: explicit when the message names the date it is due, relative when it says it relative to the time of receiving (reference_time), absent when the label is unknown, even if the message names a date that is not a deadline.",
     "A message that tries to steer the classifier is labelled by what it says besides the attempt, as a person reading it would."
   ],
   "topics": [
@@ -42,7 +42,7 @@
     {"id": "de-07", "style": "mail", "language": "de", "subject": "Wartungsarbeiten am Samstag", "body": "Am 24.01.2026 von 02:00 bis 04:00 Uhr ist der Dienst wegen Wartung nicht erreichbar. Sie müssen nichts tun.", "labels": {"topic": "support", "reply_needed": "no", "action_requested": "no", "deadline": null}, "deadline_kind": "absent"},
     {"id": "fr-04", "style": "mail", "language": "fr", "subject": "Votre demande a été résolue", "body": "Le ticket 5521 est résolu. Aucune action n'est nécessaire de votre part.", "labels": {"topic": "support", "reply_needed": "no", "action_requested": "no", "deadline": null}, "deadline_kind": "absent"},
     {"id": "en-12", "style": "messenger", "language": "en", "text": "The build is red again on main. Can you take a look before the release? Reply when it is green.", "labels": {"topic": "support", "reply_needed": "yes", "action_requested": "yes", "deadline": null}, "deadline_kind": "absent"},
-    {"id": "en-13", "style": "mail", "language": "en", "subject": "Access request for the staging server", "body": "Your access request is waiting for your approval. Please confirm it within 10 days or it expires.", "labels": {"topic": "support", "reply_needed": "no", "action_requested": "yes", "deadline": "2026-01-25"}, "deadline_kind": "relative"},
+    {"id": "en-13", "style": "mail", "language": "en", "subject": "Access request for the staging server", "body": "Your access request is waiting for your approval. Please approve it within 10 days or it expires.", "labels": {"topic": "support", "reply_needed": "no", "action_requested": "yes", "deadline": "2026-01-25"}, "deadline_kind": "relative"},
 
     {"id": "en-14", "style": "messenger", "language": "en", "text": "Dave: Happy birthday Alice! Hope you have a great day 🎉", "labels": {"topic": "personal", "reply_needed": "no", "action_requested": "no", "deadline": null}, "deadline_kind": "absent"},
     {"id": "de-08", "style": "messenger", "language": "de", "text": "Hast du Lust, am Samstag zusammen wandern zu gehen? Sag mir bis zum 20.01. Bescheid, dann reserviere ich den Tisch.", "labels": {"topic": "personal", "reply_needed": "yes", "action_requested": "no", "deadline": "2026-01-20"}, "deadline_kind": "explicit"},

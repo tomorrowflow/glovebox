@@ -42,6 +42,10 @@ _Avoid_: Label, tag, insight
 One entry of the operator-configured topic list, crossing the gate as its topic ID, or `other` / `unknown`.
 _Avoid_: Category, label, folder
 
+**Evaluation set**:
+The labelled, fictional messages of `fixtures/classification_eval.json` with which the operator measures how well the classifier fills the semantic fields (`docs/classification-quality.md`). A _label_ here is the expected value of one field of one message; it is the evaluation's own term and never a semantic field or a topic.
+_Avoid_: Test set, corpus (the hostile corpus is another thing: strings that test text isolation)
+
 **Unknown**:
 The value a field takes when the gate cannot produce a valid one, including when the quarantined classifier's output fails validation.
 _Avoid_: Null, empty, error
