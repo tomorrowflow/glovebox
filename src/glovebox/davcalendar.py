@@ -40,12 +40,12 @@ from glovebox.calendars import (
     SourceCalendar,
     SourceEvent,
     busy_status_of,
-    event_identity,
     identified,
-    local_midnight,
+    identity,
     look_ahead,
+    midnight,
+    minute,
     time_zone,
-    to_minute,
 )
 from glovebox.credentials import Secret
 from glovebox.imapmail import Login, login_of
@@ -560,9 +560,9 @@ def _event_of(
     if participation is not None:
         raw["participation"] = participation
     return SourceEvent(
-        upstream_id=event_identity(uid, day),
-        start=to_minute(start),
-        end=to_minute(end),
+        upstream_id=identity(uid, day),
+        start=minute(start),
+        end=minute(end),
         all_day=not isinstance(occurrence.start, datetime),
         busy_status=busy_status_of(raw),
     )
@@ -585,10 +585,10 @@ def _span_of(start: object, end: object, zone: tzinfo) -> tuple[datetime, dateti
     ):
         # An all-day event ending on the day it starts is, as clients mean it, that one day.
         last = start + timedelta(days=1) if end == start else end
-        span = local_midnight(start, zone), local_midnight(last, zone)
+        span = midnight(start, zone), midnight(last, zone)
     else:
         return None
-    return span if to_minute(span[0]) <= to_minute(span[1]) else None
+    return span if minute(span[0]) <= minute(span[1]) else None
 
 
 def _day_of(moment: date | datetime) -> date:
