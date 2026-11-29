@@ -609,6 +609,28 @@ def test_up_installs_seeds_and_asks_for_the_release_it_ran(
     assert env.read_env_file()["GLOVEBOX_TEST_TOKEN"]
 
 
+@pytest.mark.parametrize("existing", [None, "GLOVEBOX_TEST_TOKEN=abc123\n"])
+def test_up_pins_the_gate_clock_so_the_cast_is_inside_its_window(
+    env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str | None
+) -> None:
+    """A new env file gets the pin, and so does one made before the pin existed."""
+    monkeypatch.setattr(env, "install_dependencies", lambda: True)
+    monkeypatch.setattr(env, "native_seed", lambda: True)
+    monkeypatch.setattr(env, "native_status", lambda: ("ok", "ok"))
+    monkeypatch.setattr(env, "running_release", lambda service: env.read_desired())
+    monkeypatch.delenv("GLOVEBOX_FIXED_NOW", raising=False)
+    if existing is not None:
+        (tmp_path / ".env").write_text(existing)
+        unpinned = env.release_fingerprint()
+
+    assert env.main(["up"]) == 0
+
+    assert env.read_env_file()["GLOVEBOX_FIXED_NOW"] == env.FIXTURE_NOW
+    assert env.service_plan("gate")[1]["GLOVEBOX_FIXED_NOW"] == env.FIXTURE_NOW
+    if existing is not None:
+        assert env.read_desired() != f"up {unpinned}"  # the gate restarts with the pin
+
+
 def test_the_release_changes_with_the_gate_settings_the_runner_reads(
     env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1014,7 +1036,7 @@ def test_the_native_backend_never_runs_launchctl_or_sudo(
 @pytest.mark.parametrize(
     ("status", "code", "lines"),
     [
-        (("ok", "ok"), 0, ["standins: ok", "gate: ok", "check: healthy"]),
+        (("ok", "ok"), 0, ["standins: ok", "gate: ok", "items: ok", "check: healthy"]),
         (
             ("unreachable", "missing"),
             1,
@@ -1032,10 +1054,73 @@ def test_check_reports_the_native_status_words(
     code: int,
     lines: list[str],
 ) -> None:
+    asked: list[str] = []
+
+    def probe(url: str, token: str | None) -> str:
+        asked.append(url)
+        return "ok"
+
     monkeypatch.setattr(env, "native_status", lambda: status)
+    monkeypatch.setattr(env, "probe_fixture_items", probe)
 
     assert env.main(["check"]) == code
     assert capsys.readouterr().out.splitlines() == lines
+    # Items are asked for only of a stack that is otherwise healthy.
+    assert asked == (["http://127.0.0.1:8765/mcp"] if status == ("ok", "ok") else [])
+
+
+@pytest.mark.parametrize(
+    ("items", "lines"),
+    [
+        ("ok", ["standins: ok", "gate: ok", "items: ok", "check: healthy"]),
+        ("empty", ["standins: ok", "gate: ok", "items: empty", "check: unhealthy"]),
+        ("unhealthy", ["standins: ok", "gate: ok", "items: unhealthy", "check: unhealthy"]),
+    ],
+)
+def test_check_fails_when_the_fixture_account_serves_no_items(
+    env: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    items: str,
+    lines: list[str],
+) -> None:
+    (tmp_path / ".env").write_text("GLOVEBOX_TEST_TOKEN=abc123\n")
+    monkeypatch.delenv("GLOVEBOX_TEST_TOKEN", raising=False)
+    tokens: list[str | None] = []
+
+    def probe(url: str, token: str | None) -> str:
+        tokens.append(token)
+        return items
+
+    monkeypatch.setattr(env, "native_status", lambda: ("ok", "ok"))
+    monkeypatch.setattr(env, "probe_fixture_items", probe)
+
+    assert env.main(["check"]) == (0 if items == "ok" else 1)
+
+    assert capsys.readouterr().out.splitlines() == lines
+    assert tokens == ["abc123"]
+
+
+def test_ensure_test_fails_when_the_fixture_account_serves_no_items(
+    env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(env, "LOCK_FILE", tmp_path / ".env.lock")
+    monkeypatch.setattr(env, "native_status", lambda: ("ok", "ok"))
+    monkeypatch.setattr(env, "probe_fixture_items", lambda url, token: "empty")
+    ran = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        # `ensure-test` runs the updated script's `up` and `check`; here `up` is a success.
+        ran.append(command[2])
+        code = env.main(["check"]) if command[2] == "check" else 0
+        return subprocess.CompletedProcess(command, code)
+
+    monkeypatch.setattr(env, "git", lambda *args: subprocess.CompletedProcess(args, 0, "", ""))
+    monkeypatch.setattr(env.subprocess, "run", run)
+
+    assert env.main(["ensure-test"]) == 1
+    assert ran == ["up", "check"]
 
 
 def test_the_standins_are_ok_only_when_every_one_is(

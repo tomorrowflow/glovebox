@@ -439,7 +439,7 @@ class ReadTool:
             fetched, failed = self._read_accounts(
                 selected,
                 lambda account: open_calendar(
-                    account.kind, account.source, account.credentials
+                    account.kind, account.source, account.credentials, self._mailbox_read_deadline
                 ).fetch_events(now),
             )
             for account, calendar in fetched:

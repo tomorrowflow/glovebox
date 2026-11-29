@@ -13,8 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import RunningGate
-from tests.test_env_file import load_env_module
+from tests.client import LIST_TOOL, agent_client
+from tests.conftest import GateStarter, RunningGate
+from tests.hostile import CORPUS, hostile_mail_fixture
+from tests.test_env_file import ROOT, load_env_module
 
 ENV_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "env.py"
 UNHEALTHY = "gate: unhealthy\ncheck: unhealthy\n"
@@ -136,6 +138,120 @@ def test_check_is_unhealthy_against_a_gate_that_refuses_its_token(gate: RunningG
     env = {**os.environ, "GLOVEBOX_TEST_TOKEN": "not-the-gates-token-0123456789"}
 
     assert_status(run_env("check", "--url", gate.url, env=env), 1, UNHEALTHY)
+
+
+def cast_mail(tmp_path: Path) -> Path:
+    """The mail stand-in's document, as the fixture stacks serve it."""
+    cast = json.loads((ROOT / "fixtures" / "cast.json").read_text())
+    path = tmp_path / "mail.json"
+    path.write_text(json.dumps(cast["services"]["mailbox-mail"]))
+    return path
+
+
+def test_the_fixture_account_serves_the_cast_on_the_pinned_clock(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    env = load_env_module()
+    with start_gate(mail_fixture=cast_mail(tmp_path), now=env.FIXTURE_NOW) as gate:
+        assert env.probe_fixture_items(gate.url, gate.token) == "ok"
+
+
+@pytest.mark.anyio
+async def test_corpus_bodies_on_the_pinned_clock_still_give_items_with_their_fields(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """The text of a body is never served, but the item it belongs to is, with its fields."""
+    env = load_env_module()
+    mail = hostile_mail_fixture()
+    # The messages with a corpus string for a date are skipped and make the account
+    # `incomplete`; keep the others, dated inside the pinned clock's window.
+    dated = [m for m in mail["messages"] if m["received"].startswith("2026-01-08")]  # type: ignore[attr-defined]
+    for message in dated:
+        message["received"] = "2026-01-06T10:00:00Z"
+    mail["messages"] = dated
+    path = tmp_path / "hostile.json"
+    path.write_text(json.dumps(mail))
+
+    with start_gate(mail_fixture=path, now=env.FIXTURE_NOW) as gate:
+        assert env.probe_fixture_items(gate.url, gate.token) == "ok"
+        async with agent_client(gate) as client:
+            result = await client.call_tool(LIST_TOOL)
+
+    structured = result.structured_content
+    assert structured is not None
+    assert structured["accounts"][0]["status"] == "current"
+    assert len(structured["items"]) == len(CORPUS)
+    for item in structured["items"]:
+        assert item["received"] == "2026-01-06T10:00Z"
+        assert item["item_handle"] and item["sender_handle"] and item["thread_handle"]
+
+
+def test_the_fixture_account_serves_nothing_on_a_real_clock(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """The cast is dated January 2026, so a gate that runs on today's clock has no items."""
+    env = load_env_module()
+    with start_gate(mail_fixture=cast_mail(tmp_path), now="2026-11-28T08:29:00Z") as gate:
+        assert env.probe_fixture_items(gate.url, gate.token) == "empty"
+
+
+def chat_with_message_sent(path: Path, sent: str) -> Path:
+    """A messenger document with one message: a second account that may serve items."""
+    conversation = {
+        "id": "c1",
+        "participants": ["+15550100", "+15550102"],
+        "messages": [{"from": "+15550102", "sent": sent, "text": "Fixture message."}],
+    }
+    path.write_text(json.dumps({"account": "+15550100", "conversations": [conversation]}))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("now", "chat_sent", "expected"),
+    [
+        # Another account's item must not stand for the fixture account's.
+        ("2026-11-28T08:29:00Z", "2026-11-27T10:00:00Z", "empty"),
+        # The fixture account serves items; the other account's emptiness is not its fault.
+        ("FIXTURE_NOW", "2025-01-01T10:00:00Z", "ok"),
+        ("FIXTURE_NOW", "2026-01-06T10:00:00Z", "ok"),
+    ],
+)
+def test_the_probe_asks_for_the_fixture_mail_account_and_no_other(
+    start_gate: GateStarter, tmp_path: Path, now: str, chat_sent: str, expected: str
+) -> None:
+    env = load_env_module()
+    accounts = {
+        "fixture": cast_mail(tmp_path),
+        "chat": chat_with_message_sent(tmp_path / "chat.json", chat_sent),
+    }
+    with start_gate(
+        accounts=accounts,
+        kinds={"chat": "fixture_messenger"},
+        now=env.FIXTURE_NOW if now == "FIXTURE_NOW" else now,
+    ) as gate:
+        assert env.probe_fixture_items(gate.url, gate.token) == expected
+
+
+def test_the_probe_is_unhealthy_when_the_token_covers_no_fixture_mail_account(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    env = load_env_module()
+    chat = chat_with_message_sent(tmp_path / "chat.json", "2026-01-06T10:00:00Z")
+    with start_gate(
+        accounts={"chat": chat}, kinds={"chat": "fixture_messenger"}, now=env.FIXTURE_NOW
+    ) as gate:
+        assert env.probe_fixture_items(gate.url, gate.token) == "unhealthy"
+
+
+def test_the_fixture_items_probe_is_unhealthy_when_it_cannot_ask(
+    gate: RunningGate, speaks_garbage: str
+) -> None:
+    env = load_env_module()
+
+    assert env.probe_fixture_items(gate.url, "not-the-gates-token-0123456789") == "unhealthy"
+    assert env.probe_fixture_items(speaks_garbage, gate.token) == "unhealthy"
+    with answering_with(b"{}") as url:
+        assert env.probe_fixture_items(url, gate.token) == "unhealthy"
 
 
 def test_check_fails_when_the_gate_is_unreachable() -> None:

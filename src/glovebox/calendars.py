@@ -25,9 +25,12 @@ from zoneinfo import ZoneInfo
 from glovebox.credentials import read_credentials
 from glovebox.fields import BusyStatus
 from glovebox.formats import LOOK_AHEAD_DAYS
+from glovebox.imapmail import DEFAULT_READ_DEADLINE
 from glovebox.sources import (
     CALENDAR_KINDS,
+    MAILBOX_ORG_CALENDAR_KIND,
     DocumentReader,
+    SourceBlocked,
     SourceError,
     SourceKind,
 )
@@ -134,9 +137,15 @@ class FixtureCalendarSource(DocumentReader):
         return self.read_document(lambda document: parse_calendar(document, now))
 
 
-def open_calendar(kind: str, location: str, credentials: Path | None) -> CalendarSource:
+def open_calendar(
+    kind: str,
+    location: str,
+    credentials: Path | None,
+    read_deadline: timedelta = DEFAULT_READ_DEADLINE,
+) -> CalendarSource:
     """The adapter for one calendar account, once its credentials file has passed the mode check.
 
+    `read_deadline` is the time one read of a mailbox.org calendar may take.
     Raises CredentialsError, which carries no detail, if the file cannot be used.
     """
     if kind == "o365_calendar":
@@ -144,10 +153,17 @@ def open_calendar(kind: str, location: str, credentials: Path | None) -> Calenda
         from glovebox.o365_calendar import open_o365_calendar
 
         return open_o365_calendar(location, credentials)
-    if credentials is not None:
-        read_credentials(credentials)
+    secret = read_credentials(credentials) if credentials is not None else None
     if kind not in CALENDAR_KINDS:
         raise SourceError
+    if kind == MAILBOX_ORG_CALENDAR_KIND:
+        if secret is None:
+            raise SourceBlocked
+        # Imported late: the CalDAV adapter imports this module, and iCalendar parsing loads
+        # only for an account that needs it.
+        from glovebox.davcalendar import MailboxOrgCalendarSource
+
+        return MailboxOrgCalendarSource(location, secret, read_deadline)
     is_url = urlsplit(location).scheme in ("http", "https")
     return FixtureCalendarSource(location if is_url else Path(location))
 
@@ -157,7 +173,7 @@ def parse_calendar(document: object, now: datetime) -> SourceCalendar:
         raise SourceError
     account = document.get("account")
     events = document.get("events")
-    zone = _zone(document.get("timezone", "UTC"))
+    zone = time_zone(document.get("timezone", "UTC"))
     if not isinstance(account, str) or not account or not isinstance(events, list) or zone is None:
         raise SourceError
     found: list[SourceEvent] = []
@@ -240,7 +256,7 @@ def _occurrences_of(raw: object, default_zone: tzinfo, now: datetime) -> list[So
     if not isinstance(raw, Mapping):
         return None
     uid = raw.get("id")
-    zone = _zone(raw["timezone"]) if "timezone" in raw else default_zone
+    zone = time_zone(raw["timezone"]) if "timezone" in raw else default_zone
     all_day = raw.get("all_day", False)
     if not isinstance(uid, str) or not uid or zone is None or not isinstance(all_day, bool):
         return None
@@ -479,7 +495,7 @@ def _existing(year: int, month: int, day: int) -> date | None:
         return None
 
 
-def _zone(name: object) -> ZoneInfo | None:
+def time_zone(name: object) -> ZoneInfo | None:
     """The IANA time zone of that name, or None if there is none."""
     if not isinstance(name, str):
         return None
