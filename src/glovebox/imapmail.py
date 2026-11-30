@@ -1,4 +1,4 @@
-"""Read mailbox.org mail over IMAP, without changing the mailbox.
+"""Read mail over IMAP (mailbox.org, iCloud, any IMAPS server), without changing the mailbox.
 
 The gate logs in as the operator, opens the inbox with `EXAMINE` (read-only) and fetches the
 messages of the retrieval window with `BODY.PEEK`, which does not set `\\Seen`. From each it
@@ -10,8 +10,15 @@ never read out of the message (ADR 0004). Nothing is copied: the mail is read wh
 
 Only four IMAP commands past login are ever sent: `EXAMINE`, `UID SEARCH`, `UID FETCH` with
 peeking items, and `LOGOUT`. That is gateway-enforced read-only: an IMAP login can also
-write, mailbox.org documents no read-only credential for it (docs/mailbox-org-mail.md), so the
-protection is that the gate has no code path that sends anything else (ADR 0003).
+write, mailbox.org documents no read-only credential for it (docs/mailbox-org-mail.md) and
+neither does iCloud (docs/imap.md), so the protection is that the gate has no code path that
+sends anything else (ADR 0003).
+
+A message is fetched whole when its `RFC822.SIZE` says it fits the cap, and only past the cap
+as a range. A range that reaches past the end of a message is what iCloud mis-sizes: it adds an
+`Original-recipient` header to the message and announces the literal without it, so the
+library reads that header as a response and aborts. A response like that leaves the connection
+unusable, so the read opens a new one and skips that one message.
 
 The IMAP library is IMAPClient. This module raises its own errors, with no detail on purpose:
 what a server or a message says stays out of exceptions, logs and responses.
@@ -56,8 +63,14 @@ CONNECT_TIMEOUT_SECONDS = 10
 # One read, from the name lookup to logout, is cut off after this long wherever the server stalls:
 # a read that has not finished by then is an outage, never a smaller success.
 DEFAULT_READ_DEADLINE = timedelta(seconds=120)
-FETCH_ITEMS = ["FLAGS", "INTERNALDATE", "BODYSTRUCTURE", f"BODY.PEEK[]<0.{MAX_MESSAGE_BYTES}>"]
-BODY_KEY = b"BODY[]<0>"
+META_ITEMS = ["FLAGS", "INTERNALDATE", "BODYSTRUCTURE", "RFC822.SIZE"]
+WHOLE_BODY = ["BODY.PEEK[]"]
+CAPPED_BODY = [f"BODY.PEEK[]<0.{MAX_MESSAGE_BYTES}>"]
+WHOLE_BODY_KEY = b"BODY[]"
+CAPPED_BODY_KEY = b"BODY[]<0>"
+# What imaplib says when a server's response is not one it can read, as opposed to a connection
+# that went away (`socket error: EOF`): only the first is one message's doing.
+UNREADABLE_RESPONSE = "unexpected response"
 SEEN_LOWER = b"\\seen"  # system flags are case-insensitive (RFC 9051, 2.3.2): compare lowercased
 # Parts that are no attachment: a signature is part of a signed message, not a file.
 SIGNATURE_SUBTYPES = frozenset({b"PGP-SIGNATURE", b"PKCS7-SIGNATURE", b"X-PKCS7-SIGNATURE"})
@@ -333,57 +346,132 @@ def read_inbox(
         raise MailboxError from None
 
 
-def _read(location: Location, login: Login, since: datetime, budget: Budget) -> InboxRead:
-    budget.check()
-    context = ssl.create_default_context() if location.tls else None
-    with MailClient(location, context, budget) as client:  # logs out on the way out
-        client.normalise_times = False  # keep the offset the server gave
-        client.login(login.username, login.password.reveal())
-        folder: dict[bytes, Any] = client.select_folder(FOLDER, readonly=True)
-        validity = folder.get(b"UIDVALIDITY")
-        if not isinstance(validity, int):
-            raise MailboxError
+class Session:
+    """The read-only connection of one read: logged in, with the inbox examined.
+
+    A response the library cannot take leaves its connection unusable: `reopen` replaces it
+    with a new one. Use it as a context manager, which logs out of the current connection.
+    """
+
+    def __init__(self, location: Location, login: Login, budget: Budget) -> None:
+        self._location = location
+        self._login = login
+        self._budget = budget
+        self.validity = 0
+        self.reopened = 0  # how many connections a response broke
+        self._client = self._open()
+
+    def __enter__(self) -> "Session":
+        return self
+
+    def __exit__(self, *exception: object) -> None:
+        self._client.__exit__(None, None, None)  # logs out, and closes whatever is left
+
+    def _open(self) -> IMAPClient:
+        self._budget.check()
+        context = ssl.create_default_context() if self._location.tls else None
+        client = MailClient(self._location, context, self._budget)
+        try:
+            client.normalise_times = False  # keep the offset the server gave
+            client.login(self._login.username, self._login.password.reveal())
+            folder: dict[bytes, Any] = client.select_folder(FOLDER, readonly=True)
+            validity = folder.get(b"UIDVALIDITY")
+            if not isinstance(validity, int) or self.validity not in (0, validity):
+                raise MailboxError
+        except BaseException:
+            client.__exit__(None, None, None)
+            raise
+        self.validity = validity
+        return client
+
+    def reopen(self) -> None:
+        self.reopened += 1
+        try:
+            self._client.shutdown()  # no logout: what it would read is what broke it
+        except Exception:
+            pass  # already closed
+        self._client = self._open()
+
+    def search(self, since: datetime) -> list[int]:
         # SINCE compares dates only, in the server's zone: start a day early, and let the
         # gate drop what falls outside the window.
-        wanted: list[int] = sorted(client.search(["SINCE", since.date() - timedelta(days=1)]))
+        found: list[int] = self._client.search(["SINCE", since.date() - timedelta(days=1)])
+        return sorted(found)
+
+    def fetch(self, uids: Sequence[int]) -> dict[int, tuple[dict[bytes, Any], Any]]:
+        """For each message the server answered for: its flags, received time and structure,
+        and its raw bytes (None if the answer held none).
+
+        A message that fits the cap is fetched whole and one that does not as a range from
+        the start; see the module's text for why not always as a range.
+        """
+        found: dict[int, dict[bytes, Any]] = self._client.fetch(uids, META_ITEMS)
+        whole = [uid for uid, data in found.items() if _fits(data.get(b"RFC822.SIZE"))]
+        ranged = [uid for uid in found if uid not in whole]
+        raw: dict[int, Any] = {}
+        for chosen, items, key in (
+            (whole, WHOLE_BODY, WHOLE_BODY_KEY),
+            (ranged, CAPPED_BODY, CAPPED_BODY_KEY),
+        ):
+            if chosen:
+                bodies = self._client.fetch(chosen, items)
+                raw.update({uid: data.get(key) for uid, data in bodies.items()})
+        return {uid: (data, raw.get(uid)) for uid, data in found.items()}
+
+
+def _fits(size: object) -> bool:
+    return isinstance(size, int) and size <= MAX_MESSAGE_BYTES
+
+
+def _read(location: Location, login: Login, since: datetime, budget: Budget) -> InboxRead:
+    with Session(location, login, budget) as session:  # logs out on the way out
+        wanted = session.search(since)
         messages: list[InboxMessage] = []
         skipped = 0
         for start in range(0, len(wanted), BATCH_SIZE):
-            batch, unreadable = _fetch(client, wanted[start : start + BATCH_SIZE], validity, budget)
+            batch, unreadable = _fetch(session, wanted[start : start + BATCH_SIZE], budget)
             messages.extend(batch)
             skipped += unreadable
+        # Mail that broke the connection is one message's doing only if the rest could be
+        # read: a server that breaks it every time has nothing to show, and is an outage.
+        if session.reopened and not messages:
+            raise MailboxError
     # A read that ran out of time on its last command, or on the logout whose failure the
     # client swallows, is no success either.
     budget.check()
     return InboxRead(messages, skipped)
 
 
-def _fetch(
-    client: IMAPClient, uids: Sequence[int], validity: int, budget: Budget
-) -> tuple[list[InboxMessage], int]:
+def _fetch(session: Session, uids: Sequence[int], budget: Budget) -> tuple[list[InboxMessage], int]:
     """A batch of messages and the number that could not be understood.
 
-    A response the library cannot parse is retried a message at a time, so that one
-    malformed message costs one skip and not the batch.
+    A response the library cannot take is retried a message at a time, so that one malformed
+    message costs one skip and not the batch. One that breaks the connection (iCloud's
+    mis-sized literal) is retried on a new connection; a connection that went away is an
+    outage and ends the read.
     """
     budget.check()
     try:
-        response = client.fetch(uids, FETCH_ITEMS)
-    except ProtocolError:
+        response = session.fetch(uids)
+    except (ProtocolError, imaplib.IMAP4.abort) as failure:
+        if isinstance(failure, imaplib.IMAP4.abort):
+            if UNREADABLE_RESPONSE not in str(failure):
+                raise
+            session.reopen()
         budget.check()  # a cut-off connection can look like a malformed response
         if len(uids) == 1:
             return [], 1
         found: list[InboxMessage] = []
         unreadable = 0
         for uid in uids:
-            one, skipped = _fetch(client, [uid], validity, budget)
+            one, skipped = _fetch(session, [uid], budget)
             found.extend(one)
             unreadable += skipped
         return found, unreadable
     messages: list[InboxMessage] = []
     unreadable = len(uids) - len(response)  # asked for, and not answered
-    for uid, data in response.items():
-        message = _message(f"{validity}:{uid}", data)
+    for uid, (data, raw) in response.items():
+        message = _message(f"{session.validity}:{uid}", data, raw)
         if message is None:
             unreadable += 1
         else:
@@ -391,11 +479,10 @@ def _fetch(
     return messages, unreadable
 
 
-def _message(key: str, data: dict[bytes, Any]) -> InboxMessage | None:
+def _message(key: str, data: dict[bytes, Any], raw: Any) -> InboxMessage | None:
     """One fetched message as an item, or None if it cannot be understood."""
     try:
         received = data[b"INTERNALDATE"]
-        raw = data[BODY_KEY]
         if received.tzinfo is None or not isinstance(raw, bytes):
             return None
         parsed = message_from_bytes(raw, policy=policy.default)

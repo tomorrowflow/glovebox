@@ -1,0 +1,220 @@
+"""Acceptance tests of the generic `imap` source and of reading iCloud mail (GLB-1.39).
+
+The `imap` kind is the reader of `mailbox_org_mail` under another name, so the reading tests
+run for both kinds, through MCP tool calls against the IMAP stand-in of `tests/imap_standin.py`.
+The stand-in can announce a literal smaller than what it sends, which is what iCloud does for
+a message it has added an `Original-recipient` header to. What iCloud itself does is checked
+by the operator (docs/imap.md).
+"""
+
+import json
+import subprocess
+from contextlib import AbstractContextManager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from glovebox import imapmail
+from tests.client import ACCOUNTS_TOOL, COUNT_TOOL, LIST_TOOL, agent_client
+from tests.conftest import GateStarter, RunningGate, operator
+from tests.hostile import assert_no_corpus
+from tests.imap_standin import (
+    PASSWORD,
+    PEEKING_ITEM,
+    READ_COMMANDS,
+    USER,
+    ImapStandIn,
+    Mail,
+    fetch_items,
+    imap_serving,
+    mail,
+)
+from tests.test_failures import account_of
+from tests.test_queries import call
+
+ACCOUNT = "mail"
+KINDS = ["imap", "mailbox_org_mail"]
+LOGIN = f"{USER}\n{PASSWORD}\n"
+ICLOUD_HEADER = b"Original-recipient: rfc822;operator@icloud.test\r\n"
+
+
+def add_account(
+    tmp_path: Path, kind: str, url: str, login: str = LOGIN
+) -> subprocess.CompletedProcess[str]:
+    credentials = tmp_path / "imap-login"
+    credentials.write_text(login)
+    credentials.chmod(0o600)
+    return operator(
+        tmp_path / "glovebox.db",
+        *("account", "add", ACCOUNT, "--kind", kind, "--source", url),
+        *("--credentials", str(credentials)),
+    )
+
+
+def serving_gate(
+    start_gate: GateStarter, tmp_path: Path, kind: str, standin: ImapStandIn
+) -> AbstractContextManager[RunningGate]:
+    added = add_account(tmp_path, kind, standin.url)
+    assert added.returncode == 0, added.stderr
+    return start_gate(accounts={ACCOUNT: standin.url}, kinds={ACCOUNT: kind})
+
+
+def icloud_inbox() -> list[Mail]:
+    """Three messages, the middle one with the header iCloud adds and does not size."""
+    mails = [
+        mail(1, "Ann <ann@example.test>", "2026-01-05T18:00:00Z", subject="One", body="First."),
+        mail(2, "Bob <bob@example.test>", "2026-01-05T18:05:00Z", subject="Two", body="Second."),
+        mail(3, "Cy <cy@example.test>", "2026-01-05T18:10:00Z", subject="Three", body="Third."),
+    ]
+    mails[1].added_header = ICLOUD_HEADER
+    return mails
+
+
+def assert_read_only(standin: ImapStandIn, before: dict[int, set[str]]) -> None:
+    assert set(standin.commands) <= READ_COMMANDS, standin.commands
+    assert standin.fetches
+    for line in standin.fetches:
+        assert all(PEEKING_ITEM.fullmatch(item) for item in fetch_items(line)), line
+    assert standin.flags() == before
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", KINDS)
+async def test_mail_whose_literal_is_mis_sized_is_read_and_nothing_is_marked_read(
+    start_gate: GateStarter, tmp_path: Path, kind: str
+) -> None:
+    with imap_serving(icloud_inbox()) as standin:
+        before = standin.flags()
+        with serving_gate(start_gate, tmp_path, kind, standin) as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL, sort="received_asc")
+                unread = await call(client, COUNT_TOOL, read_status="unread")
+
+    assert [item["received"] for item in listing["items"]] == [
+        "2026-01-05T18:00Z",
+        "2026-01-05T18:05Z",
+        "2026-01-05T18:10Z",
+    ]
+    assert {item["read_status"] for item in listing["items"]} == {"unread"}
+    assert unread["count"] == "3"
+    entry = account_of(listing)
+    assert (entry["status"], entry["skipped_items"]) == ("current", "0")
+    assert_read_only(standin, before)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_message_the_server_cannot_size_is_one_skip_and_not_a_failed_read(
+    start_gate: GateStarter, tmp_path: Path, kind: str
+) -> None:
+    mails = icloud_inbox()
+    mails[1].unsizable = True
+    with imap_serving(mails) as standin:
+        before = standin.flags()
+        with serving_gate(start_gate, tmp_path, kind, standin) as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL, sort="received_asc")
+                mails[1].unsizable = False
+                fixed = await call(client, LIST_TOOL)
+
+    assert [item["received"] for item in listing["items"]] == [
+        "2026-01-05T18:00Z",
+        "2026-01-05T18:10Z",
+    ]
+    entry = account_of(listing)
+    assert (entry["status"], entry["skipped_items"]) == ("incomplete", "1")
+    assert len(fixed["items"]) == 3
+    assert (account_of(fixed)["status"], account_of(fixed)["skipped_items"]) == ("current", "0")
+    assert_read_only(standin, before)
+
+
+@pytest.mark.anyio
+async def test_a_mailbox_that_drops_every_fetch_is_still_an_outage_and_not_skipped_mail(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with imap_serving(icloud_inbox()) as standin:
+        with serving_gate(start_gate, tmp_path, "imap", standin) as gate:
+            async with agent_client(gate) as client:
+                standin.fault = "fetch_drop"
+                down = await call(client, LIST_TOOL)
+
+    assert down["error"] == "source_unavailable"
+    assert account_of(down)["status"] == "stale"
+
+
+@pytest.mark.anyio
+async def test_the_imap_account_is_served_as_its_own_kind_with_the_gateway_enforcing_read_only(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with imap_serving(icloud_inbox()) as standin:
+        with serving_gate(start_gate, tmp_path, "imap", standin) as gate:
+            async with agent_client(gate) as client:
+                accounts = await call(client, ACCOUNTS_TOOL)
+                listing = await call(client, LIST_TOOL)
+            log = gate.log.read_text(errors="replace")
+
+    for result in (accounts, listing):
+        (entry,) = result["accounts"]
+        assert (entry["source_kind"], entry["read_only_enforcement"]) == ("imap", "gateway")
+    assert {item["source_kind"] for item in listing["items"]} == {"imap"}
+    assert_no_corpus({"log": log, "listing": json.dumps(listing)})
+
+
+def test_an_imap_account_needs_a_credentials_file(tmp_path: Path) -> None:
+    added = operator(
+        tmp_path / "glovebox.db",
+        *("account", "add", ACCOUNT, "--kind", "imap", "--source", "imaps://imap.mail.me.com"),
+    )
+
+    assert added.returncode == 1 and "needs a credentials file" in added.stderr
+
+
+@pytest.mark.parametrize(
+    "url", ["imaps://imap.mail.me.com", "imaps://imap.gmail.com:993", "imap://127.0.0.1:1143"]
+)
+def test_any_imaps_server_and_the_stand_in_can_be_added(tmp_path: Path, url: str) -> None:
+    added = add_account(tmp_path, "imap", url)
+
+    assert added.returncode == 0, added.stderr
+    (line,) = operator(tmp_path / "glovebox.db", "account", "list").stdout.splitlines()
+    assert line.split("\t")[2:4] == ["imap", url]
+
+
+@pytest.mark.parametrize(
+    "url", ["imap://imap.mail.me.com", "https://imap.mail.me.com", "imaps://imap.mail.me.com/INBOX"]
+)
+def test_an_imap_source_that_would_send_the_login_in_clear_or_is_not_a_server_is_refused(
+    tmp_path: Path, url: str
+) -> None:
+    added = add_account(tmp_path, "imap", url)
+
+    assert added.returncode == 1
+
+
+def test_an_imap_source_belongs_to_the_imap_kinds_alone(tmp_path: Path) -> None:
+    added = operator(
+        tmp_path / "glovebox.db",
+        *("account", "add", "other", "--kind", "fixture_mail", "--source", "imaps://a.test"),
+    )
+
+    assert added.returncode == 1 and "imap" in added.stderr
+
+
+def test_the_stand_in_announces_a_literal_that_is_too_small_only_when_asked_to() -> None:
+    """The tests above can fail: the stand-in's mis-sized literal breaks a read that asks for
+    a range past the end of the message."""
+    with imap_serving(icloud_inbox()) as standin:
+        client = imapmail.MailClient(
+            imapmail.location_of(standin.url),
+            None,
+            imapmail.Budget(imapmail.DEFAULT_READ_DEADLINE),
+        )
+        with client:
+            client.login(USER, PASSWORD)
+            client.select_folder("INBOX", readonly=True)
+            sized: dict[Any, Any] = client.fetch([1], ["BODY.PEEK[]<0.65536>"])
+            with pytest.raises(Exception, match="unexpected response|FETCH"):
+                client.fetch([2], ["BODY.PEEK[]<0.65536>"])
+
+    assert sized[1][b"BODY[]<0>"].startswith(b"From:")

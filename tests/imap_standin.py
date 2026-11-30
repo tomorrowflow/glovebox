@@ -60,6 +60,12 @@ class Mail:
     received: datetime
     flags: set[str] = field(default_factory=set)
     internaldate: bytes | None = None  # what the server says instead of `received`
+    # A header the server adds to the message as it delivers it (iCloud's `Original-recipient`)
+    # and leaves out of the size it announces for the literal, so that more bytes follow than
+    # the literal says. It does so for a body fetch that asks for a range reaching past the end
+    # of the message and, with `unsizable`, for every body fetch of the message.
+    added_header: bytes | None = None
+    unsizable: bool = False
 
 
 def quoted(text: bytes) -> bytes:
@@ -263,12 +269,17 @@ def render_item(item: str, message: Mail, writable: bool) -> bytes:
         raise ValueError(item)  # only the whole message is served
     data = message.raw
     key = f"BODY[{section}]"
+    past_the_end = False
     if start is not None:
+        past_the_end = int(start) + int(length) > len(data)
         data = data[int(start) : int(start) + int(length)]
         key += f"<{start}>"
     if writable and not peek:
         message.flags.add("\\Seen")
-    return key.encode() + b" {%d}\r\n" % len(data) + data
+    announced = b"%s {%d}\r\n" % (key.encode(), len(data))
+    if message.added_header is not None and (past_the_end or message.unsizable):
+        return announced + message.added_header + data
+    return announced + data
 
 
 class ImapStandIn:

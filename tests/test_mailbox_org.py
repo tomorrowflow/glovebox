@@ -906,7 +906,9 @@ def test_the_whole_window_is_read_in_bounded_batches(monkeypatch: pytest.MonkeyP
 
     assert sorted(int(message.key.split(":")[1]) for message in found.messages) == list(range(1, 9))
     assert found.skipped == 0
-    assert len(standin.fetches) == 4  # four commands of two messages, not one of eight
+    # Four batches of two messages, not one of eight: each is asked for its metadata and then
+    # for its text.
+    assert len(standin.fetches) == 8
 
 
 @pytest.fixture(params=["with the clock cutting the connection", "checks between commands only"])
