@@ -575,7 +575,7 @@ def _reusable(row: Any, content_digest: str, config_digest: str) -> Classificati
     """The classification in a stored item row, if it answers for this text and configuration."""
     if row is None or (row[1], row[2]) != (content_digest, config_digest):
         return None
-    (topic, reply_needed, action_requested, deadline, item_kind, urgency) = row[3:9]
+    topic, reply_needed, action_requested, deadline, item_kind, urgency = row[3:9]
     amount, currency, proposed_times, status = row[9:13]
     if status not in STATUSES or status == "unavailable":
         return None
