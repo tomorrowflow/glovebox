@@ -29,6 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -184,18 +185,23 @@ def pin_fixture_clock() -> bool:
     return True
 
 
+def read_env_pairs() -> list[tuple[str, str]]:
+    """The KEY=VALUE lines of the env file, in order; empty when it is missing or unreadable."""
+    try:
+        lines = ENV_FILE.read_text().splitlines()
+    except (OSError, ValueError):  # missing, unreadable, or not text
+        return []
+    pairs = (line.partition("=") for line in lines if not line.lstrip().startswith("#"))
+    return [(key, value) for key, separator, value in pairs if separator]
+
+
 def read_env_file(keep_empty: bool = False) -> dict[str, str]:
-    """The KEY=VALUE lines of the env file; empty when it is missing or unreadable.
+    """The settings of the env file; empty when it is missing or unreadable.
 
     A line with an empty value sets nothing and is left out, unless `keep_empty` asks for
     it: clearing a setting then differs from never having set it.
     """
-    try:
-        lines = ENV_FILE.read_text().splitlines()
-    except (OSError, ValueError):  # missing, unreadable, or not text
-        return {}
-    pairs = (line.partition("=") for line in lines if not line.lstrip().startswith("#"))
-    return {key: value for key, separator, value in pairs if separator and (value or keep_empty)}
+    return {key: value for key, value in read_env_pairs() if value or keep_empty}
 
 
 def read_token(name: str) -> str | None:
@@ -265,18 +271,6 @@ def native_gate_port(env: Mapping[str, str]) -> int:
     return int(raw)
 
 
-def native_env() -> dict[str, str]:
-    """The environment the native services get: the process's, overridden by the env file.
-
-    The launchd daemons only have what their plists give them, so the env file is where
-    the operator sets the knobs that need no new bootstrap. A line with an empty value
-    clears the setting, even one the process environment has: the default applies again.
-    """
-    cleared = {name for name, value in read_env_file(keep_empty=True).items() if not value}
-    environment = {**os.environ, **read_env_file()}
-    return {name: value for name, value in environment.items() if name not in cleared}
-
-
 def native_publish_host(env: Mapping[str, str]) -> str:
     """The address the gate listens on: loopback, or one tailnet address, never a wildcard.
 
@@ -323,34 +317,80 @@ def venv_python() -> Path:
     return VENV / "bin" / "python"
 
 
-def service_plan(service: str) -> tuple[list[str], dict[str, str]]:
-    """The command and environment that run one native service.
+@dataclass(frozen=True)
+class NativeSettings:
+    """What one invocation read of the env file and the process environment.
 
-    The gate binds loopback unless GLOVEBOX_ENV_PUBLISH_HOST names a tailnet address,
-    and serves loopback Host headers plus exactly those in GLOVEBOX_ENV_ALLOWED_HOSTS
-    (the Mac mini keeps the gate on loopback behind tailnet-only HTTPS). The stand-ins
-    always bind loopback and are reached by their loopback ports. The gate registers
-    the test token as an issued agent token for the fixture account when it starts,
-    and keeps its database next to the seeded state, so `down` removes both.
+    The launch plan, the address `check` probes and the release fingerprint all come from
+    one of these, so they cannot disagree about the settings. Each process (this tool, the
+    `serve` loops) makes its own; they do not share one, and `serve` makes a new one for
+    every start.
     """
-    env = native_env()
-    if service == "gate":
-        host, port = native_publish_host(env), native_gate_port(env)
-        env["GLOVEBOX_HOST"] = host
-        env["GLOVEBOX_PORT"] = str(port)
-        # Only the knob counts: a setting of the gate's own in the daemon's environment is dropped.
-        env.pop("GLOVEBOX_ALLOWED_HOSTS", None)
-        if allowed := native_allowed_hosts(env, host, port):
-            env["GLOVEBOX_ALLOWED_HOSTS"] = ",".join(allowed)
-        env["GLOVEBOX_DB"] = str(SEED_STATE.parent / "glovebox.db")
-        if TOKEN_VAR in env:
-            env["GLOVEBOX_FIXTURE_TOKEN"] = env[TOKEN_VAR]
-        for name, port in STANDIN_VARS.items():
-            env[name] = f"http://127.0.0.1:{port}"
-        return [str(VENV / "bin" / "glovebox"), "serve", "--bootstrap-fixture"], env
-    env["STANDINS_HOST"] = "127.0.0.1"
-    env["STANDINS_STATE"] = str(SEED_STATE)
-    return [str(venv_python()), str(REPO / "deploy" / "standins" / "standins.py")], env
+
+    # Every setting of the env file; a cleared one (`KEY=`) has an empty value, which
+    # differs from a setting that is not there.
+    declared: Mapping[str, str]
+    # What the native services get: the process's environment, overridden by the env file.
+    # The launchd daemons only have what their plists give them, so the env file is where
+    # the operator sets the knobs that need no new bootstrap. A cleared setting is gone
+    # even if the process environment has it: the default applies again.
+    environment: Mapping[str, str]
+    # The token `check` sends: the process environment first, then the env file.
+    token: str | None
+
+    @property
+    def gate_url(self) -> str:
+        """Where the gate listens, as the local probe reaches it."""
+        host, port = native_publish_host(self.environment), native_gate_port(self.environment)
+        return f"http://{authority(host, port)}{GATE_PATH}"
+
+    def plan(self, service: str) -> tuple[list[str], dict[str, str]]:
+        """The command and environment that run one native service.
+
+        The gate binds loopback unless GLOVEBOX_ENV_PUBLISH_HOST names a tailnet address,
+        and serves loopback Host headers plus exactly those in GLOVEBOX_ENV_ALLOWED_HOSTS
+        (the Mac mini keeps the gate on loopback behind tailnet-only HTTPS). The stand-ins
+        always bind loopback and are reached by their loopback ports. The gate registers
+        the test token as an issued agent token for the fixture account when it starts,
+        and keeps its database next to the seeded state, so `down` removes both.
+        """
+        env = dict(self.environment)
+        if service == "gate":
+            host, port = native_publish_host(env), native_gate_port(env)
+            env["GLOVEBOX_HOST"] = host
+            env["GLOVEBOX_PORT"] = str(port)
+            # Only the knob counts: the gate's own setting in the daemon's environment is dropped.
+            env.pop("GLOVEBOX_ALLOWED_HOSTS", None)
+            if allowed := native_allowed_hosts(env, host, port):
+                env["GLOVEBOX_ALLOWED_HOSTS"] = ",".join(allowed)
+            env["GLOVEBOX_DB"] = str(SEED_STATE.parent / "glovebox.db")
+            if TOKEN_VAR in env:
+                env["GLOVEBOX_FIXTURE_TOKEN"] = env[TOKEN_VAR]
+            for name, port in STANDIN_VARS.items():
+                env[name] = f"http://127.0.0.1:{port}"
+            return [str(VENV / "bin" / "glovebox"), "serve", "--bootstrap-fixture"], env
+        env["STANDINS_HOST"] = "127.0.0.1"
+        env["STANDINS_STATE"] = str(SEED_STATE)
+        return [str(venv_python()), str(REPO / "deploy" / "standins" / "standins.py")], env
+
+
+def resolve_native_settings() -> NativeSettings:
+    """Read the env file once and resolve the native settings from it."""
+    pairs = read_env_pairs()
+    declared = dict(pairs)
+    values = {name: value for name, value in pairs if value}
+    cleared = {name for name, value in declared.items() if not value}
+    environment = {**os.environ, **values}
+    return NativeSettings(
+        declared=declared,
+        environment={name: value for name, value in environment.items() if name not in cleared},
+        token=os.environ.get(TOKEN_VAR) or values.get(TOKEN_VAR),
+    )
+
+
+def service_plan(service: str) -> tuple[list[str], dict[str, str]]:
+    """The command and environment that run one native service, from a fresh read."""
+    return resolve_native_settings().plan(service)
 
 
 def dependency_digest() -> str:
@@ -360,22 +400,22 @@ def dependency_digest() -> str:
     return digest.hexdigest()
 
 
-def gate_settings_digest() -> str:
+def gate_settings_digest(settings: NativeSettings) -> str:
     """Changes when the env file changes, or the address, port or allowed hosts of the gate do.
 
     The env file reaches the gate whole (the token it registers, the pinned clock and the
     knobs), and the three computed settings also follow the process environment.
     """
-    _, environment = service_plan("gate")
+    _, environment = settings.plan("gate")
     digest = hashlib.sha256()
-    for name, value in sorted(read_env_file(keep_empty=True).items()):
+    for name, value in sorted(settings.declared.items()):
         digest.update(f"{name}={value}\n".encode())
     for name in GATE_SETTINGS:
         digest.update(f"{name}={environment.get(name, '')}\n".encode())
     return digest.hexdigest()
 
 
-def release_fingerprint() -> str:
+def release_fingerprint(settings: NativeSettings) -> str:
     """Changes when the commit, the pinned dependencies or the gate's settings change.
 
     `serve` restarts a service only when the wanted release changes, so a setting that
@@ -384,7 +424,7 @@ def release_fingerprint() -> str:
     value, so the token and the hosts stay out of the desired file and the pid files.
     """
     head = git("rev-parse", "HEAD").stdout.strip() or "nogit"
-    return f"{head}-{dependency_digest()[:12]}-{gate_settings_digest()[:12]}"
+    return f"{head}-{dependency_digest()[:12]}-{gate_settings_digest(settings)[:12]}"
 
 
 def install_dependencies() -> bool:
@@ -463,14 +503,9 @@ def native_standins_status() -> str:
     return "missing" if outcomes == {"unreachable"} else "unhealthy"
 
 
-def native_gate_url() -> str:
-    env = native_env()
-    return f"http://{authority(native_publish_host(env), native_gate_port(env))}{GATE_PATH}"
-
-
-def native_status() -> tuple[str, str]:
+def native_status(settings: NativeSettings) -> tuple[str, str]:
     """The gate's status word, probed where it listens, and the stand-ins', over loopback."""
-    return probe_gate(native_gate_url(), read_token(TOKEN_VAR)), native_standins_status()
+    return probe_gate(settings.gate_url, settings.token), native_standins_status()
 
 
 def native_seed() -> bool:
@@ -484,15 +519,16 @@ def native_up() -> int:
     if sys.version_info < MIN_PYTHON:
         print("up: python 3.12 or newer is required")
         return 1
-    service_plan("gate")  # refuses a bad publish host or allowed host before anything changes
+    settings = resolve_native_settings()
+    settings.plan("gate")  # refuses a bad publish host or allowed host before anything changes
     if not install_dependencies() or not native_seed():
         return 1
-    wanted = f"up {release_fingerprint()}"
+    wanted = f"up {release_fingerprint(settings)}"
     write_desired(wanted)
     deadline = time.monotonic() + NATIVE_WAIT_SECONDS
     # Healthy is not enough: an old release answering is not the one just asked for.
     while any(running_release(service) != wanted for service in STACK_SERVICES) or (
-        native_status() != ("ok", "ok")
+        native_status(settings) != ("ok", "ok")
     ):
         if time.monotonic() > deadline:
             alive = any(pid_alive(pid_file(service)) for service in STACK_SERVICES)
@@ -838,11 +874,14 @@ def command_check(args: argparse.Namespace) -> int:
         gate = probe_gate(gate_url(args.url), os.environ.get(args.token_env))
     else:
         tier = resolve_tier(args.tier)
-        token = read_token(TOKEN_VAR)
+        url: str | None
         if backend(tier) == "native":
-            url = native_gate_url()
-            gate, standins = native_status()
+            settings = resolve_native_settings()
+            token = settings.token
+            url = settings.gate_url
+            gate, standins = native_status(settings)
         else:
+            token = read_token(TOKEN_VAR)
             status = stack_status(tier)
             standins = status["standins"]
             url = local_gate_url(tier)
