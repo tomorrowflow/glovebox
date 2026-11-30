@@ -29,6 +29,10 @@ from glovebox.credentials import Secret, read_credentials
 ReadStatus = Literal["read", "unread", "unknown"]
 MAILBOX_ORG_KIND: Final = "mailbox_org_mail"
 MAILBOX_ORG_CALENDAR_KIND: Final = "mailbox_org_calendar"
+CALDAV_KIND: Final = "caldav"
+# The kinds read by the CalDAV reader (`glovebox.davcalendar`): one implementation under two
+# names, `caldav` for any server and `mailbox_org_calendar` for mailbox.org's.
+CALDAV_KINDS: Final = (MAILBOX_ORG_CALENDAR_KIND, CALDAV_KIND)
 SourceKind = Literal[
     "fixture_mail",
     "fixture_messenger",
@@ -40,6 +44,7 @@ SourceKind = Literal[
     "o365_calendar",
     "mailbox_org_mail",
     "mailbox_org_calendar",
+    "caldav",
 ]
 # Who stops a write to the source. `provider`: the access method cannot write at all, so the
 # gate could not write if it tried. `gateway`: the access method could write and the gate has
@@ -55,9 +60,7 @@ SyncStatus = Literal["current", "stale", "incomplete", "blocked"]
 SOURCE_KINDS: tuple[str, ...] = get_args(SourceKind)
 # The kinds whose account is a calendar, read by the calendar tools; every other kind is
 # mail or messenger items, read by the item tools.
-CALENDAR_KINDS: frozenset[str] = frozenset(
-    {"fixture_calendar", "o365_calendar", MAILBOX_ORG_CALENDAR_KIND}
-)
+CALENDAR_KINDS: frozenset[str] = frozenset({"fixture_calendar", "o365_calendar", *CALDAV_KINDS})
 READ_ONLY_ENFORCEMENT: dict[str, ReadOnlyEnforcement] = {
     **dict.fromkeys(SOURCE_KINDS, "gateway"),
     "o365_mail": "provider",
@@ -67,7 +70,7 @@ READ_ONLY_ENFORCEMENT: dict[str, ReadOnlyEnforcement] = {
 # local file, or a stand-in that asks for none) and the Signal source (a bridge on this host,
 # or the stand-in) need none.
 CREDENTIALS_REQUIRED: frozenset[str] = frozenset(
-    {"o365_mail", "o365_calendar", MAILBOX_ORG_KIND, MAILBOX_ORG_CALENDAR_KIND}
+    {"o365_mail", "o365_calendar", MAILBOX_ORG_KIND, *CALDAV_KINDS}
 )
 HTTP_SCHEMES = ("http", "https")
 IMAP_SCHEMES = ("imap", "imaps")

@@ -27,8 +27,8 @@ from glovebox.fields import BusyStatus
 from glovebox.formats import LOOK_AHEAD_DAYS
 from glovebox.imapmail import DEFAULT_READ_DEADLINE
 from glovebox.sources import (
+    CALDAV_KINDS,
     CALENDAR_KINDS,
-    MAILBOX_ORG_CALENDAR_KIND,
     DocumentReader,
     SourceBlocked,
     SourceError,
@@ -145,7 +145,7 @@ def open_calendar(
 ) -> CalendarSource:
     """The adapter for one calendar account, once its credentials file has passed the mode check.
 
-    `read_deadline` is the time one read of a mailbox.org calendar may take.
+    `read_deadline` is the time one read of a CalDAV calendar may take.
     Raises CredentialsError, which carries no detail, if the file cannot be used.
     """
     if kind == "o365_calendar":
@@ -156,14 +156,14 @@ def open_calendar(
     secret = read_credentials(credentials) if credentials is not None else None
     if kind not in CALENDAR_KINDS:
         raise SourceError
-    if kind == MAILBOX_ORG_CALENDAR_KIND:
+    if kind in CALDAV_KINDS:
         if secret is None:
             raise SourceBlocked
         # Imported late: the CalDAV adapter imports this module, and iCalendar parsing loads
         # only for an account that needs it.
-        from glovebox.davcalendar import MailboxOrgCalendarSource
+        from glovebox.davcalendar import CalDavCalendarSource
 
-        return MailboxOrgCalendarSource(location, secret, read_deadline)
+        return CalDavCalendarSource(kind, location, secret, read_deadline)
     is_url = urlsplit(location).scheme in ("http", "https")
     return FixtureCalendarSource(location if is_url else Path(location))
 

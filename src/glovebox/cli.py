@@ -20,9 +20,9 @@ from glovebox.config import ConfigError, Settings
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
 from glovebox.sources import (
     BEARER_KINDS,
+    CALDAV_KINDS,
     HTTP_SCHEMES,
     IMAP_SCHEMES,
-    MAILBOX_ORG_CALENDAR_KIND,
     MAILBOX_ORG_KIND,
     SOURCE_KINDS,
     bridge_problem,
@@ -159,7 +159,7 @@ def _account(args: argparse.Namespace, access: Access, out: TextIO) -> int:
                 raise AccessError(problem)
         elif urlsplit(source).scheme in IMAP_SCHEMES:
             raise AccessError(f"an IMAP source is for the {MAILBOX_ORG_KIND} kind")
-        if args.kind == MAILBOX_ORG_CALENDAR_KIND:
+        if args.kind in CALDAV_KINDS:
             problem = davcalendar.location_problem(source)
             if problem is None and secret is not None:
                 problem = davcalendar.login_problem(imapmail.login_of(secret))

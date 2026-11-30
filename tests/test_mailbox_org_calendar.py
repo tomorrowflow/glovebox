@@ -1,15 +1,18 @@
-"""Acceptance tests of the read-only mailbox.org calendar source (ADR 0003, 0004, 0006).
+"""Acceptance tests of the read-only CalDAV calendar sources (ADR 0003, 0004, 0006).
 
 Everything goes through MCP tool calls from a real client against a running gate whose
 `mailbox_org_calendar` account reads a CalDAV stand-in (`tests/caldav_standin.py`) over a real
 socket. The stand-in records every request it receives and notices a client that writes, so
 "reading changes nothing" is a fact about requests and about the calendar, not a promise.
 What mailbox.org itself does is checked by the operator (docs/mailbox-org-calendar.md).
+The generic `caldav` kind is the same reader under another name (docs/caldav.md): every test
+here runs once for each of the two kinds.
 """
 
 import http.client
 import json
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -23,7 +26,7 @@ import pytest
 
 from glovebox.access import Access
 from glovebox.credentials import Secret
-from glovebox.davcalendar import READ_METHODS, MailboxOrgCalendarSource, _connect, _Shutdown
+from glovebox.davcalendar import READ_METHODS, CalDavCalendarSource, _connect, _Shutdown
 from glovebox.sources import SourceError
 from tests.caldav_standin import (
     HOME,
@@ -55,7 +58,8 @@ from tests.test_gate import storage_files
 from tests.test_queries import call
 
 ACCOUNT = "cal"
-KIND = "mailbox_org_calendar"
+KIND = "mailbox_org_calendar"  # the kind under test; `use_each_kind` sets it for every test
+KINDS = ["mailbox_org_calendar", "caldav"]
 LOGIN = f"{USER}\n{PASSWORD}\n"
 FIRST_SYNC = "2026-01-10T12:00Z"
 DEADLINE_VAR = "GLOVEBOX_MAILBOX_READ_DEADLINE_SECONDS"
@@ -75,6 +79,11 @@ OUTAGES = [
     "foreign_principal",
 ]
 BLOCKS = ["unauthorized", "forbidden"]
+
+
+@pytest.fixture(autouse=True, params=KINDS)
+def use_each_kind(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "KIND", request.param)
 
 
 def week() -> str:
@@ -443,13 +452,13 @@ def test_a_request_after_the_deadline_is_not_sent_and_an_answer_after_it_is_not_
     """Below the seam on purpose: the clock is one the test sets, not the gate's."""
     now = datetime(2026, 1, 10, 12, tzinfo=UTC)
     with caldav_serving([week()]) as standin:
-        late = MailboxOrgCalendarSource(standin.url, Secret(LOGIN), timedelta(seconds=-1))
+        late = CalDavCalendarSource(KIND, standin.url, Secret(LOGIN), timedelta(seconds=-1))
         with pytest.raises(SourceError):
             late.fetch_events(now)
         assert standin.requests == []
 
         standin.fault = "slow_headers"
-        slow = MailboxOrgCalendarSource(standin.url, Secret(LOGIN), timedelta(seconds=0.3))
+        slow = CalDavCalendarSource(KIND, standin.url, Secret(LOGIN), timedelta(seconds=0.3))
         started = time.monotonic()
         with pytest.raises(SourceError):
             slow.fetch_events(now)
@@ -742,7 +751,15 @@ def test_a_mailbox_org_calendar_account_needs_a_credentials_file(tmp_path: Path)
     assert added.returncode == 1 and "needs a credentials file" in added.stderr
 
 
-@pytest.mark.parametrize("url", ["https://dav.mailbox.org", "http://127.0.0.1:9102"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://dav.mailbox.org",
+        "http://127.0.0.1:9102",
+        "https://synology.example.net:5001/caldav.php/",
+        "https://cloud.example.net/remote.php/dav",
+    ],
+)
 def test_the_documented_source_and_the_stand_in_can_be_added(tmp_path: Path, url: str) -> None:
     added = add_account(tmp_path, url)
 

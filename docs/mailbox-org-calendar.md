@@ -1,5 +1,7 @@
 # Source: mailbox.org calendar
 
+The same reader serves any CalDAV server under the kind `caldav` (Synology, Nextcloud, ...): see `docs/caldav.md`. Everything below about the reader holds for both kinds.
+
 The `mailbox_org_calendar` source serves the operator's mailbox.org calendar to the calendar tools (`get_availability`, `list_events`, `list_overlaps`): busy and free windows, overlaps and upcoming event times for the 90-day look-ahead, never changing the calendar (ADR 0003, ticket 15). It is implemented and tested against a CalDAV server stand-in (`tests/caldav_standin.py`). **It has not been run against a real mailbox.org account: that is the operator's acceptance run below, and until it passes the source is not delivered** (ADR 0003: a stand-in never counts as delivering a source). The stand-in exists only in the test suite; the throwaway and test stacks' `mailbox-calendar` stand-in serves a JSON fixture document, which only the `fixture_calendar` kind reads, so that stack does not exercise this source.
 
 ## The access method, and why
