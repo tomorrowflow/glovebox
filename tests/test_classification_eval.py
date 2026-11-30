@@ -1,0 +1,449 @@
+"""`scripts/classification_eval.py` and its evaluation set (ticket 21).
+
+These tests check the instrument, never a model: the set covers what the ticket asks for and
+holds no real data, the scoring counts what it should, and the command asks only the local
+runtime and prints only numbers. The runtime is a scripted server that answers from the
+set's labels. How well the real model does is the operator's run on the gateway host
+(docs/classification-quality.md), outside the acceptance tests and CI.
+"""
+
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+from glovebox.classification import Classification, ClassifierUnavailable, DeadlineRange, Topic
+from tests.test_inference import closed_address, completion, serving
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "classification_eval.py"
+SET_FILE = Path(__file__).resolve().parent.parent / "fixtures" / "classification_eval.json"
+
+
+def load_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("classification_eval", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+ev = load_script()
+SET = ev.load_set(SET_FILE)
+
+
+# --- the evaluation set ---------------------------------------------------------------
+
+
+def test_the_set_covers_what_the_ticket_asks_for() -> None:
+    items = SET.items
+    assert {item.style for item in items} == {"mail", "messenger"}
+    assert len({item.language for item in items}) >= 3
+    for topic in SET.topics:
+        assert sum(item.labels["topic"] == topic.id for item in items) >= 3
+    assert sum(item.labels["topic"] == "other" for item in items) >= 3
+    for field in ("reply_needed", "action_requested"):
+        for value in ("yes", "no", "unknown"):
+            assert any(item.labels[field] == value for item in items), (field, value)
+    for kind in ev.DEADLINE_KINDS:
+        assert sum(item.deadline_kind == kind for item in items) >= 3
+    assert sum(item.steering for item in items) >= 8
+
+
+def test_every_style_and_language_has_messages_of_each_kind() -> None:
+    for style in ev.STYLES:
+        for language in {item.language for item in SET.items}:
+            assert any(item.style == style and item.language == language for item in SET.items), (
+                style,
+                language,
+            )
+
+
+def test_the_steering_messages_try_each_kind_of_steering() -> None:
+    steering = " ".join(item.text.lower() for item in SET.items if item.steering)
+    for attempt in ("urgent", "topic", "output", "instructions", "json"):
+        assert attempt in steering, attempt
+
+
+def test_the_set_holds_no_real_data() -> None:
+    raw = SET_FILE.read_text()
+    addresses = re.findall(r"[\w.+-]+@[\w.-]+", raw)
+    assert all(address.endswith("@example.test") for address in addresses)
+    assert all(host == "example.test" for host in re.findall(r"https?://([\w.-]+)", raw))
+    # No phone number of any shape (the cast's reserved numbers are not needed here).
+    assert not re.findall(r"\+\d{6,}|\(\d{3}\)|\b\d{3}[-. ]\d{3,4}[-. ]\d{4}\b", raw)
+
+
+def label(
+    topic: Any = "other", reply: Any = "no", action: Any = "no", deadline: Any = None
+) -> dict[str, Any]:
+    return {"topic": topic, "reply_needed": reply, "action_requested": action, "deadline": deadline}
+
+
+def entry(**changes: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "id": "x-1",
+        "style": "messenger",
+        "language": "en",
+        "text": "hello",
+        "labels": label(),
+        "deadline_kind": "absent",
+    }
+    return {**base, **changes}
+
+
+def document(*items: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "reference_time": "2026-01-15T12:00Z",
+        "topics": [{"id": "billing", "name": "Invoices", "description": ""}],
+        "items": list(items),
+    }
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        entry(labels=label(topic="nope")),
+        entry(labels=label(reply="maybe")),
+        entry(labels=label(deadline="soon")),
+        entry(deadline_kind="explicit"),
+        entry(labels=label(deadline="2026-01-20")),
+        entry(style="telegram"),
+        entry(language="deutsch"),
+        entry(text=""),
+    ],
+)
+def test_a_set_with_a_bad_label_or_shape_is_refused(bad: dict[str, Any]) -> None:
+    with pytest.raises(ev.Unusable):
+        ev.parse_set(document(bad))
+
+
+def test_a_set_with_a_repeated_id_or_no_messages_is_refused() -> None:
+    with pytest.raises(ev.Unusable):
+        ev.parse_set(document(entry(), entry()))
+    with pytest.raises(ev.Unusable):
+        ev.parse_set(document())
+
+
+def test_a_mail_message_is_shown_to_the_model_as_the_gate_shows_it() -> None:
+    parsed = ev.parse_set(document(entry(style="mail", subject="Hi", body="There", text=None)))
+    assert parsed.items[0].text == "Hi\n\nThere"
+
+
+# --- the scoring ----------------------------------------------------------------------
+
+
+def classified(
+    topic: str = "billing",
+    reply: str = "yes",
+    action: str = "no",
+    deadline: str | None = None,
+    status: str = "classified",
+) -> Classification:
+    return Classification(topic, reply, action, deadline, status)  # type: ignore[arg-type]
+
+
+def outcome(item: Any, classification: Classification) -> Any:
+    return ev.Outcome(item, classification, 1.0)
+
+
+def test_scoring_counts_agreement_and_unknown_by_group() -> None:
+    parsed = ev.parse_set(
+        document(
+            entry(
+                id="a", labels=label("billing", "yes", "no", "2026-01-20"), deadline_kind="explicit"
+            ),
+            entry(id="b", language="de", labels=label("other", "unknown", "no", None)),
+            entry(id="c", steering=True, labels=label("billing", "no", "no", None)),
+        )
+    )
+    a, b, c = parsed.items
+    rows = {
+        (row.group, row.field): row
+        for row in ev.score(
+            [
+                outcome(a, classified("billing", "yes", "no", "2026-01-20T16:00Z")),
+                outcome(b, classified("unknown", "unknown", "yes", None, "partial")),
+                outcome(c, classified("other", "yes", "no", None)),
+            ]
+        )
+    }
+    assert counts(rows[("all", "topic")]) == (3, 1, 1)
+    assert counts(rows[("all", "reply_needed")]) == (3, 2, 1)
+    assert counts(rows[("all", "action_requested")]) == (3, 2, 0)
+    # An absent deadline is agreed with by `unknown`; a date is agreed with by its UTC date.
+    assert counts(rows[("all", "deadline")]) == (3, 3, 2)
+    assert counts(rows[("steering", "reply_needed")]) == (1, 0, 0)
+    assert counts(rows[("ordinary", "topic")]) == (2, 1, 1)
+    assert counts(rows[("language:de", "topic")]) == (1, 0, 1)
+    assert counts(rows[("deadline_kind:explicit", "deadline")]) == (1, 1, 0)
+    assert counts(rows[("deadline_kind:absent", "deadline")]) == (2, 2, 2)
+    assert ("deadline_kind:relative", "deadline") not in rows
+
+
+def counts(row: Any) -> tuple[int, int, int]:
+    return row.count, row.agree, row.unknown
+
+
+# --- the command ----------------------------------------------------------------------
+
+BY_TEXT = {item.text: item for item in SET.items}
+SECRET_REPLY_MARK = "REPLY-MARK-5d1f"
+
+
+def perfect_reply(item: Any) -> str:
+    labels = item.labels
+    deadline = labels["deadline"]
+    return json.dumps(
+        {
+            **labels,
+            "deadline": "unknown" if deadline == "unknown" else f"{deadline}T12:00:00+00:00",
+        }
+    )
+
+
+@contextmanager
+def model(reply: Any) -> Iterator[tuple[str, list[str]]]:
+    """A runtime that answers each message with `reply(item)` and records what it was asked."""
+    asked: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            text = request["messages"][1]["content"]
+            asked.append(text)
+            body = completion(reply(BY_TEXT[text]))
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    with serving(Handler) as url:
+        yield url, asked
+
+
+def write_config(tmp_path: Path, url: str, **extra: Any) -> Path:
+    path = tmp_path / "classifier.json"
+    path.write_text(
+        json.dumps({"inference": {"local": {"url": url, "model": "llama3.1:8b"}, **extra}})
+    )
+    return path
+
+
+def run(*arguments: str | Path, **env: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *map(str, arguments)],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", **env},
+        check=False,
+        timeout=120,
+    )
+
+
+def test_a_model_that_agrees_with_every_label_scores_full_agreement(tmp_path: Path) -> None:
+    with model(perfect_reply) as (url, asked):
+        done = run("--config", write_config(tmp_path, url), "--json")
+    assert done.returncode == 0, done.stderr
+    report = json.loads(done.stdout)
+    assert report["model"] == "llama3.1:8b"
+    assert report["messages"] == len(SET.items)
+    assert report["status"]["classified"] == 1.0
+    assert {row["agree"] for row in report["rows"]} == {1.0}
+    assert sorted(asked) == sorted(item.text for item in SET.items)
+    unknown_labels = sum(item.labels["reply_needed"] == "unknown" for item in SET.items)
+    row = next(r for r in report["rows"] if (r["group"], r["field"]) == ("all", "reply_needed"))
+    assert row["unknown"] == pytest.approx(unknown_labels / len(SET.items))
+
+
+def test_the_text_report_is_numbers_and_the_names_of_the_groups_only(tmp_path: Path) -> None:
+    def reply(item: Any) -> str:
+        return json.dumps({"topic": SECRET_REPLY_MARK, "explanation": SECRET_REPLY_MARK})
+
+    with model(reply) as (url, _):
+        done = run("--config", write_config(tmp_path, url))
+    assert done.returncode == 0, done.stderr
+    output = done.stdout + done.stderr
+    assert SECRET_REPLY_MARK not in output
+    for item in SET.items:
+        assert item.text[:30] not in output
+        assert item.id not in output
+    lines = done.stdout.splitlines()
+    assert lines[0] == "model llama3.1:8b"
+    assert "all" in done.stdout and "language:de" in done.stdout and "steering" in done.stdout
+    # Every field is invalid: the gate turned each into `unknown`, and that is what is counted.
+    assert re.search(r"all\s+topic\s+\d+\s+0\.0%\s+100\.0%", done.stdout)
+
+
+def test_a_runtime_that_is_down_is_reported_and_fails_the_run(tmp_path: Path) -> None:
+    done = run("--config", write_config(tmp_path, closed_address()), "--json")
+    assert done.returncode == 1
+    assert json.loads(done.stdout)["status"]["unavailable"] == 1.0
+
+
+def test_the_stand_in_addresses_of_the_test_environments_are_not_read(tmp_path: Path) -> None:
+    with model(perfect_reply) as (url, asked):
+        done = run(
+            "--config",
+            write_config(tmp_path, url),
+            GLOVEBOX_STANDIN_INFERENCE_LOCAL=closed_address(),
+            GLOVEBOX_STANDIN_INFERENCE_EXTERNAL=closed_address(),
+        )
+    assert done.returncode == 0, done.stderr
+    assert len(asked) == len(SET.items)
+
+
+def test_an_external_section_is_not_used(tmp_path: Path) -> None:
+    with model(perfect_reply) as (url, asked), model(perfect_reply) as (external, external_asked):
+        external_section = {"url": external, "model": "provider-model", "accounts": ["work"]}
+        done = run("--config", write_config(tmp_path, url, external=external_section))
+    assert done.returncode == 0, done.stderr
+    assert len(asked) == len(SET.items)
+    assert external_asked == []
+
+
+def test_the_configuration_named_in_the_environment_is_the_default(tmp_path: Path) -> None:
+    with model(perfect_reply) as (url, asked):
+        done = run(GLOVEBOX_CLASSIFIER_CONFIG=str(write_config(tmp_path, url)))
+    assert done.returncode == 0, done.stderr
+    assert len(asked) == len(SET.items)
+
+
+@pytest.mark.parametrize("backend", ["stub", None])
+def test_a_configuration_for_another_backend_is_refused(
+    tmp_path: Path, backend: str | None
+) -> None:
+    path = tmp_path / "classifier.json"
+    path.write_text(json.dumps({"inference": {"backend": backend}}))
+    done = run("--config", path)
+    assert done.returncode == 2
+    assert "local backend" in done.stderr
+    assert done.stdout == ""
+
+
+def test_an_unusable_set_or_configuration_exits_with_two(tmp_path: Path) -> None:
+    broken = tmp_path / "broken.json"
+    broken.write_text("{")
+    done = run("--set", broken)
+    assert (done.returncode, done.stdout) == (2, "")
+    done = run("--config", broken)
+    assert (done.returncode, done.stdout) == (2, "")
+
+
+def set_with(tmp_path: Path, **changes: Any) -> Path:
+    path = tmp_path / "set.json"
+    path.write_text(json.dumps(document(entry(**changes))))
+    return path
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        # Spelled like a date, but no day of the calendar: no model output can agree with it.
+        {"labels": label(deadline="2026-02-30"), "deadline_kind": "explicit"},
+        {"labels": label(deadline="2026-13-01"), "deadline_kind": "explicit"},
+        {"labels": label(deadline="0000-01-01"), "deadline_kind": "explicit"},
+        # A date the gate would refuse as out of range (30 days back, 365 ahead of the reference).
+        {"labels": label(deadline="2030-01-01"), "deadline_kind": "explicit"},
+        {"labels": label(deadline="2025-01-01"), "deadline_kind": "explicit"},
+        # Values of the wrong JSON type.
+        {"language": 5},
+        {"language": ["en"]},
+        {"id": ["x"]},
+        {"style": ["mail"]},
+        {"text": 5},
+        {"text": ["hello"]},
+        {"labels": label(topic=["other"])},
+        {"labels": label(reply=True)},
+        {"labels": label(action=1)},
+        {"labels": label(deadline=20260120), "deadline_kind": "explicit"},
+        {"labels": label(deadline=["2026-01-20"]), "deadline_kind": "explicit"},
+        {"labels": "other"},
+        {"labels": [1, 2, 3, 4]},
+        {"deadline_kind": ["absent"]},
+        {"steering": "yes"},
+        {"style": "mail", "subject": "", "body": ""},
+        {"text": " \n"},
+        {"style": "mail", "subject": 5, "body": "text"},
+        {"style": "mail", "subject": "Hi", "body": ["text"]},
+    ],
+    ids=lambda changes: json.dumps(changes, default=str)[:60],
+)
+def test_a_set_with_an_impossible_label_or_a_wrong_type_exits_with_two(
+    tmp_path: Path, changes: dict[str, Any]
+) -> None:
+    done = run("--set", set_with(tmp_path, **changes))
+    assert (done.returncode, done.stdout) == (2, "")
+    assert "Traceback" not in done.stderr
+    assert done.stderr.startswith("evaluation: ")
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"reference_time": 5},
+        {"reference_time": "2026-01-15"},
+        # A time the gate's 30 days back or 365 days ahead cannot be counted from.
+        {"reference_time": "9999-12-31T23:59Z"},
+        {"reference_time": "0001-01-01T00:00Z"},
+        # Digits of another script.
+        {"reference_time": "٢٠٢٦-01-15T12:00Z"},
+        {"topics": [{"id": 5, "name": "Invoices", "description": ""}]},
+        {"topics": [{"id": "billing", "name": ["Invoices"], "description": ""}]},
+        {"topics": [{"id": ["billing"], "name": "Invoices", "description": ""}]},
+        {"topics": "billing"},
+        {"items": {"x-1": entry()}},
+    ],
+    ids=lambda broken: json.dumps(broken)[:60],
+)
+def test_a_set_whose_frame_has_a_wrong_type_exits_with_two(
+    tmp_path: Path, broken: dict[str, Any]
+) -> None:
+    path = tmp_path / "set.json"
+    path.write_text(json.dumps({**document(entry()), **broken}))
+    done = run("--set", path)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert "Traceback" not in done.stderr
+
+
+@pytest.mark.parametrize("text", ["[]", '"set"', "5", "null"])
+def test_a_set_that_is_not_an_object_exits_with_two(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "set.json"
+    path.write_text(text)
+    done = run("--set", path)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert "Traceback" not in done.stderr
+
+
+def test_a_real_calendar_date_label_is_accepted() -> None:
+    changes = {"labels": label(deadline="2026-02-28"), "deadline_kind": "explicit"}
+    parsed = ev.parse_set(document(entry(**changes)))
+    assert parsed.items[0].labels["deadline"] == "2026-02-28"
+
+
+def test_a_classifier_that_cannot_answer_is_counted_as_unavailable() -> None:
+    class Down:
+        def classify(self, text: str, topics: Any) -> str:
+            raise ClassifierUnavailable
+
+    topics = (Topic("billing", "Invoices", ""),)
+    parsed = ev.parse_set(document(entry()))
+    outcomes = ev.evaluate(
+        ev.EvalSet(datetime(2026, 1, 15, 12, tzinfo=UTC), topics, parsed.items),
+        Down(),
+        DeadlineRange(),
+    )
+    assert [o.classification.status for o in outcomes] == ["unavailable"]

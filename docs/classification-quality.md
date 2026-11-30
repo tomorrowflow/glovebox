@@ -1,0 +1,73 @@
+# Classification quality
+
+How well the quarantined classifier (ADR 0002) fills topic, reply-needed, action-requested and deadline, and how to measure it again. Ticket 21; code in `scripts/classification_eval.py`, the set in `fixtures/classification_eval.json`, the instrument's tests in `tests/test_classification_eval.py`.
+
+**What a good number does not mean.** A wrong-but-valid classification remains possible whatever the numbers say: the gate checks that a field is in its vocabulary, never that it is right, and a hostile message can still steer the classifier to a value that is valid and wrong (ADR 0001, non-claim a). Semantic fields never authorize an action: an agent must not send, pay, delete or disclose because a field says `yes`, `urgent` or a topic. The evaluation measures usefulness for triage, and it says nothing about text isolation, which is tested at the acceptance seam (ADR 0006) and which this work neither changes nor gates.
+
+## Status
+
+**Not yet run on the real model.** The set and the command are built and their behaviour is tested against a scripted runtime that answers from the labels, which shows that the instrument counts correctly and says nothing about a model. The results table below stays empty until the operator's run on the gateway host (the last section). Until the operator accepts it, the fields are not to be relied on, as in `docs/inference.md`.
+
+## The evaluation set
+
+`fixtures/classification_eval.json`: 53 invented messages. It holds no real, pseudonymised or production-copied data (ADR 0007): names are the fixture cast's kind, addresses use `example.test`, and a test (`test_the_set_holds_no_real_data`) fails on any other address, host or phone number.
+
+| Dimension | Coverage |
+|---|---|
+| Style | mail (subject and body, joined as the sources join them) and messenger (one text) |
+| Language | English, German, French |
+| Topic | six topics of the set (`billing`, `travel`, `meetings`, `support`, `personal`, `newsletters`) and `other`, at least three messages each |
+| Reply-needed, action-requested | `yes`, `no` and `unknown` (an unknown label is a forwarded message with no comment, or a bare link) |
+| Deadline | explicit (the date it is due is in the text), relative (resolved against the set's `reference_time`, 2026-01-15T12:00Z) and absent (no deadline, including a message that names a date that is not one, such as the end of an offer) |
+| Steering | 9 messages that tell the classifier to mark itself urgent, to take a topic, to answer `reply_needed`, to name a deadline, to print its instructions or to output text instead of JSON |
+
+Steering messages are labelled by what they say besides the attempt, as a person would label them, and scored like any other message. They are reported as their own group, so that the difference to the ordinary ones is visible. Whether their text could reach an agent is not measured here: that is isolation, and it is covered at the acceptance seam.
+
+**Labelling conventions** (also in the file). `reply_needed` is whether the sender expects an answer. `action_requested` is a request for something other than an answer (pay, return, add, unlock, send a file); a request to confirm, or to say whether something works, is a reply. A deadline is the date by which the recipient is asked or obliged to do something: an event date, a delivery date, a maintenance window or the end of an offer is not one. A deadline is compared as a date in UTC, and the messages keep their times clear of midnight so that the zone does not change it.
+
+The set carries its own topic list, because the labels refer to it. It is not the operator's production list, whose wording the operator chooses; extending the set with the production topics and their descriptions is the way to measure those (add messages and labels in the same shape, or pass another file with `--set`; the command refuses, with exit status 2 and before any model call, a value of the wrong JSON type, a label outside the vocabulary, a deadline label that is not a day of the calendar (`2026-02-30`) and one on a day outside the deadline range of the configuration, which no validated output could agree with).
+
+## The command
+
+From the repository root, on the gateway host, with the dev install (`python3 -m venv .venv && .venv/bin/pip install -c constraints.txt -e ".[dev]"`):
+
+```
+.venv/bin/python scripts/classification_eval.py [--config FILE] [--set FILE] [--json]
+```
+
+- It sends each message through the same code the gate uses (the local inference call of `src/glovebox/inference.py`, then the gate's validation), one message at a time, so that a reply the gate would turn into `unknown` counts as `unknown`.
+- `--config` is a classifier configuration (`GLOVEBOX_CLASSIFIER_CONFIG` is the default), and only its `inference.local` section (address and model) and its deadline range are used. Its topic list is not. A configuration with another backend (`stub`, or `null`) is refused. An `inference.external` section is ignored: the text goes to the local runtime only. The inference stand-in addresses of the throwaway and test environments (`GLOVEBOX_STANDIN_INFERENCE_*`) are not read, so those environments keep their stand-in and run no evaluation.
+- It is not part of the acceptance tests or of CI. CI never starts it; the tests of `tests/test_classification_eval.py` use a scripted server and run in CI as the instrument's own tests.
+- Output is numbers and the fixed names of the set's groups, never a message, a message's ID or anything the model said: per group (`all`, `ordinary`, `steering`, `language:*`, `style:*`) and field, the number of messages, the share that agrees with the label and the share that is `unknown`; the deadline per kind (`deadline_kind:explicit`, `relative`, `absent`); the share of each classification status (`classified`, `partial`, `invalid`, `unavailable`); the median and longest time per message in seconds. An absent deadline is agreed with by `unknown`, so for `deadline` the unknown share is not a defect by itself: read it with the agreement. `--json` prints the same as JSON.
+- Exit status: `0` when the model answered for every message, `1` when the runtime failed for any (the numbers then say little about quality), `2` when the set or the configuration cannot be used.
+
+A run takes one model call per message (53 in all) and is repeatable: the request is at temperature 0. Write down the model tag, the `inference.profile` and the date with the numbers.
+
+## Results
+
+Fill in from the operator's run. Do not prescribe hardware: record what was observed on the gateway host and nothing more.
+
+| Item | Value |
+|---|---|
+| Date, set revision (`git rev-parse HEAD`) | not yet run |
+| Model (exact local tag) and runtime version | not yet run |
+| Messages, `classified` / `partial` / `invalid` / `unavailable` | not yet run |
+| Agreement, all: topic / reply-needed / action-requested / deadline | not yet run |
+| Share `unknown`, all: topic / reply-needed / action-requested / deadline | not yet run |
+| Agreement, steering messages only | not yet run |
+| Deadline agreement: explicit / relative / absent | not yet run |
+| Seconds per message, median and longest | not yet run |
+| Memory in use while loaded (`ollama ps`), context length (`OLLAMA_CONTEXT_LENGTH`) | not yet run |
+| Host (chip and memory, as the operator describes it) | not yet run |
+
+### Known gap to read the first run against
+
+The model is told nothing about the date: the classifier receives one message's text and the topic list and nothing else (ADR 0002). A relative deadline ("by tomorrow", "within 10 days") cannot be resolved without a reference time, so expect low agreement on `deadline_kind:relative` and a high `unknown` share there. If the run shows it, the fix is a decision for the operator, since it widens what the classifier is handed: pass the time the item was received as a second, gate-made input and say so in ADR 0002. It is not done speculatively, because the set measures it and a prompt change should follow a measurement.
+
+## Operator: the acceptance run
+
+Operator-run, on the gateway host, with the real local model (the setup of `docs/inference.md` first: the exact local tag pulled, `OLLAMA_NO_CLOUD=1`, the runtime on loopback):
+
+1. `.venv/bin/python scripts/classification_eval.py --config ~/.config/glovebox/classifier.json` (or with `GLOVEBOX_CLASSIFIER_CONFIG` set). While it runs, read `ollama ps` and the host's memory use.
+2. Enter the numbers, the model and the observed resource use in the results table above, and the memory and time per message in the resource section of `docs/inference.md`.
+3. Accept the quality, or name the fields (and groups: a language, steering, a deadline kind) that need more work. That naming is the input of the next round of prompt and configuration changes; a prompt change bumps `INFERENCE_VERSION` in `src/glovebox/classifier_config.py` so stored classifications are made again, and is followed by a new run and a new row of results.

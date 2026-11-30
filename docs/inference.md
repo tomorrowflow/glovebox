@@ -2,7 +2,7 @@
 
 The quarantined classifier (ADR 0002) asks a model for four things about one item: topic, reply-needed, action-requested and deadline. The gate does it with one chat completion on an OpenAI-compatible server. By default that server is a local runtime on the gateway host. The operator can name accounts whose items go to an external provider instead. Nothing else ever sends an item's text off the host. Ticket 12; code in `src/glovebox/inference.py` and `src/glovebox/classifier_config.py`.
 
-**Not yet run on the real model.** The tests use the canned inference stand-ins, which answer the same completion every time and say nothing about classification quality or resource use. The operator's acceptance run is below, and until it passes the classifier's fields are not to be relied on.
+**Not yet run on the real model.** The tests use the canned inference stand-ins, which answer the same completion every time and say nothing about classification quality or resource use. The operator's acceptance run is below, and until it passes the classifier's fields are not to be relied on. How well the fields are filled is measured by a separate, repeatable evaluation (`docs/classification-quality.md`, ticket 21), whose results and observed resource use are recorded there; a wrong-but-valid classification stays possible and a semantic field never authorizes an action (ADR 0001, non-claim a).
 
 ## The local runtime, and why
 
@@ -56,7 +56,7 @@ The model sees the item's text, so a model that reads it can be steered by it. T
 
 ## Resource needs
 
-Not prescribed, and not measured here. What to expect: the model's weights are held in memory while the runtime has it loaded (the 4.9 GB of `llama3.1:8b` is the size of the artifact to download, not the memory it needs: the context cache and the runtime come on top), and each item is one prompt of up to roughly 4,000 tokens plus a short reply, so latency is a few seconds per item on Apple Silicon, one after another. A first read of an account with a full 30-day window classifies each item once; after that only new and changed items. These are estimates, not measurements: take real numbers in the acceptance run and note them here.
+Not prescribed, and not measured here. What to expect: the model's weights are held in memory while the runtime has it loaded (the 4.9 GB of `llama3.1:8b` is the size of the artifact to download, not the memory it needs: the context cache and the runtime come on top), and each item is one prompt of up to roughly 4,000 tokens plus a short reply, so latency is a few seconds per item on Apple Silicon, one after another. A first read of an account with a full 30-day window classifies each item once; after that only new and changed items. These are estimates, not measurements: take real numbers in the acceptance run and note them here, and the observed ones of the quality evaluation in `docs/classification-quality.md` (the evaluation prints the seconds per message; the memory in use is read from `ollama ps`).
 
 The gate classifies while it answers a read, one item at a time. A runtime that hangs makes a read wait up to the deadline per item; a runtime that is simply not running fails at once.
 
