@@ -138,7 +138,7 @@ async def test_a_message_the_server_cannot_size_is_one_skip_and_not_a_failed_rea
 async def test_a_mailbox_whose_only_message_cannot_be_sized_is_one_skip_and_not_an_outage(
     start_gate: GateStarter, tmp_path: Path, kind: str
 ) -> None:
-    (only,) = icloud_inbox()[1:2]
+    only = icloud_inbox()[1]
     only.unsizable = True
     with imap_serving([only]) as standin:
         before = standin.flags()
