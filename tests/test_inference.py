@@ -209,7 +209,7 @@ class Operator:
             document["inference"] = self.inference
         self.config.write_text(json.dumps(document))
         env = {"GLOVEBOX_CLASSIFIER_CONFIG": str(self.config)}
-        if self.local:
+        if self.local is not None:  # "" leaves the file's address alone, as in production
             env["GLOVEBOX_STANDIN_INFERENCE_LOCAL"] = self.local
         if self.external:
             env["GLOVEBOX_STANDIN_INFERENCE_EXTERNAL"] = self.external
@@ -410,10 +410,12 @@ async def test_the_model_is_asked_for_one_items_text_with_no_tools_and_no_creden
     assert b"provider-secret-key" not in local.seen[0].body
 
 
-@pytest.mark.anyio
-async def test_a_local_key_goes_to_the_local_runtime_alone_and_is_never_logged(
-    start_gate: GateStarter, tmp_path: Path
-) -> None:
+async def classify_with_local_key(
+    start_gate: GateStarter, tmp_path: Path, *, override: bool
+) -> tuple[Standin, Standin, str]:
+    """Classify `home` (local) and `work` (external) with a key file on `inference.local`.
+    The local stand-in is named by `local.url` in the file, or, with `override`, by the
+    stack's environment variable. Returns both stand-ins and the gate's log."""
     state = seed_state(tmp_path / "state", BILLING, TRAVEL)
     key = tmp_path / "local.key"
     key.write_text("LOCALKEY-7c1e\n")
@@ -421,19 +423,42 @@ async def test_a_local_key_goes_to_the_local_runtime_alone_and_is_never_logged(
     with standin("inference-local", state) as local, standin("inference-external", state) as ext:
         operator = Operator(tmp_path)
         operator.inference = {
-            "local": {"api_key_file": str(key)},
+            "local": {"api_key_file": str(key)} | ({} if override else {"url": local.url}),
             "external": {"model": "m", "accounts": ["work"]},
         }
-        operator.local, operator.external = local.url, ext.url
+        operator.local = local.url if override else ""
+        operator.external = ext.url
 
         results, log = await classify_each(start_gate, tmp_path, operator)
 
     assert results["home"] == CLASSIFIED
+    return local, ext, log.read_text()
+
+
+@pytest.mark.anyio
+async def test_a_local_key_goes_to_the_configured_local_url_alone_and_is_never_logged(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    local, ext, log = await classify_with_local_key(start_gate, tmp_path, override=False)
+
     assert local.seen[0].headers["Authorization"] == "Bearer LOCALKEY-7c1e"
     # The external provider gets no header from a key it was not given.
     assert "Authorization" not in ext.seen[0].headers
     assert b"LOCALKEY" not in ext.seen[0].body + local.seen[0].body
-    assert "LOCALKEY" not in log.read_text()
+    assert "LOCALKEY" not in log
+
+
+@pytest.mark.anyio
+async def test_a_stand_in_address_from_the_environment_does_not_receive_the_local_key(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    # The key belongs to the address the operator wrote next to it. An address from the
+    # environment is held to no rule, so it must never get the key meant for another one.
+    local, ext, log = await classify_with_local_key(start_gate, tmp_path, override=True)
+
+    assert "Authorization" not in local.seen[0].headers
+    assert "Authorization" not in ext.seen[0].headers
+    assert "LOCALKEY" not in log
 
 
 # --- the model's reply is untrusted -----------------------------------------------------

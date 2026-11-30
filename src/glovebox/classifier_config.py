@@ -104,11 +104,15 @@ class ClassifierConfig:
         throwaway and test stacks point the gate at them, checked as a whole.
 
         An address from the environment is the operator's own and is not held to the rules of
-        one in the file (loopback for local, https or loopback for external).
+        one in the file (loopback for local, https or loopback for external). The local key
+        file does not follow the replacement: the key was written for the address next to it
+        in the file, and an address that is held to no rule must not receive it.
         """
         config = self
         if local_url:
-            config = replace(config, local=replace(config.local, url=_base(local_url)))
+            config = replace(
+                config, local=replace(config.local, url=_base(local_url), key_file=None)
+            )
         if external_url and config.external is not None:
             config = replace(config, external=replace(config.external, url=_base(external_url)))
         if config.external_accounts and (config.external is None or config.external.url is None):

@@ -33,6 +33,18 @@ LOOPBACK_HOSTS = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
 LOOPBACK_ORIGINS = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
 
 
+def check_key_files(config: ClassifierConfig) -> None:
+    """Refuse to start on a key file the gate could not use. Run on the configuration as
+    the operator wrote it: an address from the environment drops the local key, and a bad
+    file must still be found."""
+    for section, endpoint in (("local", config.local), ("external", config.external)):
+        if endpoint is not None and endpoint.key_file is not None:
+            try:
+                read_credentials(endpoint.key_file)
+            except CredentialsError as error:
+                raise ConfigError(f"inference.{section}.api_key_file: {error}") from None
+
+
 def build_classifiers(
     settings: Settings, config: ClassifierConfig
 ) -> Callable[[str], QuarantinedClassifier]:
@@ -41,12 +53,6 @@ def build_classifiers(
     Each account has exactly one backend: its route in the configuration. There is no
     other classifier to turn to when it fails.
     """
-    for section, endpoint in (("local", config.local), ("external", config.external)):
-        if endpoint is not None and endpoint.key_file is not None:
-            try:
-                read_credentials(endpoint.key_file)
-            except CredentialsError as error:
-                raise ConfigError(f"inference.{section}.api_key_file: {error}") from None
     classifiers: dict[str | None, QuarantinedClassifier] = {}
 
     def make(route: str | None) -> QuarantinedClassifier:
@@ -109,7 +115,9 @@ def transport_security(allowed_hosts: Sequence[str]) -> TransportSecuritySetting
 
 def create_app(settings: Settings | None = None) -> Starlette:
     settings = settings or Settings.from_env(os.environ)
-    config = load_classifier_config(settings.classifier_config).resolved(
+    configured = load_classifier_config(settings.classifier_config)
+    check_key_files(configured)
+    config = configured.resolved(
         settings.standin_inference_local, settings.standin_inference_external
     )
     access = Access(settings.db_path)
