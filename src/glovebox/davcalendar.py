@@ -52,7 +52,6 @@ from glovebox.credentials import Secret
 from glovebox.imapmail import Login, login_of
 from glovebox.sources import (
     BLOCKED_HTTP_STATUSES,
-    CALDAV_KINDS,
     FETCH_TIMEOUT_SECONDS,
     HTTP_SCHEMES,
     SourceBlocked,
@@ -145,9 +144,7 @@ class CalDavCalendarSource:
     """
 
     def __init__(self, kind: str, source: str, credentials: Secret, deadline: timedelta) -> None:
-        if kind not in CALDAV_KINDS:
-            raise ValueError(kind)
-        self.kind: SourceKind = cast(SourceKind, kind)
+        self.kind = cast(SourceKind, kind)  # `open_calendar` passes one of CALDAV_KINDS
         self._source = source
         self._credentials = credentials
         self._deadline = deadline

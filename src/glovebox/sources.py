@@ -29,10 +29,9 @@ from glovebox.credentials import Secret, read_credentials
 ReadStatus = Literal["read", "unread", "unknown"]
 MAILBOX_ORG_KIND: Final = "mailbox_org_mail"
 MAILBOX_ORG_CALENDAR_KIND: Final = "mailbox_org_calendar"
-CALDAV_KIND: Final = "caldav"
 # The kinds read by the CalDAV reader (`glovebox.davcalendar`): one implementation under two
 # names, `caldav` for any server and `mailbox_org_calendar` for mailbox.org's.
-CALDAV_KINDS: Final = (MAILBOX_ORG_CALENDAR_KIND, CALDAV_KIND)
+CALDAV_KINDS: Final = (MAILBOX_ORG_CALENDAR_KIND, "caldav")
 SourceKind = Literal[
     "fixture_mail",
     "fixture_messenger",
