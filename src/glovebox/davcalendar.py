@@ -14,9 +14,9 @@ must stay on the origin of the source, the login goes only over TLS or to this h
 read is cut off at a deadline. It hands the gate what `glovebox.calendars` defines: events
 with a start, an end, an all-day flag and a busy status. The server sends each event whole,
 so the text reaches this process, but titles, descriptions, locations, attendees, organizers,
-URLs, attachments, comments, categories and every other value are never taken out of an event
-(ADR 0004); of the attendees, only the participation status of the one that is the operator
-is read, and a UID is read only for the handle registry.
+URLs, attachments, comments, categories and every other value are never extracted from an
+event (ADR 0004); of the attendees, only the participation status of the one that is the
+operator is extracted, and a UID only for the handle registry.
 What the server says in an error never leaves this module: errors carry no detail.
 """
 
