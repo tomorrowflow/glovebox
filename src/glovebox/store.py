@@ -363,6 +363,7 @@ class Store:
                 f" order by {SORT_ORDERS[order]} limit ? offset ?",
                 (*parameters, limit, offset),
             ).fetchall()
+        proposal_bounds = tuple(minute(moment) for moment in look_ahead(now))
         return [
             {
                 "item_handle": row[0],
@@ -382,7 +383,7 @@ class Store:
                 "urgency": row[13],
                 "amount": row[14],
                 "currency": row[15],
-                "proposed_times": _served_times(row[16], now),
+                "proposed_times": _served_times(row[16], proposal_bounds),
                 "classification_status": row[17],
             }
             for row in rows
@@ -603,14 +604,14 @@ def _decode_times(stored: str | None) -> Times | None:
     return UNKNOWN if times == UNKNOWN else tuple(times)
 
 
-def _served_times(stored: str | None, now: datetime) -> list[str] | str | None:
-    """Proposed times as served at `now`: only those inside the calendar look-ahead of this
-    clock, whenever the classification was made, so one that has passed is never offered
-    (and a stored proposal stays valid across restarts and while a source cannot be read)."""
+def _served_times(stored: str | None, bounds: tuple[str, ...]) -> list[str] | str | None:
+    """Proposed times as served: only those inside `bounds`, the first and last minute of the
+    calendar look-ahead of the clock now, whenever the classification was made, so one that
+    has passed is never offered, across restarts and for a row that is not classified again."""
     times = _decode_times(stored)
     if times is None or times == UNKNOWN:
         return times
-    start, end = (minute(moment) for moment in look_ahead(now))
+    start, end = bounds
     return [time for time in times if start <= time <= end]
 
 

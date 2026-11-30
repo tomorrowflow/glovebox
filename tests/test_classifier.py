@@ -15,7 +15,7 @@ import json
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -863,6 +863,22 @@ async def test_an_invoices_amount_and_an_appointments_times_are_stored_and_serve
     ]
 
 
+def proposals_served_at(
+    start_gate: GateStarter, setup: Setup, directory: Path
+) -> Callable[[str], Awaitable[object]]:
+    """A function that starts the gate on the one appointment item with the clock at `now` and
+    returns the proposed times it serves: the same item and database every time."""
+    fixture = write_fixture(directory / "mail.json", mailbox(message("m1", "body-appointment", 1)))
+
+    async def served_times(now: str) -> object:
+        with start_gate(mail_fixture=fixture, extra_env=setup.env(), now=now) as gate:
+            async with agent_client(gate) as client:
+                [item] = await list_items(client)
+        return item["proposed_times"]
+
+    return served_times
+
+
 @pytest.mark.anyio
 async def test_a_stored_proposal_is_cut_to_the_look_ahead_of_the_clock_it_is_served_at(
     start_gate: GateStarter, tmp_path: Path
@@ -871,13 +887,7 @@ async def test_a_stored_proposal_is_cut_to_the_look_ahead_of_the_clock_it_is_ser
     after each restart; what is served still follows the clock."""
     setup = Setup(tmp_path)
     setup.rule("body-appointment", APPOINTMENT)
-    fixture = write_fixture(tmp_path / "mail.json", mailbox(message("m1", "body-appointment", 1)))
-
-    async def served_times(now: str) -> object:
-        with start_gate(mail_fixture=fixture, extra_env=setup.env(), now=now) as gate:
-            async with agent_client(gate) as client:
-                [item] = await list_items(client)
-        return item["proposed_times"]
+    served_times = proposals_served_at(start_gate, setup, tmp_path)
 
     assert await served_times("2026-01-10T12:00:00Z") == ["2026-01-12T09:30Z", "2026-01-13T09:00Z"]
     # The first time is behind the clock now; the second is the last minute that counts.
@@ -894,13 +904,7 @@ async def test_a_stored_proposal_beyond_the_look_ahead_of_an_earlier_clock_is_no
 ) -> None:
     setup = Setup(tmp_path)
     setup.rule("body-appointment", {**APPOINTMENT, "proposed_times": ["2026-04-10T12:00Z"]})
-    fixture = write_fixture(tmp_path / "mail.json", mailbox(message("m1", "body-appointment", 1)))
-
-    async def served_times(now: str) -> object:
-        with start_gate(mail_fixture=fixture, extra_env=setup.env(), now=now) as gate:
-            async with agent_client(gate) as client:
-                [item] = await list_items(client)
-        return item["proposed_times"]
+    served_times = proposals_served_at(start_gate, setup, tmp_path)
 
     assert await served_times("2026-01-10T12:00:00Z") == ["2026-04-10T12:00Z"]  # the last minute
     assert await served_times("2026-01-10T11:59:00Z") == []  # a clock set back: a minute short
