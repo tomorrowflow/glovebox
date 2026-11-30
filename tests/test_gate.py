@@ -25,6 +25,7 @@ import pytest
 from mcp import Client, types
 from mcp.shared.exceptions import MCPError
 
+from glovebox.tool import SPECS
 from tests.client import ALL_TOOLS, COUNT_TOOL, GROUP_TOOL, LIST_TOOL, READ_TOOLS, agent_client
 from tests.conftest import GateStarter, RunningGate
 from tests.hostile import (
@@ -250,6 +251,19 @@ async def test_only_the_read_tools_are_offered_with_closed_schemas(gate: Running
         assert tool.output_schema is not None
         assert closed_schema_problems(tool.output_schema) == []
         assert closed_schema_problems(tool.input_schema) == []
+
+
+def test_every_tool_description_fits_the_openclaw_limit() -> None:
+    # OpenClaw cuts every MCP tool description to 1,200 characters and appends "..."
+    # (MCP_METADATA_TEXT_LIMIT): an agent never sees the end of a longer one, so detail
+    # that matters belongs in the input schema's property descriptions.
+    limit = 1200
+    too_long = {
+        name: len(spec.definition.description or "")
+        for name, spec in SPECS.items()
+        if len(spec.definition.description or "") > limit
+    }
+    assert too_long == {}, f"descriptions over OpenClaw's {limit}-character limit: {too_long}"
 
 
 def test_the_schema_check_finds_open_strings_and_objects() -> None:
