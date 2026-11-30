@@ -96,14 +96,14 @@ class Filters(BaseModel):
     sender_handle: Handle | None = Field(default=None, description="Sender handle.")
     thread_handle: Handle | None = Field(
         default=None,
-        description="Thread handle (the conversation handle for messenger items).",
+        description="Thread handle (for messenger items the conversation handle, direct or group).",
     )
     account_handle: Handle | None = Field(default=None, description="Account handle.")
     # The semantic fields. A topic ID that is not configured matches nothing; a deadline
     # range matches only items whose deadline is known.
     topic: TopicId | None = Field(
         default=None,
-        description=f"Topic ID (see list_topics); one that is not configured matches nothing. "
+        description="Topic ID (see list_topics); one that is not configured matches nothing. "
         f"{SEMANTIC_TEXT}",
     )
     reply_needed: YesNoUnknown | None = Field(
