@@ -430,6 +430,8 @@ class Handler(socketserver.StreamRequestHandler):
         standin.fetches.append(" ".join(items))
         if standin.fault == "fetch_drop":
             return True
+        if standin.fault == "text_drop" and any(item.upper().startswith("BODY") for item in items):
+            return True  # the metadata is answered, the text is where the connection dies
         if standin.fault == "stall":
             standin.released.wait(STALL_SECONDS)
             return True

@@ -87,12 +87,13 @@ class MailboxError(Exception):
     """The mailbox could not be read or understood. It carries no detail."""
 
 
-class UnreadableText(Exception):
-    """The server broke the connection while sending the text of some messages."""
-
-
 class MailboxBlocked(MailboxError):
     """The server refused the login, or the login or the address is unusable."""
+
+
+class UnreadableText(Exception):
+    """The server broke the connection while sending the text of some messages. Not a
+    MailboxError: `_fetch` turns it into skips, and it never ends a read."""
 
 
 @dataclass(frozen=True)
@@ -407,7 +408,8 @@ class Session:
         and its raw bytes (None if the answer held none).
 
         A message that fits the cap is fetched whole and one that does not as a range from
-        the start; see the module's text for why not always as a range.
+        the start; see the module's text for why not always as a range. Raises UnreadableText,
+        after replacing the connection, if the text of the batch broke it.
         """
         found: dict[int, dict[bytes, Any]] = self._client.fetch(uids, META_ITEMS)
         whole = [uid for uid, data in found.items() if _fits(data.get(b"RFC822.SIZE"))]

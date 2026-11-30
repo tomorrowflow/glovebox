@@ -75,6 +75,19 @@ def icloud_inbox() -> list[Mail]:
     return mails
 
 
+def long_text_mail(uid: int, tail: str) -> Mail:
+    """A message of about 200 KiB whose last line is `tail`."""
+    filler = ("A line of filler text, long enough to fill the message.\n" * 4000)[:200_000]
+    return mail(uid, "long@example.test", "2026-01-05T18:00:00Z", body=f"{filler}\n{tail}")
+
+
+def read_standin(standin: ImapStandIn) -> imapmail.InboxRead:
+    """One read of the stand-in's window, straight through the adapter."""
+    location = imapmail.location_of(standin.url)
+    login = imapmail.Login(USER, Secret(PASSWORD))
+    return imapmail.read_inbox(location, login, datetime(2025, 12, 11, tzinfo=UTC))
+
+
 def assert_read_only(standin: ImapStandIn, before: dict[int, set[str]]) -> None:
     assert set(standin.commands) <= READ_COMMANDS, standin.commands
     assert standin.fetches
@@ -154,7 +167,7 @@ async def test_a_mailbox_whose_only_message_cannot_be_sized_is_one_skip_and_not_
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("fault", ["garbage", "fetch_drop"])
+@pytest.mark.parametrize("fault", ["garbage", "fetch_drop", "text_drop"])
 async def test_a_server_that_breaks_every_fetch_is_an_outage_and_not_skipped_mail(
     start_gate: GateStarter, tmp_path: Path, fault: str
 ) -> None:
@@ -166,12 +179,6 @@ async def test_a_server_that_breaks_every_fetch_is_an_outage_and_not_skipped_mai
 
     assert down["error"] == "source_unavailable"
     assert account_of(down)["status"] == "stale"
-
-
-def long_text_mail(uid: int, tail: str) -> Mail:
-    """A message of about 200 KiB whose last line is `tail`."""
-    filler = ("A line of filler text, long enough to fill the message.\n" * 4000)[:200_000]
-    return mail(uid, "long@example.test", "2026-01-05T18:00:00Z", body=f"{filler}\n{tail}")
 
 
 @pytest.mark.parametrize("claimed", [100, 1_000_000_000])
@@ -191,10 +198,17 @@ def test_the_text_read_of_a_message_is_cut_at_the_cap_whatever_its_size_metadata
     assert "Short." in texts["2"]
 
 
-def read_standin(standin: ImapStandIn) -> imapmail.InboxRead:
-    location = imapmail.location_of(standin.url)
-    login = imapmail.Login(USER, Secret(PASSWORD))
-    return imapmail.read_inbox(location, login, datetime(2025, 12, 11, tzinfo=UTC))
+def test_a_message_that_overstates_its_size_and_is_mis_sized_by_the_server_is_one_skip() -> None:
+    """With size metadata that is wrong, the text is asked for as a range reaching past the
+    end of the message: the form the server mis-sizes. The one message is lost, not the read."""
+    liar = icloud_inbox()[1]
+    liar.claimed_size = 1_000_000
+    with imap_serving([icloud_inbox()[0], liar, icloud_inbox()[2]]) as standin:
+        found = read_standin(standin)
+
+    assert [message.key.split(":")[1] for message in found.messages] == ["1", "3"]
+    assert found.skipped == 1
+    assert any(item == imapmail.CAPPED_BODY[0] for item in standin.fetches)
 
 
 @pytest.mark.anyio
