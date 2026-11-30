@@ -646,7 +646,7 @@ def command_up(args: argparse.Namespace) -> int:
     tier = resolve_tier(args.tier)
     if ensure_env_file(ENV_FILE):
         print("up: created .env with a new test token")
-    text = ENV_FILE.read_text()
+    text = ENV_FILE.read_text()  # the one read of this `up`; an unreadable file stops it here
     pinned = pin_fixture_clock(text)
     if pinned != text:
         print("up: pinned the fixture clock in .env")
