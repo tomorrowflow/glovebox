@@ -104,7 +104,7 @@ def prepare(path: Path) -> None:
     # The file is private to the gateway's user before anything is written to it.
     os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
     with closing(sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS)) as database:
-        _drop_items_without_semantic_fields(database)
+        _drop_items_from_before_the_latest_semantic_field(database)
         database.executescript(SCHEMA)
         # A database from before sync counts: add the column the schema now has.
         columns = {row[1] for row in database.execute("pragma table_info(sync_state)")}
@@ -116,7 +116,7 @@ def prepare(path: Path) -> None:
             )
 
 
-def _drop_items_without_semantic_fields(database: sqlite3.Connection) -> None:
+def _drop_items_from_before_the_latest_semantic_field(database: sqlite3.Connection) -> None:
     """Items are a copy of what the source serves, rebuilt on every call, so a table from
     before the latest semantic field is dropped rather than migrated."""
     columns = {row[1] for row in database.execute("pragma table_info(items)")}

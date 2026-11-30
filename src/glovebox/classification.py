@@ -15,10 +15,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Protocol
+from typing import Protocol, get_args
 
 from glovebox.calendars import look_ahead
-from glovebox.fields import ClassificationStatus
+from glovebox.fields import ClassificationStatus, Currency, ItemKind, Urgency
 from glovebox.formats import (
     AMOUNT_MAX,
     MAX_PROPOSED_TIMES,
@@ -36,9 +36,9 @@ DEFAULT_DEADLINE_DAYS_AHEAD = 365
 
 UNKNOWN = "unknown"
 YES_NO = ("yes", "no")
-ITEM_KINDS = ("invoice", "appointment_request", "newsletter", "notification", "personal", "other")
-URGENCIES = ("high", "normal", "low")
-CURRENCIES = ("EUR", "CHF", "USD", "GBP")
+ITEM_KINDS = tuple(kind for kind in get_args(ItemKind) if kind != "unknown")
+URGENCIES = tuple(level for level in get_args(Urgency) if level != "unknown")
+CURRENCIES = tuple(code for code in get_args(Currency) if code != "unknown")
 # ASCII digits only, up to two places; a sign, an exponent or a separator is not an amount.
 AMOUNT_SHAPE = re.compile(r"[0-9]{1,7}(\.[0-9]{1,2})?")
 # ISO 8601 with an explicit offset, ASCII digits only; seconds and a fraction are dropped.
@@ -153,13 +153,13 @@ def validate(
     topic_ids: set[str],
     earliest: datetime,
     latest: datetime,
-    appointments: tuple[datetime, datetime],
+    proposal_range: tuple[datetime, datetime],
 ) -> Classification:
     """Check a raw proposal field by field. The output holds nothing of `raw` itself:
     every value in it is a constant of this module, a configured topic ID, a parsed
     minute or an amount rebuilt from digits.
 
-    `earliest` and `latest` bound a deadline, `appointments` the times an appointment
+    `earliest` and `latest` bound a deadline, `proposal_range` the times an appointment
     request proposes. An amount and its currency are checked only for an invoice and the
     proposed times only for an appointment request: for any other kind the model's
     values for them are not read, and the item has none.
@@ -186,7 +186,7 @@ def validate(
         amount_valid, amount, currency = _price(proposal.get("amount"), proposal.get("currency"))
         valid.append(amount_valid)
     elif item_kind == "appointment_request":
-        times_valid, proposed_times = _times(proposal.get("proposed_times"), *appointments)
+        times_valid, proposed_times = _times(proposal.get("proposed_times"), *proposal_range)
         valid.append(times_valid)
     status: ClassificationStatus = (
         "classified" if all(valid) else "partial" if any(valid) else "invalid"
