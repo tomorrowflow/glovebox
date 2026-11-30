@@ -610,8 +610,8 @@ def _served_times(stored: str | None, now: datetime) -> list[str] | str | None:
     times = _decode_times(stored)
     if times is None or times == UNKNOWN:
         return times
-    start, end = look_ahead(now)
-    return [time for time in times if minute(start) <= time <= minute(end)]
+    start, end = (minute(moment) for moment in look_ahead(now))
+    return [time for time in times if start <= time <= end]
 
 
 def _meta_key(database: sqlite3.Connection, name: str) -> bytes:
