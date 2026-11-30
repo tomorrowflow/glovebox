@@ -180,12 +180,13 @@ def test_the_pinned_clock_is_added_to_an_env_file_that_has_only_a_token(
     path = tmp_path / ".env"
     path.write_text("GLOVEBOX_TEST_TOKEN=chosen-by-the-operator")  # no final newline
 
-    assert clock_env.pin_fixture_clock() is True
+    pinned = clock_env.pin_fixture_clock(path.read_text())
 
     assert path.read_text() == (
         f"GLOVEBOX_TEST_TOKEN=chosen-by-the-operator\nGLOVEBOX_FIXED_NOW={clock_env.FIXTURE_NOW}\n"
     )
-    assert clock_env.pin_fixture_clock() is False  # repeating it changes nothing
+    assert pinned == path.read_text()  # the caller gets the text the file now holds
+    assert clock_env.pin_fixture_clock(pinned) == pinned  # repeating it changes nothing
     assert path.read_text().count("GLOVEBOX_FIXED_NOW") == 1
 
 
@@ -196,7 +197,9 @@ def test_a_clock_the_operator_set_or_cleared_in_the_env_file_is_kept(
     path = tmp_path / ".env"
     path.write_text(f"GLOVEBOX_TEST_TOKEN=abc123\n{line}\n")
 
-    assert clock_env.pin_fixture_clock() is False
+    text = path.read_text()
+
+    assert clock_env.pin_fixture_clock(text) == text
 
     assert path.read_text() == f"GLOVEBOX_TEST_TOKEN=abc123\n{line}\n"
 
@@ -204,11 +207,10 @@ def test_a_clock_the_operator_set_or_cleared_in_the_env_file_is_kept(
 def test_a_comment_that_names_the_clock_does_not_count_as_setting_it(
     clock_env: ModuleType, tmp_path: Path
 ) -> None:
-    (tmp_path / ".env").write_text(
-        "# GLOVEBOX_FIXED_NOW=2026-01-07T00:00:00Z\nGLOVEBOX_TEST_TOKEN=abc123\n"
-    )
+    text = "# GLOVEBOX_FIXED_NOW=2026-01-07T00:00:00Z\nGLOVEBOX_TEST_TOKEN=abc123\n"
+    (tmp_path / ".env").write_text(text)
 
-    assert clock_env.pin_fixture_clock() is True
+    assert clock_env.pin_fixture_clock(text) != text
 
 
 def test_the_pinned_clock_holds_every_item_of_the_cast_in_its_windows() -> None:

@@ -169,29 +169,35 @@ def ensure_env_file(path: Path) -> bool:
     return True
 
 
-def pin_fixture_clock() -> bool:
-    """Add the pinned clock to the env file unless it already has the setting.
+def pin_fixture_clock(text: str) -> str:
+    """Add the pinned clock to the env file unless its `text` already has the setting.
 
-    The fixture stacks need it (see FIXTURE_NOW), and an env file made before the pin existed
-    has none. A setting the operator wrote, even an empty one that clears it, is left alone.
-    Production never runs from this env file, so it never gets the pin.
+    Returns the text the file holds afterwards, so that the caller need not read it again.
+    The fixture stacks need the pin (see FIXTURE_NOW), and an env file made before the pin
+    existed has none. A setting the operator wrote, even an empty one that clears it, is
+    left alone. Production never runs from this env file, so it never gets the pin.
     """
-    if CLOCK_VAR in read_env_file(keep_empty=True):
-        return False
-    text = ENV_FILE.read_text()
+    if CLOCK_VAR in dict(parse_env_pairs(text)):
+        return text
+    addition = f"{CLOCK_VAR}={FIXTURE_NOW}\n"
+    if text and not text.endswith("\n"):
+        addition = "\n" + addition
     with ENV_FILE.open("a") as handle:
-        handle.write("\n" if text and not text.endswith("\n") else "")
-        handle.write(f"{CLOCK_VAR}={FIXTURE_NOW}\n")
-    return True
+        handle.write(addition)
+    return text + addition
 
 
-def read_env_pairs() -> list[tuple[str, str]]:
-    """The KEY=VALUE lines of the env file, in order; empty when it is missing or unreadable."""
+def read_env_text() -> str:
+    """The env file's text; empty when it is missing or unreadable."""
     try:
-        lines = ENV_FILE.read_text().splitlines()
+        return ENV_FILE.read_text()
     except (OSError, ValueError):  # missing, unreadable, or not text
-        return []
-    pairs = (line.partition("=") for line in lines if not line.lstrip().startswith("#"))
+        return ""
+
+
+def parse_env_pairs(text: str) -> list[tuple[str, str]]:
+    """The KEY=VALUE lines of an env file's text, in order."""
+    pairs = (line.partition("=") for line in text.splitlines() if not line.lstrip().startswith("#"))
     return [(key, value) for key, separator, value in pairs if separator]
 
 
@@ -201,7 +207,7 @@ def read_env_file(keep_empty: bool = False) -> dict[str, str]:
     A line with an empty value sets nothing and is left out, unless `keep_empty` asks for
     it: clearing a setting then differs from never having set it.
     """
-    return {key: value for key, value in read_env_pairs() if value or keep_empty}
+    return {key: value for key, value in parse_env_pairs(read_env_text()) if value or keep_empty}
 
 
 def read_token(name: str) -> str | None:
@@ -380,7 +386,12 @@ class NativeSettings:
 
 def resolve_native_settings() -> NativeSettings:
     """Read the env file once and resolve the native settings from it."""
-    pairs = read_env_pairs()
+    return parse_native_settings(read_env_text())
+
+
+def parse_native_settings(text: str) -> NativeSettings:
+    """The native settings of an env file's text, over the process environment."""
+    pairs = parse_env_pairs(text)
     declared = dict(pairs)
     values = {name: value for name, value in pairs if value}
     cleared = {name for name, value in declared.items() if not value}
@@ -519,11 +530,10 @@ def native_seed() -> bool:
     return step("seed", run_command(seeding))
 
 
-def native_up() -> int:
+def native_up(settings: NativeSettings) -> int:
     if sys.version_info < MIN_PYTHON:
         print("up: python 3.12 or newer is required")
         return 1
-    settings = resolve_native_settings()
     settings.plan("gate")  # refuses a bad publish host or allowed host before anything changes
     if not install_dependencies() or not native_seed():
         return 1
@@ -636,10 +646,12 @@ def command_up(args: argparse.Namespace) -> int:
     tier = resolve_tier(args.tier)
     if ensure_env_file(ENV_FILE):
         print("up: created .env with a new test token")
-    if pin_fixture_clock():
+    text = ENV_FILE.read_text()
+    pinned = pin_fixture_clock(text)
+    if pinned != text:
         print("up: pinned the fixture clock in .env")
     if backend(tier) == "native":
-        if native_up() != 0:
+        if native_up(parse_native_settings(pinned)) != 0:
             return 1
     else:
         if not step("pull", compose(tier, "pull", "--ignore-buildable", "--quiet")):

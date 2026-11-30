@@ -596,10 +596,15 @@ def moved_gate_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     )
 
 
-def test_up_reads_the_env_file_once_for_the_release_and_the_probe_address(
-    env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("pin", ["", "GLOVEBOX_FIXED_NOW=2026-01-06T18:00:00Z\n"])
+def test_up_reads_the_env_file_once_for_the_pin_the_release_and_the_probe_address(
+    env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: str
 ) -> None:
+    """With the pin missing `up` writes it, and the release it starts includes it."""
     moved_gate_env_file(tmp_path, monkeypatch)
+    monkeypatch.delenv("GLOVEBOX_FIXED_NOW", raising=False)
+    with (tmp_path / ".env").open("a") as handle:
+        handle.write(pin)
     probed: list[str] = []
 
     def record(url: str, token: str | None) -> str:
@@ -613,10 +618,12 @@ def test_up_reads_the_env_file_once_for_the_release_and_the_probe_address(
     monkeypatch.setattr(env, "running_release", lambda service: env.read_desired())
     reads = count_env_file_reads(env, monkeypatch)
 
-    assert env.native_up() == 0
+    assert env.main(["up"]) == 0
 
     assert len(reads) == 1
     assert probed == ["http://127.0.0.1:18765/mcp"]
+    assert env.read_env_file()["GLOVEBOX_FIXED_NOW"] == env.FIXTURE_NOW
+    assert env.read_desired() == f"up {fingerprint(env)}"
 
 
 def test_check_reads_the_env_file_once_for_the_address_and_the_token(
