@@ -1030,9 +1030,7 @@ def test_the_service_refuses_to_start_with_an_unusable_local_key_file(tmp_path: 
     assert "KEYMATERIAL" not in result.stdout + result.stderr
 
 
-def test_the_local_key_file_is_not_part_of_what_makes_a_classification_stale(
-    tmp_path: Path,
-) -> None:
+def test_the_local_key_file_is_not_part_of_what_makes_a_classification_stale() -> None:
     # The backend's identity is its address and model; the key only lets the gate in.
     plain = parse_classifier_config({})
     keyed = parse_classifier_config({"inference": {"local": {"api_key_file": "/some/key"}}})
