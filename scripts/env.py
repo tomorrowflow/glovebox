@@ -339,10 +339,14 @@ class NativeSettings:
     token: str | None
 
     @property
+    def gate_address(self) -> tuple[str, int]:
+        """The host and port the gate listens on; refuses a bad setting of either."""
+        return native_publish_host(self.environment), native_gate_port(self.environment)
+
+    @property
     def gate_url(self) -> str:
         """Where the gate listens, as the local probe reaches it."""
-        host, port = native_publish_host(self.environment), native_gate_port(self.environment)
-        return f"http://{authority(host, port)}{GATE_PATH}"
+        return f"http://{authority(*self.gate_address)}{GATE_PATH}"
 
     def plan(self, service: str) -> tuple[list[str], dict[str, str]]:
         """The command and environment that run one native service.
@@ -356,7 +360,7 @@ class NativeSettings:
         """
         env = dict(self.environment)
         if service == "gate":
-            host, port = native_publish_host(env), native_gate_port(env)
+            host, port = self.gate_address
             env["GLOVEBOX_HOST"] = host
             env["GLOVEBOX_PORT"] = str(port)
             # Only the knob counts: the gate's own setting in the daemon's environment is dropped.
