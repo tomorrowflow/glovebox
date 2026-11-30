@@ -1,6 +1,6 @@
 # Source: generic IMAP mail, and iCloud mail
 
-The `imap` source serves the inbox of any IMAPS server as mail items: handles and permitted fields only, the rolling 30 days, never changing the mailbox (ADR 0003). It is the reader of the `mailbox_org_mail` source under another name (`src/glovebox/imapmail.py`, one implementation), in parallel to a generic calendar kind for CalDAV: what `docs/mailbox-org-mail.md` says of items, the read window, the time limit, the read-only commands and the failure statuses holds here unchanged. Use `imap` for iCloud, Gmail with an app password or any other IMAPS server; `mailbox_org_mail` stays for mailbox.org.
+The `imap` source serves the inbox of any IMAPS server as mail items: handles and permitted fields only, the rolling 30 days, never changing the mailbox (ADR 0003). It is the reader of the `mailbox_org_mail` source under another name (`src/glovebox/imapmail.py`, one implementation): what `docs/mailbox-org-mail.md` says of items, the read window, the time limit, the read-only commands and the failure statuses holds here unchanged. Use `imap` for iCloud, Gmail with an app password or any other IMAPS server; `mailbox_org_mail` stays for mailbox.org.
 
 It is tested against an IMAP server stand-in (`tests/imap_standin.py`, `tests/test_imap.py`). **It has not been run against a real iCloud mailbox: that is the operator's acceptance run below, and until it passes the source is not delivered** (ADR 0003: a stand-in never counts as delivering a source).
 
@@ -27,7 +27,7 @@ Do this on the gateway host as the gateway's own user, with `GLOVEBOX_DB` set as
    `account add` refuses a missing credentials file, a file of any other shape, a source that is not `imaps://HOST[:PORT]` (a plain `imap://` source is accepted only for this host) and a source with a path or credentials in it. The server's certificate is verified.
 4. Check: `glovebox account list` shows `ok`, and an agent's `list_accounts` shows the account with status `current` after its first read.
 
-For another server, only the source and the login change: Gmail takes `imaps://imap.gmail.com` and an app password of the Google account (2-step verification required).
+For another server, only the source and the login change: Gmail would take `imaps://imap.gmail.com` and an app password of the Google account (2-step verification required). No server but iCloud's is part of the acceptance run, and Gmail has not been tried.
 
 ## Read-only enforcement: gateway-only
 
@@ -39,7 +39,7 @@ iCloud adds an `Original-recipient: rfc822;…` header to the messages it delive
 
 - asks first for each message's `RFC822.SIZE` and fetches a message that fits the 64 KiB cap whole (`BODY.PEEK[]`), and only a larger one as a range from the start (`BODY.PEEK[]<0.65536>`), a range reaching past the end of a message being what the server mis-sizes;
 - treats a response the library cannot take as the fault of that one message: the connection is unusable after it, so the read opens a new one (login and `EXAMINE` again), retries the batch a message at a time and skips the message that breaks it, counted in `skipped_items` (the account is `incomplete`, not `stale`);
-- still treats a connection that went away as an outage, and a read where every message broke the connection as an outage: a server that has nothing readable to show is never an empty inbox.
+- still treats a connection that went away as an outage, and a read where messages broke the connection and none could be read as an outage (`stale`): a server that has nothing readable to show is never an empty inbox. The price is that a mailbox whose only messages iCloud mis-sizes reads as `stale`, as it did before; the acceptance run below checks `skipped_items` for that. Each skipped message costs one new login, and the read's time limit bounds a mailbox with many.
 
 The stand-in reproduces the mis-sized literal (`Mail.added_header`, `Mail.unsizable`), and the tests show that the read succeeds, that a message that cannot be sized at all is one skip, and that no fetch is without `PEEK` and no flag changed. How iCloud sizes a whole-message fetch is **not** known from the stand-in: step 2 of the acceptance run below is where that is confirmed.
 

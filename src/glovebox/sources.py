@@ -440,12 +440,11 @@ class SignalSource(FixtureSource):
 
 class ImapMailSource:
     """The operator's inbox on an IMAP server (mailbox.org, or any IMAPS server under the
-    `imap` kind: iCloud, Gmail with an app password), read and never changed; see
-    `glovebox.imapmail`.
+    `imap` kind, iCloud's for one), read and never changed; see `glovebox.imapmail`.
 
-    The source is `imaps://imap.mailbox.org`; the credentials file holds the login, the user
-    name on the first line and the password on the second. Every message of the window is
-    read afresh at each fetch, and none is kept.
+    The source is `imaps://imap.mailbox.org` or `imaps://imap.mail.me.com`; the credentials
+    file holds the login, the user name on the first line and the password on the second.
+    Every message of the window is read afresh at each fetch, and none is kept.
     """
 
     def __init__(

@@ -8,6 +8,7 @@ by the operator (docs/imap.md).
 """
 
 import imaplib
+import json
 import subprocess
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -18,6 +19,7 @@ import pytest
 from glovebox import imapmail
 from tests.client import ACCOUNTS_TOOL, COUNT_TOOL, LIST_TOOL, agent_client
 from tests.conftest import GateStarter, RunningGate, operator
+from tests.hostile import CORPUS, assert_no_corpus, observe_gate
 from tests.imap_standin import (
     PASSWORD,
     PEEKING_ITEM,
@@ -26,6 +28,7 @@ from tests.imap_standin import (
     ImapStandIn,
     Mail,
     fetch_items,
+    hostile_inbox,
     imap_serving,
     mail,
 )
@@ -129,6 +132,57 @@ async def test_a_message_the_server_cannot_size_is_one_skip_and_not_a_failed_rea
 
 
 @pytest.mark.anyio
+async def test_several_messages_the_server_cannot_size_are_each_one_skip_among_good_ones(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    mails = [
+        mail(uid, f"s{uid}@example.test", f"2026-01-05T18:{uid:02d}:00Z", body=f"Text {uid}.")
+        for uid in range(1, 8)
+    ]
+    for index in (0, 3, 4):
+        mails[index].added_header = ICLOUD_HEADER
+        mails[index].unsizable = True
+    with imap_serving(mails) as standin:
+        before = standin.flags()
+        with serving_gate(start_gate, tmp_path, "imap", standin) as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL, sort="received_asc")
+
+    assert [item["received"] for item in listing["items"]] == [
+        "2026-01-05T18:02Z",
+        "2026-01-05T18:03Z",
+        "2026-01-05T18:06Z",
+        "2026-01-05T18:07Z",
+    ]
+    entry = account_of(listing)
+    assert (entry["status"], entry["skipped_items"]) == ("incomplete", "3")
+    assert_read_only(standin, before)
+
+
+@pytest.mark.anyio
+async def test_no_corpus_string_reaches_any_channel_from_a_hostile_imap_mailbox(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    mails = hostile_inbox()
+    mails[0].added_header = ICLOUD_HEADER  # one of them is also one the server mis-sizes
+    mails[0].unsizable = True
+    with imap_serving(mails) as standin:
+        with serving_gate(start_gate, tmp_path, "imap", standin) as gate:
+            channels = await observe_gate(gate)
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL)
+                channels["accounts"] = json.dumps(await call(client, ACCOUNTS_TOOL))
+            channels["log"] = gate.log.read_text(errors="replace")
+
+    assert len(listing["items"]) == 2 * len(CORPUS) - 1
+    assert (account_of(listing)["status"], account_of(listing)["skipped_items"]) == (
+        "incomplete",
+        "1",
+    )
+    assert_no_corpus(channels)
+
+
+@pytest.mark.anyio
 async def test_a_mailbox_that_drops_every_fetch_is_still_an_outage_and_not_skipped_mail(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
@@ -210,8 +264,8 @@ def test_the_stand_in_announces_a_literal_that_is_too_small_only_when_asked_to()
         with client:
             client.login(USER, PASSWORD)
             client.select_folder("INBOX", readonly=True)
-            sized: dict[Any, Any] = client.fetch([1], ["BODY.PEEK[]<0.65536>"])
+            sized: dict[Any, Any] = client.fetch([1], imapmail.CAPPED_BODY)
             with pytest.raises(imaplib.IMAP4.abort, match="unexpected response"):
-                client.fetch([2], ["BODY.PEEK[]<0.65536>"])
+                client.fetch([2], imapmail.CAPPED_BODY)
 
     assert sized[1][b"BODY[]<0>"].startswith(b"From:")

@@ -63,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help=(
             "a file path, an http(s) URL (https://dav.mailbox.org for a mailbox.org calendar), "
-            "or imaps://HOST for a mailbox.org mail account"
+            "or imaps://HOST for a mailbox.org or generic IMAP mail account"
         ),
     )
     add.add_argument("--credentials", type=Path, help="file holding the upstream credentials")
