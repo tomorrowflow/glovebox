@@ -150,7 +150,10 @@ class Access:
             )
 
     def remove_account(self, name: str) -> None:
-        """Remove an account, the items stored for it and its place in every token's scope."""
+        """Remove an account, its stored items and calendar events, and its sync state.
+
+        The account also leaves every token's scope.
+        """
         with db.transaction(self._path) as database:
             account = _account_named(database, name)
             if account is None:
