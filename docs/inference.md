@@ -12,7 +12,8 @@ The gate speaks `POST /v1/chat/completions` and nothing runtime-specific, so any
 |---|---|
 | **Ollama** (default) | Maintained: stable v0.40.17 (10 Nov 2026), v0.40.16 (9 Nov) and v0.40.15 (3 Nov) in the [release feed](https://github.com/ollama/ollama/releases), checked 23 Nov 2026. The native macOS build supports Apple M-series CPU and GPU on macOS Sonoma 14 or later, with Metal acceleration ([macOS](https://docs.ollama.com/macos), [GPU](https://docs.ollama.com/gpu)). It pulls and stores models itself and binds `127.0.0.1:11434` by default. It documents the OpenAI-compatible `POST /v1/chat/completions` (including `response_format`, `temperature` and `max_tokens`) and `GET /v1/models` ([compatibility](https://docs.ollama.com/api/openai-compatibility)). `llama3.1:8b` is a downloadable local model, a Q4_K_M artifact of 4.9 GB ([library](https://ollama.com/library/llama3.1:8b)). |
 | `llama-server` from llama.cpp | The engine under several runtimes; the same endpoint. More to configure by hand (model files, flags) for the same result. A fine choice if the operator wants it: set `inference.local.url` and `model`. |
-| LM Studio, MLX-based servers | Also speak the endpoint on macOS. GUI-first or younger as services; not documented further here. |
+| **oMLX** (the operator's runtime on the Mac mini) | An MLX-based server for Apple Silicon. Its maintenance state is not researched here: check its repository's releases before relying on it. It serves the OpenAI-compatible `POST /v1/chat/completions` and `GET /v1/models` on `127.0.0.1:8000`, keeps its models in a directory of the operator's choice (`/Volumes/NVME.M2/omlx` on the Mac mini), and **requires an API key** for inference (`auth.allow_unauthenticated_inference: false`). Set `inference.local.api_key_file` (below); do not turn its authentication off, which would open the models to every user on the host, agent users included. |
+| LM Studio, other MLX-based servers | Also speak the endpoint on macOS. GUI-first or younger as services; not documented further here. |
 | vLLM and similar | Built for GPU servers; no fit for the Mac mini. |
 
 Only Ollama's maintenance state and platform support were checked (research of 23 Nov 2026, from the sources linked above); the other rows are not re-checked. That is documented support, not an acceptance run on the gateway: API support establishes nothing about the quality of the four fields, JSON validity, usable context, memory or latency, which the operator measures below before production uses the classifier. Re-check the releases when upgrading.
@@ -26,7 +27,11 @@ Only Ollama's maintenance state and platform support were checked (research of 2
   "topics": [{"id": "billing", "name": "Invoices", "description": "Money owed or paid."}],
   "inference": {
     "profile": "2026-11",
-    "local": {"url": "http://127.0.0.1:11434", "model": "llama3.1:8b"},
+    "local": {
+      "url": "http://127.0.0.1:8000",
+      "model": "a-model-oMLX-serves",
+      "api_key_file": "/Users/frogger/.config/glovebox/omlx.key"
+    },
     "external": {
       "url": "https://inference.example.test",
       "model": "provider-model",
@@ -39,6 +44,8 @@ Only Ollama's maintenance state and platform support were checked (research of 2
 
 - **No `inference` section: local inference** at the defaults above (`DEFAULT_LOCAL_URL`, `DEFAULT_LOCAL_MODEL`). Without a configuration file at all it is the same, with an empty topic list: the gate asks the runtime at `DEFAULT_LOCAL_URL`, and where none is listening every classification is `unavailable` and the log has one `local inference failed` line per item tried. Nothing leaves the host either way. To switch the classifier off, write the file with `"inference": {"backend": null}`.
 - `local.url` must be on this host (`localhost` or a loopback address). The gate refuses anything else, so "local" cannot quietly mean another machine. The URL is the server's base: the gate adds `/v1/chat/completions` after any path prefix.
+- `local.api_key_file` is optional, for a runtime that wants a key (oMLX): the same rules as `external.api_key_file`, a file only the gateway's user may read (mode `0600`, ADR 0004; the service refuses to start on a file open to group or others), whose contents are sent as `Authorization: Bearer` to the local URL and nowhere else, and never logged. With no `api_key_file` no `Authorization` header is sent. The key file is not part of what makes stored classifications stale: they depend on the backend's identity, its address and model, and a new key changes neither. The loopback rule for `local.url` is unchanged.
+- **oMLX can serve cloud-backed models too**, so the loopback address and the key prove nothing about where a model runs (see the last point of this list). Confirm local execution before relying on the classifier: the model must be in oMLX's model list (`curl -s -H "Authorization: Bearer $(cat KEYFILE)" http://127.0.0.1:8000/v1/models`) and its settings must show a local model directory entry (`/Volumes/NVME.M2/omlx`) and no remote or cloud provider for it; then check as in step 4 of the acceptance below that nothing left the host.
 - `external` is used only for the accounts listed in `external.accounts`, by the operator's account name. It needs `model` and a `url` that is `https` (or loopback). `api_key_file` is optional: a file only the gateway's user may read (mode `0600`, as for credentials, ADR 0004), whose contents are sent as the bearer token. It goes to the external provider and nowhere else. A listed account that does not exist does nothing; every unlisted account stays local. There is no MCP tool, token operation or account setting that can change any of this.
 - `backend: "stub"` is the deterministic test stand-in for a model; with it, `local` and `external` are refused. `backend: null` (written out) turns the classifier off, as it always has: every classification is `unavailable` and no model is asked. Leaving `backend` out is not the same thing: it means `local`.
 - **No fallback in either direction.** An account has exactly one backend. When it is down, slow, answers with an error or with something that is not a chat completion, that item's fields are `unknown` with status `unavailable`, and nothing is sent to the other backend. Unavailable results are not cached, so the item is tried again on the next read.

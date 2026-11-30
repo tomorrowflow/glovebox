@@ -410,6 +410,32 @@ async def test_the_model_is_asked_for_one_items_text_with_no_tools_and_no_creden
     assert b"provider-secret-key" not in local.seen[0].body
 
 
+@pytest.mark.anyio
+async def test_a_local_key_goes_to_the_local_runtime_alone_and_is_never_logged(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    state = seed_state(tmp_path / "state", BILLING, TRAVEL)
+    key = tmp_path / "local.key"
+    key.write_text("LOCALKEY-7c1e\n")
+    key.chmod(0o600)
+    with standin("inference-local", state) as local, standin("inference-external", state) as ext:
+        operator = Operator(tmp_path)
+        operator.inference = {
+            "local": {"api_key_file": str(key)},
+            "external": {"model": "m", "accounts": ["work"]},
+        }
+        operator.local, operator.external = local.url, ext.url
+
+        results, log = await classify_each(start_gate, tmp_path, operator)
+
+    assert results["home"] == CLASSIFIED
+    assert local.seen[0].headers["Authorization"] == "Bearer LOCALKEY-7c1e"
+    # The external provider gets no header from a key it was not given.
+    assert "Authorization" not in ext.seen[0].headers
+    assert b"LOCALKEY" not in ext.seen[0].body + local.seen[0].body
+    assert "LOCALKEY" not in log.read_text()
+
+
 # --- the model's reply is untrusted -----------------------------------------------------
 
 
@@ -515,6 +541,27 @@ def test_a_key_file_open_to_others_is_not_used_and_nothing_is_sent(
     key = secret_key_file(tmp_path, 0o644)
     with standin("inference-external", stub_state(tmp_path)) as server:
         backend = InferenceClassifier(endpoint(server.url, key), "external")
+        with pytest.raises(ClassifierUnavailable):
+            backend.classify("t", TOPIC_LIST)
+
+    assert server.seen == []
+    assert "KEYMATERIAL" not in caplog.text
+
+
+def test_no_local_key_means_no_authorization_header(tmp_path: Path) -> None:
+    with standin("inference-local", stub_state(tmp_path)) as server:
+        InferenceClassifier(endpoint(server.url), "local").classify("t", TOPIC_LIST)
+
+    assert "Authorization" not in server.seen[0].headers
+
+
+def test_a_local_key_file_open_to_others_is_not_used_and_nothing_is_sent(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    key = secret_key_file(tmp_path, 0o640)
+    with standin("inference-local", stub_state(tmp_path)) as server:
+        backend = InferenceClassifier(endpoint(server.url, key), "local")
         with pytest.raises(ClassifierUnavailable):
             backend.classify("t", TOPIC_LIST)
 
@@ -892,6 +939,8 @@ def test_an_account_digest_covers_its_own_inference_settings_and_no_others() -> 
         {"local": {"model": "some-model:Cloud"}},
         {"local": {"model": CORPUS["injection"]}},
         {"local": {"unknown": 1}},
+        {"local": {"api_key_file": ""}},
+        {"local": {"api_key_file": 7}},
         {"external": {"url": "http://inference.example.test", "model": "m"}},  # https only
         {"external": {"url": "https://inference.example.test"}},  # a model is required
         {"external": {"model": "m", "accounts": ["Not A Name"]}},
@@ -969,6 +1018,27 @@ def test_the_service_refuses_to_start_with_an_unusable_key_file(tmp_path: Path) 
 
     assert result.returncode != 0
     assert "KEYMATERIAL" not in result.stdout + result.stderr
+
+
+def test_the_service_refuses_to_start_with_an_unusable_local_key_file(tmp_path: Path) -> None:
+    key = secret_key_file(tmp_path, 0o640)
+
+    result = run_gate_process(tmp_path, {"inference": {"local": {"api_key_file": str(key)}}})
+
+    assert result.returncode != 0
+    assert "inference.local.api_key_file" in result.stderr
+    assert "KEYMATERIAL" not in result.stdout + result.stderr
+
+
+def test_the_local_key_file_is_not_part_of_what_makes_a_classification_stale(
+    tmp_path: Path,
+) -> None:
+    # The backend's identity is its address and model; the key only lets the gate in.
+    plain = parse_classifier_config({})
+    keyed = parse_classifier_config({"inference": {"local": {"api_key_file": "/some/key"}}})
+
+    assert keyed.local.key_file == Path("/some/key")
+    assert keyed.digest("home") == plain.digest("home")
 
 
 def test_the_service_refuses_to_start_when_an_external_account_has_no_address(

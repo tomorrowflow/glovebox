@@ -41,12 +41,12 @@ def build_classifiers(
     Each account has exactly one backend: its route in the configuration. There is no
     other classifier to turn to when it fails.
     """
-    key_file = config.external.key_file if config.external else None
-    if key_file is not None:
-        try:
-            read_credentials(key_file)
-        except CredentialsError as error:
-            raise ConfigError(f"inference.external.api_key_file: {error}") from None
+    for section, endpoint in (("local", config.local), ("external", config.external)):
+        if endpoint is not None and endpoint.key_file is not None:
+            try:
+                read_credentials(endpoint.key_file)
+            except CredentialsError as error:
+                raise ConfigError(f"inference.{section}.api_key_file: {error}") from None
     classifiers: dict[str | None, QuarantinedClassifier] = {}
 
     def make(route: str | None) -> QuarantinedClassifier:
