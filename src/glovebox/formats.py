@@ -26,6 +26,12 @@ TOPIC_UNKNOWN = "unknown"
 RESERVED_TOPICS = (TOPIC_OTHER, TOPIC_UNKNOWN)
 MAX_TOPICS = 32
 
+# An invoice amount: 0.00 to 1000000.00, two places, no sign and no leading zeros.
+AMOUNT_MAX = 1_000_000
+AMOUNT_PATTERN = r"^(0|[1-9][0-9]{0,5})\.[0-9]{2}$|^1000000\.00$"
+AMOUNT_MAX_LENGTH = len(f"{AMOUNT_MAX}.00")
+MAX_PROPOSED_TIMES = 3
+
 # Limits that bound side channels (ADR 0001).
 WINDOW_DAYS = 30  # mail is neither ingested nor served beyond this
 LOOK_AHEAD_DAYS = 90  # calendar events are neither ingested nor served beyond this

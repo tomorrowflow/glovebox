@@ -4,11 +4,16 @@ status: accepted
 
 # Semantic fields come from a quarantined classifier inside the gate
 
-Mail triage needs judgments that deterministic parsing cannot make: topic, reply-needed, action-requested and deadline. A quarantined classifier inside the gate reads the attacker-controlled text, has no tools and no upstream credentials, and proposes only those semantic fields. Server code validates every result against the closed vocabulary; anything invalid becomes `unknown`, never raw text.
+Mail triage needs judgments that deterministic parsing cannot make: topic, reply-needed, action-requested, deadline, item kind, urgency and, for two kinds of item, an amount and proposed times. A quarantined classifier inside the gate reads the attacker-controlled text, has no tools and no upstream credentials, and proposes only those semantic fields. Server code validates every result against the closed vocabulary or bounds; anything invalid becomes `unknown`, never raw text.
 
 - Topic is an operator-configured topic ID (or `other` / `unknown`), never a name and never an agent- or classifier-created category.
 - Reply-needed and action-requested are `yes` / `no` / `unknown`.
 - Deadline is a valid timestamp within the configured date range, or `unknown`.
+- Item kind is `invoice`, `appointment_request`, `newsletter`, `notification`, `personal`, `other` or `unknown`. Urgency is `high`, `normal`, `low` or `unknown`.
+- Amount and currency exist only for an `invoice`: the amount is a decimal from 0 to 1,000,000 with two places, the currency one of `EUR`, `CHF`, `USD` and `GBP`, and the two are served together or, if either is invalid or unknown, both as `unknown`. For any other item they are absent.
+- Proposed times exist only for an `appointment_request`: up to three minute-precision timestamps within the calendar look-ahead, soonest first. A proposal with more than three, or with any time that is not valid, is dropped whole and the item has none. For any other item they are absent.
+- A value the classifier proposes for a field that does not belong to the item's kind (an amount for a newsletter) is not read.
+- Nothing free-text is extracted: no payee, subject, location or other name crosses the gate, and an amount is rebuilt by the gate from digits it parsed.
 - No summaries, quotations, generated topic names or explanations cross the gate.
 - Semantic fields are untrusted judgments and never authorize an action. Injection can steer the classifier within the allowed vocabulary (ADR 0001, non-claim a).
 - Classifications are cached until the item's content or the operator configuration changes.

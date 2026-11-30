@@ -11,6 +11,7 @@ digest, enough to tell that it changed.
 
 import hashlib
 import hmac
+import json
 import secrets
 import sqlite3
 from collections.abc import Sequence
@@ -71,14 +72,19 @@ GROUP_COLUMNS: dict[GroupBy, str] = {
     "reply_needed": "reply_needed",
     "action_requested": "action_requested",
     "deadline": "deadline",
+    "item_kind": "item_kind",
+    "urgency": "urgency",
     "classification_status": "classification_status",
 }
 STATUSES = get_args(ClassificationStatus)
 
-ITEM_COLUMN_COUNT = 15  # the columns of the items table, in the order it declares them
+ITEM_COLUMN_COUNT = 20  # the columns of the items table, in the order it declares them
 
 # The columns of an item row that the classifier decides, with its status.
-SEMANTIC_COLUMNS = "topic, reply_needed, action_requested, deadline, classification_status"
+SEMANTIC_COLUMNS = (
+    "topic, reply_needed, action_requested, deadline, item_kind, urgency,"
+    " amount, currency, proposed_times, classification_status"
+)
 
 
 @dataclass(frozen=True)
@@ -201,6 +207,13 @@ class Store:
                         classification.reply_needed,
                         classification.action_requested,
                         classification.deadline,
+                        classification.item_kind,
+                        classification.urgency,
+                        classification.amount,
+                        classification.currency,
+                        None
+                        if classification.proposed_times is None
+                        else json.dumps(classification.proposed_times),
                         classification.status,
                         prepared_item.content_digest,
                         config_digest,
@@ -367,7 +380,12 @@ class Store:
                 "reply_needed": row[9],
                 "action_requested": row[10],
                 "deadline": UNKNOWN if row[11] is None else row[11],
-                "classification_status": row[12],
+                "item_kind": row[12],
+                "urgency": row[13],
+                "amount": row[14],
+                "currency": row[15],
+                "proposed_times": None if row[16] is None else json.loads(row[16]),
+                "classification_status": row[17],
             }
             for row in rows
         ]
@@ -533,6 +551,8 @@ def _where(accounts: Sequence[str], now: datetime, filters: Filters) -> tuple[st
         ("topic = ?", filters.topic),
         ("reply_needed = ?", filters.reply_needed),
         ("action_requested = ?", filters.action_requested),
+        ("item_kind = ?", filters.item_kind),
+        ("urgency = ?", filters.urgency),
         # An unknown deadline is stored as no value, which no range matches.
         ("deadline >= ?", filters.deadline_from),
         ("deadline <= ?", filters.deadline_to),
@@ -555,10 +575,23 @@ def _reusable(row: Any, content_digest: str, config_digest: str) -> Classificati
     """The classification in a stored item row, if it answers for this text and configuration."""
     if row is None or (row[1], row[2]) != (content_digest, config_digest):
         return None
-    topic, reply_needed, action_requested, deadline, status = row[3:8]
+    (topic, reply_needed, action_requested, deadline, item_kind, urgency) = row[3:9]
+    amount, currency, proposed_times, status = row[9:13]
     if status not in STATUSES or status == "unavailable":
         return None
-    return Classification(topic, reply_needed, action_requested, deadline, status)
+    times = None if proposed_times is None else tuple(json.loads(proposed_times))
+    return Classification(
+        topic,
+        reply_needed,
+        action_requested,
+        deadline,
+        item_kind,
+        urgency,
+        amount,
+        currency,
+        times,
+        status,
+    )
 
 
 def _meta_key(database: sqlite3.Connection, name: str) -> bytes:

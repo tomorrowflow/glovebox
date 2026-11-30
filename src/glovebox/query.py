@@ -24,8 +24,10 @@ from glovebox.fields import (
     ClassificationStatus,
     Cursor,
     Handle,
+    ItemKind,
     Minute,
     TopicId,
+    Urgency,
     YesNoUnknown,
 )
 from glovebox.formats import CURSOR_LENGTH, MAX_ITEMS
@@ -42,6 +44,8 @@ GroupBy = Literal[
     "reply_needed",
     "action_requested",
     "deadline",
+    "item_kind",
+    "urgency",
     "classification_status",
 ]
 
@@ -74,6 +78,12 @@ class Filters(BaseModel):
     action_requested: YesNoUnknown | None = None
     deadline_from: Minute | None = None
     deadline_to: Minute | None = None
+    item_kind: ItemKind | None = Field(
+        default=None, description="Only items the classifier judged to be of this kind."
+    )
+    urgency: Urgency | None = Field(
+        default=None, description="Only items the classifier judged to have this urgency."
+    )
     classification_status: ClassificationStatus | None = None
 
     def only_filters(self) -> "Filters":

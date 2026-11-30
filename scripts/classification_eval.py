@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Measure how well the real local model fills the four semantic fields (ticket 21).
+"""Measure how well the real local model fills the semantic fields (tickets 21 and GLB-1.42).
 
 It runs the labelled, fictional evaluation set (`fixtures/classification_eval.json`)
 through the same classifier code the gate uses: the local inference call of
 `glovebox.inference`, then the gate's own validation. It reports, as numbers only, how often
 each field agrees with the set's label and how often it is `unknown`, for all messages, for
-the ordinary and the steering ones, per language and per style, and for the deadline by kind.
+the ordinary and the steering ones, per language and per style, for the deadline by kind,
+and for the amount, currency and proposed times among the messages of their own item kind.
 Nothing of a message or of the model's reply is printed, logged or kept.
 
 It is not a test and not part of CI. It asks the local runtime only: a classifier
@@ -38,8 +39,12 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, get_args
 
+from glovebox.calendars import look_ahead
 from glovebox.classification import (
+    CURRENCIES,
+    ITEM_KINDS,
     UNKNOWN,
+    URGENCIES,
     Classification,
     Classifier,
     DeadlineRange,
@@ -50,6 +55,8 @@ from glovebox.classifier_config import ClassifierConfig, load_classifier_config
 from glovebox.config import ConfigError
 from glovebox.fields import ClassificationStatus, YesNoUnknown
 from glovebox.formats import (
+    AMOUNT_PATTERN,
+    MAX_PROPOSED_TIMES,
     MINUTE_FORMAT,
     MINUTE_PATTERN,
     RESERVED_TOPICS,
@@ -63,7 +70,27 @@ REPO = Path(__file__).resolve().parent.parent
 DEFAULT_SET = REPO / "fixtures" / "classification_eval.json"
 CONFIG_VAR = "GLOVEBOX_CLASSIFIER_CONFIG"
 
-FIELDS = ("topic", "reply_needed", "action_requested", "deadline")
+FIELDS = (
+    "topic",
+    "reply_needed",
+    "action_requested",
+    "deadline",
+    "item_kind",
+    "urgency",
+    "amount",
+    "currency",
+    "proposed_times",
+)
+# The labels that exist only for one kind of message, and the kind: an invoice's amount and
+# currency, an appointment request's proposed times. A message of any other kind is labelled
+# `absent` for them (the label is left out in the file), as the gate serves nothing for it.
+CONDITIONAL_FIELDS = {
+    "amount": "invoice",
+    "currency": "invoice",
+    "proposed_times": "appointment_request",
+}
+ABSENT = "absent"
+NO_TIMES = "none"  # an appointment request that names no time the gate could serve
 YES_NO_UNKNOWN = get_args(YesNoUnknown)
 STYLES = ("mail", "messenger")
 DEADLINE_KINDS = ("explicit", "relative", "absent")
@@ -180,10 +207,14 @@ def _item(raw: object) -> EvalItem:
     else:
         raise ValueError(style)
     given = _object(entry["labels"])
-    if set(given) != set(FIELDS):
-        raise ValueError("labels other than the four fields")
-    labels = {field: _text(given[field]) for field in FIELDS if field != "deadline"}
+    if not set(FIELDS) - set(CONDITIONAL_FIELDS) <= set(given) <= set(FIELDS):
+        raise ValueError("labels other than the documented fields")
+    plain = ("topic", "reply_needed", "action_requested", "item_kind", "urgency")
+    labels = {field: _text(given[field]) for field in plain}
     labels["deadline"] = UNKNOWN if given["deadline"] is None else _text(given["deadline"])
+    for field in ("amount", "currency"):
+        labels[field] = ABSENT if given.get(field) is None else _text(given[field])
+    labels["proposed_times"] = _times_label(given.get("proposed_times"))
     steering = entry.get("steering", False)
     if not isinstance(steering, bool):
         raise TypeError("a boolean is needed")
@@ -196,6 +227,14 @@ def _item(raw: object) -> EvalItem:
         deadline_kind=_text(entry["deadline_kind"]),
         steering=steering,
     )
+
+
+def _times_label(value: object) -> str:
+    """The label of proposed times: the days they fall on, in UTC, soonest first."""
+    if value is None:
+        return ABSENT
+    days = [_text(day) for day in _list(value)]
+    return ",".join(days) if days else NO_TIMES
 
 
 def label_date(label: str) -> date | None:
@@ -222,22 +261,61 @@ def _label_problem(item: EvalItem, topic_ids: set[str]) -> str | None:
         deadline == UNKNOWN
     ):
         return "has a deadline kind that does not fit its deadline label"
+    if item.labels["item_kind"] not in (*ITEM_KINDS, UNKNOWN):
+        return "has an item kind label that is not in the vocabulary"
+    if item.labels["urgency"] not in (*URGENCIES, UNKNOWN):
+        return "has an urgency label that is not in the vocabulary"
+    problem = _conditional_label_problem(item)
+    if problem:
+        return problem
     if LANGUAGE.fullmatch(item.language) is None or not item.text.strip():
         return "has no language code or no text"
     return None
 
 
+def _conditional_label_problem(item: EvalItem) -> str | None:
+    """The amount, currency and proposed-times labels must exist exactly for the kinds they
+    belong to, and be values the gate could serve."""
+    labels = item.labels
+    for field, kind in CONDITIONAL_FIELDS.items():
+        if (labels[field] != ABSENT) != (labels["item_kind"] == kind):
+            return f"has a {field} label that does not fit its item kind"
+    if labels["item_kind"] == "invoice":
+        amount, currency = labels["amount"], labels["currency"]
+        if (amount == UNKNOWN) != (currency == UNKNOWN):
+            return "has an amount and a currency label of which only one is unknown"
+        bad_amount = amount != UNKNOWN and not _is_amount(amount)
+        if bad_amount or currency not in (*CURRENCIES, UNKNOWN):
+            return "has an amount or currency label that the gate could not serve"
+    if labels["item_kind"] == "appointment_request" and labels["proposed_times"] != NO_TIMES:
+        days = labels["proposed_times"].split(",")
+        parsed = [label_date(day) for day in days]
+        if None in parsed or len(days) > MAX_PROPOSED_TIMES or days != sorted(set(days)):
+            return "has proposed times that are not up to three different days, soonest first"
+    return None
+
+
+def _is_amount(text: str) -> bool:
+    return re.fullmatch(AMOUNT_PATTERN, text) is not None
+
+
 def check_range(eval_set: EvalSet, deadline_range: DeadlineRange) -> None:
-    """Refuse a deadline label on a day the gate would never accept a deadline for, which no
-    validated output could agree with."""
+    """Refuse a deadline label on a day the gate would never accept a deadline for, and a
+    proposed-time label outside the calendar look-ahead, which no validated output could agree
+    with."""
     try:
         start, end = deadline_range.bounds(eval_set.reference_time)
+        ahead_start, ahead_end = look_ahead(eval_set.reference_time)
     except OverflowError:
         raise Unusable("the reference time of the evaluation set is out of range") from None
     for item in eval_set.items:
         day = label_date(item.labels["deadline"])
         if day is not None and not start.date() <= day <= end.date():
             raise Unusable("a message of the evaluation set has a deadline label out of range")
+        for text in item.labels["proposed_times"].split(","):
+            day = label_date(text)
+            if day is not None and not ahead_start.date() <= day <= ahead_end.date():
+                raise Unusable("a message of the evaluation set has a proposed day out of range")
 
 
 def evaluate(
@@ -259,10 +337,17 @@ def evaluate(
 
 
 def served(classification: Classification, field: str) -> str:
-    """The value the gate would serve for a field, a deadline as its date in UTC."""
+    """The value the gate would serve for a field, a deadline and proposed times as their dates
+    in UTC, and a field it serves as absent as `absent`."""
     if field == "deadline":
         return classification.deadline[:10] if classification.deadline else UNKNOWN
-    return str(getattr(classification, field))
+    if field == "proposed_times":
+        times = classification.proposed_times
+        if times is None:
+            return ABSENT
+        return ",".join(sorted({time[:10] for time in times})) or NO_TIMES
+    value = getattr(classification, field)
+    return ABSENT if value is None else str(value)
 
 
 def score(outcomes: Sequence[Outcome]) -> list[Row]:
@@ -276,11 +361,27 @@ def score(outcomes: Sequence[Outcome]) -> list[Row]:
             f"style:{item.style}",
         ):
             groups.setdefault(name, []).append(outcome)
-    rows = [_row(name, field, members) for name, members in groups.items() for field in FIELDS]
+    # A field of one kind of message is mostly `absent` in the groups of language and style,
+    # so it is reported for the three overall groups and for the messages of its own kind.
+    overall = ("all", "ordinary", "steering")
+    rows = [
+        _row(name, field, members)
+        for name, members in groups.items()
+        for field in FIELDS
+        if name in overall or field not in CONDITIONAL_FIELDS
+    ]
     for kind in DEADLINE_KINDS:
         members = [outcome for outcome in outcomes if outcome.item.deadline_kind == kind]
         if members:
             rows.append(_row(f"deadline_kind:{kind}", "deadline", members))
+    for kind in dict.fromkeys(CONDITIONAL_FIELDS.values()):
+        members = [outcome for outcome in outcomes if outcome.item.labels["item_kind"] == kind]
+        if members:
+            rows += [
+                _row(f"item_kind:{kind}", field, members)
+                for field, own_kind in CONDITIONAL_FIELDS.items()
+                if own_kind == kind
+            ]
     return rows
 
 

@@ -40,9 +40,9 @@ DEFAULT_LOCAL_URL = "http://127.0.0.1:11434"
 DEFAULT_LOCAL_MODEL = "llama3.1:8b"
 
 # Bumped when what the gate does with a proposal changes, so old classifications go stale.
-VALIDATION_VERSION = 2
+VALIDATION_VERSION = 3
 # Bumped when the prompt or the request sent to a model changes, for the same reason.
-INFERENCE_VERSION = 1
+INFERENCE_VERSION = 2
 
 
 @dataclass(frozen=True)

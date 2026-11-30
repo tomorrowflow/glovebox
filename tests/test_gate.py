@@ -55,6 +55,11 @@ ITEM_FIELDS = {
     "reply_needed",
     "action_requested",
     "deadline",
+    "item_kind",
+    "urgency",
+    "amount",
+    "currency",
+    "proposed_times",
     "classification_status",
 }
 
