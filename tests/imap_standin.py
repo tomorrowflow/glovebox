@@ -66,6 +66,7 @@ class Mail:
     # of the message and, with `unsizable`, for every body fetch of the message.
     added_header: bytes | None = None
     unsizable: bool = False
+    claimed_size: int | None = None  # what `RFC822.SIZE` says instead of the message's size
 
 
 def quoted(text: bytes) -> bytes:
@@ -258,7 +259,8 @@ def render_item(item: str, message: Mail, writable: bool) -> bytes:
         stamp = f"{when.day:02d}-{MONTHS[when.month - 1]}-{when.year} {when:%H:%M:%S} +0000"
         return b'INTERNALDATE "' + stamp.encode() + b'"'
     if name == "RFC822.SIZE":
-        return b"RFC822.SIZE %d" % len(message.raw)
+        claimed = len(message.raw) if message.claimed_size is None else message.claimed_size
+        return b"RFC822.SIZE %d" % claimed
     if name == "BODYSTRUCTURE":
         return b"BODYSTRUCTURE " + message.structure
     found = re.fullmatch(r"BODY(\.PEEK)?\[([^\]]*)\](?:<(\d+)\.(\d+)>)?", item, re.IGNORECASE)

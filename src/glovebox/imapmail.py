@@ -18,7 +18,9 @@ A message is fetched whole when its `RFC822.SIZE` says it fits the cap, and only
 as a range. A range that reaches past the end of a message is what iCloud mis-sizes: it adds an
 `Original-recipient` header to the message and announces the literal without it, so the
 library reads that header as a response and aborts. A response like that leaves the connection
-unusable, so the read opens a new one and skips that one message.
+unusable, so the read opens a new one and skips that one message. Only an abort while the text
+is fetched counts so: the metadata of the same messages had just been answered. The text read
+of a message is cut at the cap whatever its `RFC822.SIZE` said, which a server can get wrong.
 
 The IMAP library is IMAPClient. This module raises its own errors, with no detail on purpose:
 what a server or a message says stays out of exceptions, logs and responses.
@@ -83,6 +85,10 @@ DISPOSITION_OF_TEXT, DISPOSITION_OF_MESSAGE, DISPOSITION_OF_OTHER = 9, 11, 8
 
 class MailboxError(Exception):
     """The mailbox could not be read or understood. It carries no detail."""
+
+
+class UnreadableText(Exception):
+    """The server broke the connection while sending the text of some messages."""
 
 
 class MailboxBlocked(MailboxError):
@@ -358,7 +364,6 @@ class Session:
         self._login = login
         self._budget = budget
         self.validity = 0
-        self.reopened = 0  # how many connections a response broke
         self._client = self._open()
 
     def __enter__(self) -> "Session":
@@ -385,7 +390,6 @@ class Session:
         return client
 
     def reopen(self) -> None:
-        self.reopened += 1
         try:
             self._client.shutdown()  # no logout: what it would read is what broke it
         except Exception:
@@ -414,13 +418,26 @@ class Session:
             (ranged, CAPPED_BODY, CAPPED_BODY_KEY),
         ):
             if chosen:
-                bodies = self._client.fetch(chosen, items)
-                raw.update({uid: data.get(key) for uid, data in bodies.items()})
+                try:
+                    bodies = self._client.fetch(chosen, items)
+                except imaplib.IMAP4.abort as failure:
+                    if UNREADABLE_RESPONSE not in str(failure):
+                        raise
+                    # The server answered the metadata fine and broke on the text: that is
+                    # these messages' doing, where a server that cannot answer anything is not.
+                    self.reopen()
+                    raise UnreadableText from None
+                raw.update({uid: _capped(data.get(key)) for uid, data in bodies.items()})
         return {uid: (data, raw.get(uid)) for uid, data in found.items()}
 
 
 def _fits(size: object) -> bool:
     return isinstance(size, int) and size <= MAX_MESSAGE_BYTES
+
+
+def _capped(raw: Any) -> Any:
+    """The text of a message cut to the cap, whatever the server's size said of it."""
+    return raw[:MAX_MESSAGE_BYTES] if isinstance(raw, bytes) else raw
 
 
 def _read(location: Location, login: Login, since: datetime, budget: Budget) -> InboxRead:
@@ -432,10 +449,6 @@ def _read(location: Location, login: Login, since: datetime, budget: Budget) -> 
             batch, unreadable = _fetch(session, wanted[start : start + BATCH_SIZE], budget)
             messages.extend(batch)
             skipped += unreadable
-        # Mail that broke the connection is one message's doing only if the rest could be
-        # read: a server that breaks it every time has nothing to show, and is an outage.
-        if session.reopened and not messages:
-            raise MailboxError
     # A read that ran out of time on its last command, or on the logout whose failure the
     # client swallows, is no success either.
     budget.check()
@@ -446,18 +459,15 @@ def _fetch(session: Session, uids: Sequence[int], budget: Budget) -> tuple[list[
     """A batch of messages and the number that could not be understood.
 
     A response the library cannot take is retried a message at a time, so that one malformed
-    message costs one skip and not the batch. One that breaks the connection (iCloud's
-    mis-sized literal) is retried on a new connection; a connection that went away is an
-    outage and ends the read.
+    message costs one skip and not the batch. Text that breaks the connection (iCloud's
+    mis-sized literal) is retried on a new connection the same way; a connection that went
+    away, or a server that cannot answer for the messages at all, is an outage and ends the
+    read.
     """
     budget.check()
     try:
         response = session.fetch(uids)
-    except (ProtocolError, imaplib.IMAP4.abort) as failure:
-        if isinstance(failure, imaplib.IMAP4.abort):
-            if UNREADABLE_RESPONSE not in str(failure):
-                raise
-            session.reopen()
+    except (ProtocolError, UnreadableText):
         budget.check()  # a cut-off connection can look like a malformed response
         if len(uids) == 1:
             return [], 1

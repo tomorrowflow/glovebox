@@ -11,12 +11,14 @@ import imaplib
 import json
 import subprocess
 from contextlib import AbstractContextManager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from glovebox import imapmail
+from glovebox.credentials import Secret
 from tests.client import ACCOUNTS_TOOL, COUNT_TOOL, LIST_TOOL, agent_client
 from tests.conftest import GateStarter, RunningGate, operator
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
@@ -132,6 +134,70 @@ async def test_a_message_the_server_cannot_size_is_one_skip_and_not_a_failed_rea
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_mailbox_whose_only_message_cannot_be_sized_is_one_skip_and_not_an_outage(
+    start_gate: GateStarter, tmp_path: Path, kind: str
+) -> None:
+    (only,) = icloud_inbox()[1:2]
+    only.unsizable = True
+    with imap_serving([only]) as standin:
+        before = standin.flags()
+        with serving_gate(start_gate, tmp_path, kind, standin) as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL)
+
+    assert listing["items"] == []
+    entry = account_of(listing)
+    assert (entry["status"], entry["skipped_items"]) == ("incomplete", "1")
+    assert listing["error"] != "source_unavailable"
+    assert_read_only(standin, before)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fault", ["garbage", "fetch_drop"])
+async def test_a_server_that_breaks_every_fetch_is_an_outage_and_not_skipped_mail(
+    start_gate: GateStarter, tmp_path: Path, fault: str
+) -> None:
+    with imap_serving(icloud_inbox()) as standin:
+        with serving_gate(start_gate, tmp_path, "imap", standin) as gate:
+            async with agent_client(gate) as client:
+                standin.fault = fault
+                down = await call(client, LIST_TOOL)
+
+    assert down["error"] == "source_unavailable"
+    assert account_of(down)["status"] == "stale"
+
+
+def long_text_mail(uid: int, tail: str) -> Mail:
+    """A message of about 200 KiB whose last line is `tail`."""
+    filler = ("A line of filler text, long enough to fill the message.\n" * 4000)[:200_000]
+    return mail(uid, "long@example.test", "2026-01-05T18:00:00Z", body=f"{filler}\n{tail}")
+
+
+@pytest.mark.parametrize("claimed", [100, 1_000_000_000])
+def test_the_text_read_of_a_message_is_cut_at_the_cap_whatever_its_size_metadata_says(
+    claimed: int,
+) -> None:
+    big = long_text_mail(1, "TAIL-MARKER")
+    big.claimed_size = claimed
+    small = mail(2, "small@example.test", "2026-01-05T18:01:00Z", body="Short.")
+    small.claimed_size = claimed
+    with imap_serving([big, small]) as standin:
+        found = read_standin(standin)
+
+    texts = {message.key.split(":")[1]: message.text for message in found.messages}
+    assert found.skipped == 0
+    assert "TAIL-MARKER" not in texts["1"] and len(texts["1"]) <= imapmail.MAX_MESSAGE_BYTES
+    assert "Short." in texts["2"]
+
+
+def read_standin(standin: ImapStandIn) -> imapmail.InboxRead:
+    location = imapmail.location_of(standin.url)
+    login = imapmail.Login(USER, Secret(PASSWORD))
+    return imapmail.read_inbox(location, login, datetime(2025, 12, 11, tzinfo=UTC))
+
+
+@pytest.mark.anyio
 async def test_several_messages_the_server_cannot_size_are_each_one_skip_among_good_ones(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
@@ -180,20 +246,6 @@ async def test_no_corpus_string_reaches_any_channel_from_a_hostile_imap_mailbox(
         "1",
     )
     assert_no_corpus(channels)
-
-
-@pytest.mark.anyio
-async def test_a_mailbox_that_drops_every_fetch_is_still_an_outage_and_not_skipped_mail(
-    start_gate: GateStarter, tmp_path: Path
-) -> None:
-    with imap_serving(icloud_inbox()) as standin:
-        with serving_gate(start_gate, tmp_path, "imap", standin) as gate:
-            async with agent_client(gate) as client:
-                standin.fault = "fetch_drop"
-                down = await call(client, LIST_TOOL)
-
-    assert down["error"] == "source_unavailable"
-    assert account_of(down)["status"] == "stale"
 
 
 @pytest.mark.anyio
