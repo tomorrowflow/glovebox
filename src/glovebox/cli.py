@@ -62,7 +62,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--source",
         required=True,
         help=(
-            "a file path, an http(s) URL (https://dav.mailbox.org for a mailbox.org calendar), "
+            "a file path, an http(s) URL (https://dav.mailbox.org for a mailbox.org calendar, "
+            "the server's CalDAV address for a caldav one), "
             "or imaps://HOST for a mailbox.org mail account"
         ),
     )

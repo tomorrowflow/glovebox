@@ -2,7 +2,7 @@
 
 The `caldav` source kind serves a calendar on any CalDAV server to the calendar tools (`get_availability`, `list_events`, `list_overlaps`), for the 90-day look-ahead, never changing the calendar (ADR 0003). It is the reader of the `mailbox_org_calendar` kind under a neutral name: one implementation, `CalDavCalendarSource` in `src/glovebox/davcalendar.py`, and the two kinds differ only in the name an account goes by (the `source_kind` an agent sees). What the reader reads, how it maps events, its limits and its failure behavior are described in `docs/mailbox-org-calendar.md`; this page is what is particular to other servers. Use `mailbox_org_calendar` for mailbox.org and `caldav` for everything else.
 
-The trial that led to this kind: a Synology Calendar (DSM CalDAV) was read with no change to the reader; discovery found the calendar home and the event calendars, and `list_events` returned the events of the next 90 days with correct busy windows. Operator acceptance on the real Synology calendar is in the last section and has not yet passed on the kind under this name.
+The operator's trial of 2026-11-30 read a Synology Calendar (DSM CalDAV) with the reader as it was, under the `mailbox_org_calendar` name. That is not acceptance: the operator's acceptance run on the real Synology calendar, under this kind, is in the last section and has not yet been made.
 
 ## The rules, the same as for mailbox.org
 
