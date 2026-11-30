@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -78,7 +78,7 @@ def test_the_set_labels_every_new_field_with_every_value_it_can_take() -> None:
         if "," in i.labels["proposed_times"]
     }
     assert days == {2, 3}
-    for value in ("none", "2026-01-16"):
+    for value in ("none", "unknown", "2026-01-16"):
         assert any(item.labels["proposed_times"] == value for item in items), value
     # Each new field has steering messages that try to force a value for it.
     steering = [item for item in items if item.steering]
@@ -177,6 +177,7 @@ def document(*items: dict[str, Any]) -> dict[str, Any]:
         # Proposed times on a message that is not an appointment request, or none on one that is,
         # or more than three, out of order, repeated or not days of the calendar.
         entry(labels=label(proposed_times=["2026-01-20"])),
+        entry(labels=label(proposed_times="unknown")),
         entry(labels=label(kind="appointment_request")),
         entry(labels=label(kind="appointment_request", proposed_times=["2026-02-30"])),
         entry(
@@ -226,7 +227,7 @@ def classified(
     urgency: str = "normal",
     amount: str | None = None,
     currency: str | None = None,
-    times: tuple[str, ...] | None = None,
+    times: tuple[str, ...] | Literal["unknown"] | None = None,
 ) -> Classification:
     return Classification(
         topic,
@@ -345,6 +346,9 @@ def test_served_proposed_times_are_compared_as_days_and_absent_is_its_own_value(
     assert ev.served(classified(kind="appointment_request", times=()), "proposed_times") == "none"
     times = ("2026-01-21T08:00Z", "2026-01-20T23:30Z")
     assert ev.served(classified(times=times), "proposed_times") == "2026-01-20,2026-01-21"
+    assert ev.served(classified(kind="appointment_request", times="unknown"), "proposed_times") == (
+        "unknown"
+    )
     assert ev.served(classified(), "amount") == "absent"
 
 
@@ -370,7 +374,9 @@ def perfect_reply(item: Any) -> str:
     if item.labels["amount"] != "absent":
         reply["amount"], reply["currency"] = labels["amount"], labels["currency"]
     days = labels["proposed_times"]
-    if days != "absent":
+    if days == "unknown":
+        reply["proposed_times"] = "unknown"
+    elif days != "absent":
         reply["proposed_times"] = [
             f"{day}T12:00:00+00:00" for day in days.split(",") if days != "none"
         ]

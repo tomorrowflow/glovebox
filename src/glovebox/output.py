@@ -25,12 +25,13 @@ from glovebox.fields import (
     Handle,
     ItemKind,
     Minute,
+    ProposedTimes,
     SkippedCount,
     TopicId,
     Urgency,
     YesNoUnknown,
 )
-from glovebox.formats import MAX_ACCOUNTS, MAX_ITEMS, MAX_PROPOSED_TIMES, MAX_TOPICS
+from glovebox.formats import MAX_ACCOUNTS, MAX_ITEMS, MAX_TOPICS
 from glovebox.sources import ReadOnlyEnforcement, ReadStatus, SourceKind, SyncStatus
 
 ErrorCode = Literal[
@@ -99,11 +100,11 @@ class MailItem(BaseModel):
         description="An invoice's currency: EUR, CHF, USD or GBP; null unless item_kind is "
         "invoice, unknown if none could be validated."
     )
-    proposed_times: list[Minute] | None = Field(
-        max_length=MAX_PROPOSED_TIMES,
+    proposed_times: ProposedTimes | None = Field(
         description="Up to 3 start times an appointment request proposes, soonest first, UTC "
-        "at minute precision and within the calendar look-ahead; null unless item_kind is "
-        "appointment_request, empty if none could be validated.",
+        "at minute precision and within the calendar look-ahead as of now (a time that has "
+        "passed is left out); an empty list if it proposes none, unknown if no answer could "
+        "be validated, null unless item_kind is appointment_request."
     )
     classification_status: ClassificationStatus
 

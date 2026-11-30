@@ -24,7 +24,7 @@ from typing import Any, get_args
 from glovebox import db
 from glovebox.availability import look_ahead_range
 from glovebox.calendars import BLOCKING_STATUSES, SourceCalendar, clip_to_look_ahead, look_ahead
-from glovebox.classification import UNKNOWN, Classification
+from glovebox.classification import UNKNOWN, Classification, Times
 from glovebox.db import MINT_ATTEMPTS, new_handle
 from glovebox.fields import ClassificationStatus
 from glovebox.formats import (
@@ -211,9 +211,7 @@ class Store:
                         classification.urgency,
                         classification.amount,
                         classification.currency,
-                        None
-                        if classification.proposed_times is None
-                        else json.dumps(classification.proposed_times),
+                        _encode_times(classification.proposed_times),
                         classification.status,
                         prepared_item.content_digest,
                         config_digest,
@@ -384,7 +382,7 @@ class Store:
                 "urgency": row[13],
                 "amount": row[14],
                 "currency": row[15],
-                "proposed_times": None if row[16] is None else json.loads(row[16]),
+                "proposed_times": _served_times(row[16], now),
                 "classification_status": row[17],
             }
             for row in rows
@@ -579,7 +577,6 @@ def _reusable(row: Any, content_digest: str, config_digest: str) -> Classificati
     amount, currency, proposed_times, status = row[9:13]
     if status not in STATUSES or status == "unavailable":
         return None
-    times = None if proposed_times is None else tuple(json.loads(proposed_times))
     return Classification(
         topic,
         reply_needed,
@@ -589,9 +586,32 @@ def _reusable(row: Any, content_digest: str, config_digest: str) -> Classificati
         urgency,
         amount,
         currency,
-        times,
+        _decode_times(proposed_times),
         status,
     )
+
+
+def _encode_times(times: Times | None) -> str | None:
+    """Proposed times as stored: a JSON list of minutes, or the JSON string `unknown`."""
+    return None if times is None else json.dumps(times)
+
+
+def _decode_times(stored: str | None) -> Times | None:
+    if stored is None:
+        return None
+    times = json.loads(stored)
+    return UNKNOWN if times == UNKNOWN else tuple(times)
+
+
+def _served_times(stored: str | None, now: datetime) -> list[str] | str | None:
+    """Proposed times as served at `now`: only those inside the calendar look-ahead of this
+    clock, whenever the classification was made, so one that has passed is never offered
+    (and a stored proposal stays valid across restarts and while a source cannot be read)."""
+    times = _decode_times(stored)
+    if times is None or times == UNKNOWN:
+        return times
+    start, end = look_ahead(now)
+    return [time for time in times if minute(start) <= time <= minute(end)]
 
 
 def _meta_key(database: sqlite3.Connection, name: str) -> bytes:

@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Protocol, get_args
+from typing import Final, Literal, Protocol, get_args
 
 from glovebox.calendars import look_ahead
 from glovebox.fields import ClassificationStatus, Currency, ItemKind, Urgency
@@ -34,7 +34,9 @@ MAX_OUTPUT_CHARS = 2048
 # A deadline can lie this far ahead of the classification unless the operator sets a range.
 DEFAULT_DEADLINE_DAYS_AHEAD = 365
 
-UNKNOWN = "unknown"
+UNKNOWN: Final = "unknown"
+# Proposed times as classified: minutes soonest first (possibly none), or `unknown`.
+Times = tuple[str, ...] | Literal["unknown"]
 YES_NO = ("yes", "no")
 ITEM_KINDS = tuple(kind for kind in get_args(ItemKind) if kind != "unknown")
 URGENCIES = tuple(level for level in get_args(Urgency) if level != "unknown")
@@ -86,7 +88,7 @@ class Classification:
     urgency: str
     amount: str | None  # an invoice's amount with two places, or `unknown`
     currency: str | None  # an invoice's currency, or `unknown`
-    proposed_times: tuple[str, ...] | None  # minute timestamps, soonest first
+    proposed_times: Times | None  # minute timestamps soonest first, or `unknown`
     status: ClassificationStatus
 
 
@@ -256,16 +258,17 @@ def _moment(value: object, earliest: datetime, latest: datetime) -> str | None:
     return minute(parsed)
 
 
-def _times(value: object, earliest: datetime, latest: datetime) -> tuple[bool, tuple[str, ...]]:
-    """Whether the proposal was valid, and its minutes, soonest first. One that is not
-    valid is dropped as a whole, never in part. `unknown` and an empty list both name none."""
+def _times(value: object, earliest: datetime, latest: datetime) -> tuple[bool, Times]:
+    """Whether the proposal was valid, and its minutes, soonest first. An empty list is a
+    valid answer (no time is proposed); a proposal that is not valid is `unknown` as a whole,
+    never in part, as is one that says so."""
     if value == UNKNOWN:
-        return True, ()
+        return True, UNKNOWN
     if not isinstance(value, list) or len(value) > MAX_PROPOSED_TIMES:
-        return False, ()
+        return False, UNKNOWN
     moments = [_moment(entry, earliest, latest) for entry in value]
     if None in moments:
-        return False, ()
+        return False, UNKNOWN
     return True, tuple(sorted({moment for moment in moments if moment is not None}))
 
 

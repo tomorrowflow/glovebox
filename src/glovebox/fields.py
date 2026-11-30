@@ -7,7 +7,7 @@ page cursor, with a fixed length and an anchored pattern.
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, StringConstraints
+from pydantic import AfterValidator, Field, StringConstraints
 
 from glovebox.formats import (
     AMOUNT_MAX_LENGTH,
@@ -18,6 +18,7 @@ from glovebox.formats import (
     CURSOR_PATTERN,
     HANDLE_LENGTH,
     HANDLE_PATTERN,
+    MAX_PROPOSED_TIMES,
     MINUTE_FORMAT,
     MINUTE_LENGTH,
     MINUTE_PATTERN,
@@ -62,6 +63,9 @@ Amount = (
     ]
     | Literal["unknown"]
 )
+# An appointment request's proposed start times (an empty list: none proposed), or `unknown`
+# when the classifier's answer could not be validated.
+ProposedTimes = Annotated[list[Minute], Field(max_length=MAX_PROPOSED_TIMES)] | Literal["unknown"]
 # Whether a calendar event holds the operator's time. `busy`: it does. `tentative`: it may.
 # `free`: it does not (cancelled, declined or marked as free time). `unknown`: the source said
 # something outside this vocabulary, which is never taken to mean free.

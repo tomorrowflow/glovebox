@@ -60,8 +60,8 @@ most two decimals (for example 120.50), or "unknown" if none is stated clearly.
 - "currency": only if "item_kind" is "invoice": "EUR", "CHF", "USD" or "GBP", or \
 "unknown" if it is none of these or not stated.
 - "proposed_times": only if "item_kind" is "appointment_request": a list of at most 3 \
-proposed start times, each as ISO 8601 with a UTC offset, or an empty list if none is \
-named.
+proposed start times, each as ISO 8601 with a UTC offset, an empty list if none is \
+named, or "unknown" if you cannot tell.
 
 Topics:
 {topics}"""

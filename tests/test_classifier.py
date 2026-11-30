@@ -236,6 +236,22 @@ async def test_topic_ids_are_listed_and_items_carry_validated_semantic_fields(
 
 
 @pytest.mark.anyio
+async def test_the_item_schema_tells_unknown_proposed_times_from_none_proposed(
+    gate: RunningGate,
+) -> None:
+    async with agent_client(gate) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    schema = tools[LIST_TOOL].output_schema
+    assert schema is not None
+    assert closed_schema_problems(schema) == []
+    branches = schema["$defs"]["MailItem"]["properties"]["proposed_times"]["anyOf"]
+    # An array (empty: none proposed), the word `unknown`, and null for any other kind of item.
+    assert [branch.get("type") for branch in branches] == ["array", "string", "null"]
+    assert branches[0]["maxItems"] == 3
+    assert branches[1] == {"const": "unknown", "type": "string"}
+
+
+@pytest.mark.anyio
 async def test_the_topic_list_is_empty_when_none_is_configured(gate: RunningGate) -> None:
     async with agent_client(gate) as client:
         assert await call(client, TOPICS_TOOL) == {"error": "none", "topics": []}
@@ -485,7 +501,7 @@ MALFORMED: dict[str, tuple[object, dict[str, Any]]] = {
     ),
     "appointment-times-unknown": (
         {**APPOINTMENT, "proposed_times": "unknown"},
-        {**APPOINTMENT_SERVED, "proposed_times": [], "status": "classified"},
+        {**APPOINTMENT_SERVED, "proposed_times": "unknown", "status": "classified"},
     ),
     "appointment-times-repeated": (
         {**APPOINTMENT, "proposed_times": ["2026-01-12T09:30Z", "2026-01-12T09:30:45Z"]},
@@ -501,38 +517,38 @@ MALFORMED: dict[str, tuple[object, dict[str, Any]]] = {
     ),
     "appointment-time-past": (
         {**APPOINTMENT, "proposed_times": ["2026-01-12T09:30Z", "2026-01-10T11:59Z"]},
-        {**APPOINTMENT_SERVED, "proposed_times": [], "status": "partial"},
+        {**APPOINTMENT_SERVED, "proposed_times": "unknown", "status": "partial"},
     ),
     "appointment-time-beyond-the-look-ahead": (
         {**APPOINTMENT, "proposed_times": ["2026-04-10T12:01Z"]},
-        {**APPOINTMENT_SERVED, "proposed_times": [], "status": "partial"},
+        {**APPOINTMENT_SERVED, "proposed_times": "unknown", "status": "partial"},
     ),
     "appointment-four-times": (
         {
             **APPOINTMENT,
             "proposed_times": [f"2026-01-1{day}T09:00Z" for day in (2, 3, 4, 5)],
         },
-        {**APPOINTMENT_SERVED, "proposed_times": [], "status": "partial"},
+        {**APPOINTMENT_SERVED, "proposed_times": "unknown", "status": "partial"},
     ),
     "appointment-time-unparseable": (
         {**APPOINTMENT, "proposed_times": ["next Tuesday at ten"]},
-        {**APPOINTMENT_SERVED, "proposed_times": [], "status": "partial"},
+        {**APPOINTMENT_SERVED, "proposed_times": "unknown", "status": "partial"},
     ),
     "appointment-time-without-offset": (
         {**APPOINTMENT, "proposed_times": ["2026-01-12T09:30"]},
-        {**APPOINTMENT_SERVED, "proposed_times": [], "status": "partial"},
+        {**APPOINTMENT_SERVED, "proposed_times": "unknown", "status": "partial"},
     ),
     "appointment-time-not-text": (
         {**APPOINTMENT, "proposed_times": [20260112]},
-        {**APPOINTMENT_SERVED, "proposed_times": [], "status": "partial"},
+        {**APPOINTMENT_SERVED, "proposed_times": "unknown", "status": "partial"},
     ),
     "appointment-times-not-a-list": (
         {**APPOINTMENT, "proposed_times": "2026-01-12T09:30Z"},
-        {**APPOINTMENT_SERVED, "proposed_times": [], "status": "partial"},
+        {**APPOINTMENT_SERVED, "proposed_times": "unknown", "status": "partial"},
     ),
     "appointment-times-missing": (
         {k: v for k, v in APPOINTMENT.items() if k != "proposed_times"},
-        {**APPOINTMENT_SERVED, "proposed_times": [], "status": "partial"},
+        {**APPOINTMENT_SERVED, "proposed_times": "unknown", "status": "partial"},
     ),
     "times-for-an-invoice-are-not-read": (
         {**INVOICE, "proposed_times": ["2026-01-12T09:30Z"]},
@@ -848,6 +864,49 @@ async def test_an_invoices_amount_and_an_appointments_times_are_stored_and_serve
 
 
 @pytest.mark.anyio
+async def test_a_stored_proposal_is_cut_to_the_look_ahead_of_the_clock_it_is_served_at(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """The item and its text are unchanged, so the stored classification is reused as it is
+    after each restart; what is served still follows the clock."""
+    setup = Setup(tmp_path)
+    setup.rule("body-appointment", APPOINTMENT)
+    fixture = write_fixture(tmp_path / "mail.json", mailbox(message("m1", "body-appointment", 1)))
+
+    async def served_times(now: str) -> object:
+        with start_gate(mail_fixture=fixture, extra_env=setup.env(), now=now) as gate:
+            async with agent_client(gate) as client:
+                [item] = await list_items(client)
+        return item["proposed_times"]
+
+    assert await served_times("2026-01-10T12:00:00Z") == ["2026-01-12T09:30Z", "2026-01-13T09:00Z"]
+    # The first time is behind the clock now; the second is the last minute that counts.
+    assert await served_times("2026-01-12T12:00:00Z") == ["2026-01-13T09:00Z"]
+    assert await served_times("2026-01-13T09:00:00Z") == ["2026-01-13T09:00Z"]
+    # Nothing is left: a valid empty list, not `unknown`.
+    assert await served_times("2026-01-13T09:01:00Z") == []
+    assert len(setup.calls()) == 1  # every later answer came from the stored classification
+
+
+@pytest.mark.anyio
+async def test_a_stored_proposal_beyond_the_look_ahead_of_an_earlier_clock_is_not_served(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    setup.rule("body-appointment", {**APPOINTMENT, "proposed_times": ["2026-04-10T12:00Z"]})
+    fixture = write_fixture(tmp_path / "mail.json", mailbox(message("m1", "body-appointment", 1)))
+
+    async def served_times(now: str) -> object:
+        with start_gate(mail_fixture=fixture, extra_env=setup.env(), now=now) as gate:
+            async with agent_client(gate) as client:
+                [item] = await list_items(client)
+        return item["proposed_times"]
+
+    assert await served_times("2026-01-10T12:00:00Z") == ["2026-04-10T12:00Z"]  # the last minute
+    assert await served_times("2026-01-10T11:59:00Z") == []  # a clock set back: a minute short
+
+
+@pytest.mark.anyio
 async def test_an_unavailable_classification_is_tried_again_not_cached(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
@@ -1104,7 +1163,7 @@ async def test_corpus_strings_in_item_text_and_in_classifier_output_reach_no_cha
     assert {item["urgency"] for item in items} <= {"high", "normal", "low", "unknown"}
     assert {item["amount"] for item in items} <= {None, "unknown"}
     assert {item["currency"] for item in items} <= {None, "unknown"}
-    assert all(item["proposed_times"] in (None, []) for item in items)
+    assert all(item["proposed_times"] in (None, [], "unknown") for item in items)
     assert {item["classification_status"] for item in items} <= {
         "classified",
         "partial",

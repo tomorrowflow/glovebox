@@ -230,9 +230,12 @@ def _item(raw: object) -> EvalItem:
 
 
 def _times_label(value: object) -> str:
-    """The label of proposed times: the days they fall on, in UTC, soonest first."""
+    """The label of proposed times: the days they fall on, in UTC, soonest first, or `unknown`
+    for a request whose times the gate cannot serve."""
     if value is None:
         return ABSENT
+    if value == UNKNOWN:
+        return UNKNOWN
     days = [_text(day) for day in _list(value)]
     return ",".join(days) if days else NO_TIMES
 
@@ -287,7 +290,10 @@ def _conditional_label_problem(item: EvalItem) -> str | None:
         bad_amount = amount != UNKNOWN and not _is_amount(amount)
         if bad_amount or currency not in (*CURRENCIES, UNKNOWN):
             return "has an amount or currency label that the gate could not serve"
-    if labels["item_kind"] == "appointment_request" and labels["proposed_times"] != NO_TIMES:
+    if labels["item_kind"] == "appointment_request" and labels["proposed_times"] not in (
+        NO_TIMES,
+        UNKNOWN,
+    ):
         days = labels["proposed_times"].split(",")
         parsed = [label_date(day) for day in days]
         if None in parsed or len(days) > MAX_PROPOSED_TIMES or days != sorted(set(days)):
@@ -345,6 +351,8 @@ def served(classification: Classification, field: str) -> str:
         times = classification.proposed_times
         if times is None:
             return ABSENT
+        if times == UNKNOWN:
+            return UNKNOWN
         return ",".join(sorted({time[:10] for time in times})) or NO_TIMES
     value = getattr(classification, field)
     return ABSENT if value is None else str(value)
