@@ -28,7 +28,7 @@ from glovebox.fields import (
     TopicId,
     YesNoUnknown,
 )
-from glovebox.formats import CURSOR_LENGTH, MAX_ITEMS
+from glovebox.formats import CURSOR_LENGTH, LOOK_AHEAD_DAYS, MAX_ITEMS
 from glovebox.sources import ReadStatus
 
 SortOrder = Literal["received_desc", "received_asc", "unread_first", "attachments_first"]
@@ -65,8 +65,8 @@ RANGE_FROM_TEXT = (
 )
 RANGE_TO_TEXT = (
     "End of the time range, a minute timestamp; leave it out for no upper bound. Events "
-    "outside the 90-day look-ahead are not served, and one that runs past its end is cut "
-    "there."
+    f"outside the {LOOK_AHEAD_DAYS}-day look-ahead are not served, and one that runs past "
+    "its end is cut there."
 )
 
 

@@ -29,6 +29,7 @@ from glovebox.calendars import open_calendar
 from glovebox.classification import QuarantinedClassifier
 from glovebox.classifier_config import ClassifierConfig
 from glovebox.credentials import CredentialsError
+from glovebox.formats import LOOK_AHEAD_DAYS
 from glovebox.imapmail import DEFAULT_READ_DEADLINE
 from glovebox.output import (
     AccountsOutput,
@@ -104,10 +105,10 @@ SYNC_TEXT = (
 PAGED_TEXT = "Paged, with next_cursor for the next page."
 CALENDAR_TEXT = (
     "Covers the calendar accounts the token covers, or the one the account handle filter "
-    "names, for the next 90 days. All times are UTC at minute precision. An event holds "
-    "time when its busy status is busy, tentative or unknown, and is free time when it is "
-    f"free. {PAGED_TEXT} {SYNC_TEXT} No event text is returned: no title, description, "
-    "location, attendee or organizer."
+    f"names, for the next {LOOK_AHEAD_DAYS} days. All times are UTC at minute precision. "
+    "Busy, tentative and unknown events hold time; free ones (cancelled, declined or "
+    f"marked as free) do not. {PAGED_TEXT} {SYNC_TEXT} No event text is returned: no title, "
+    "description, location, attendee or organizer."
 )
 
 
