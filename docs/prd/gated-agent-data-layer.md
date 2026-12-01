@@ -12,7 +12,7 @@ Warnings in prompts, filters and "sanitized" excerpts do not close this path: a 
 
 Glovebox is a gate between the operator's sources and the agents. Agents connect to it as MCP clients and get read-only tools that answer triage and availability questions with permitted fields only: closed-vocabulary enums, bounded numbers and timestamps, booleans, and handles. The text stays behind the gate.
 
-Judgments that need the text (topic, reply-needed, action-requested, deadline) are made inside the gate by a quarantined classifier that has no tools and no credentials. The gate validates its output against the closed vocabulary; anything else becomes `unknown`.
+Judgments that need the text (topic, reply-needed, action-requested, deadline, item kind, urgency, and for invoices an amount and for appointment requests proposed times) are made inside the gate by a quarantined classifier that has no tools and no credentials. The gate validates its output against the closed vocabulary; anything else becomes `unknown`.
 
 The tagline is "Agents handle your messages without ever touching the text. Read-only MCP servers that keep prompt injection out by construction." That is the goal, never a proven blanket claim. What Glovebox promises is the following contract, stated verbatim from ADR 0001.
 
@@ -56,6 +56,8 @@ Do not weaken this contract silently and do not claim more than it, in code, doc
 15. As an agent, I want an action-requested value of `yes`, `no` or `unknown`, so that I can separate requests from information.
 16. As an agent, I want a deadline as a timestamp or `unknown`, so that I can order work by due date.
 17. As an agent, I want `unknown` whenever the gate cannot produce a valid value, so that I never mistake a failure for a "no".
+17a. As an agent, I want each item's kind (`invoice`, `appointment_request`, `newsletter`, `notification`, `personal`, `other` or `unknown`) and urgency (`high`, `normal`, `low` or `unknown`), and to filter, group and count by them, so that I can triage without any text crossing the gate.
+17b. As an agent, I want an invoice's amount (0 to 1,000,000, two places) and currency (`EUR`, `CHF`, `USD`, `GBP`), and an appointment request's up to three proposed times within the calendar look-ahead, so that I can queue payments and check availability without reading the message.
 18. As an operator, I want semantic fields treated as untrusted judgments everywhere, so that no agent or automation takes an action on the strength of a classification alone.
 
 ### Calendar availability
@@ -168,7 +170,7 @@ Do not weaken this contract silently and do not claim more than it, in code, doc
   - listing mail and messenger items with filters, fixed sort orders and pagination;
   - counting and grouping items by a permitted field;
   - calendar busy and free windows for a time range, overlapping events, and upcoming events with start and end times.
-- Item fields: item handle, account handle, source kind, sender handle, thread or conversation handle, received time, read status, attachment presence, topic, reply-needed, action-requested, deadline, classification status.
+- Item fields: item handle, account handle, source kind, sender handle, thread or conversation handle, received time, read status, attachment presence, topic, reply-needed, action-requested, deadline, item kind, urgency, amount and currency (invoices only; otherwise null), proposed times (appointment requests only; otherwise null), classification status.
 - Event fields: event handle, account handle, start, end, all-day, busy status. Calendar events carry no semantic fields in the MVP: the settled calendar scope is availability, overlaps and event times.
 - Messenger items use the same fields as mail and the same 30-day window. Where a source has no read status, the field is `unknown`.
 
@@ -183,8 +185,8 @@ Do not weaken this contract silently and do not claim more than it, in code, doc
 
 ### Quarantined classifier
 
-- Runs inside the gate with no tools and no upstream credentials. Its only input is one item's text plus the operator's topic list; its only accepted output is a proposal for topic, reply-needed, action-requested and deadline.
-- Server code validates each proposed value independently: topic must be a configured topic ID or `other`; reply-needed and action-requested must be `yes` or `no`; deadline must be a valid timestamp within the configured date range. Any value that fails becomes `unknown`. No explanation, confidence text or other extra output is kept.
+- Runs inside the gate with no tools and no upstream credentials. Its only input is one item's text plus the operator's topic list; its only accepted output is a proposal for topic, reply-needed, action-requested, deadline, item kind, urgency and, by item kind, amount with currency and proposed times.
+- Server code validates each proposed value independently: topic must be a configured topic ID or `other`; reply-needed and action-requested must be `yes` or `no`; deadline must be a valid timestamp within the configured date range; item kind and urgency must be in their closed vocabularies; an amount must be a decimal from 0 to 1,000,000 with at most two places and a currency one of `EUR`, `CHF`, `USD`, `GBP` (read only for an `invoice`); proposed times must be at most three timestamps within the calendar look-ahead (read only for an `appointment_request`). Any value that fails becomes `unknown`, a list of proposed times that fails included (an empty list means none proposed, and is not `unknown`). Proposed times are cut to the calendar look-ahead of the clock again each time they are served. No explanation, confidence text or other extra output is kept.
 - Results are cached with the item until its content or the operator configuration (topic list, inference settings) changes. Reclassification re-fetches the text from the source.
 - Local inference by default, through an existing local runtime. External inference only for accounts where the operator enabled it explicitly; no automatic fallback in either direction. If inference is unavailable, semantic fields are `unknown` with a classification status that says so.
 - Classifier inputs and raw outputs are never logged.

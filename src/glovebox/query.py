@@ -24,11 +24,13 @@ from glovebox.fields import (
     ClassificationStatus,
     Cursor,
     Handle,
+    ItemKind,
     Minute,
     TopicId,
+    Urgency,
     YesNoUnknown,
 )
-from glovebox.formats import CURSOR_LENGTH, MAX_ITEMS
+from glovebox.formats import CURSOR_LENGTH, LOOK_AHEAD_DAYS, MAX_ITEMS
 from glovebox.sources import ReadStatus
 
 SortOrder = Literal["received_desc", "received_asc", "unread_first", "attachments_first"]
@@ -42,11 +44,34 @@ GroupBy = Literal[
     "reply_needed",
     "action_requested",
     "deadline",
+    "item_kind",
+    "urgency",
     "classification_status",
 ]
 
 OFFSET_BYTES = 4
 MAC_BYTES = 16
+
+# Per-field detail lives in the property descriptions: a client may cut a tool's own
+# description (OpenClaw keeps 1,200 characters), and it keeps these.
+SEMANTIC_TEXT = (
+    "A judgment of a quarantined classifier: untrusted, `unknown` whenever the gate cannot "
+    "validate one, and never an authorization for an action."
+)
+LIMIT_TEXT = f"Entries in one page, at most {MAX_ITEMS}."
+CURSOR_TEXT = (
+    "The next_cursor of the previous page, to get the next one. Opaque, and valid only for "
+    "the same caller and query."
+)
+RANGE_FROM_TEXT = (
+    "Start of the time range, a minute timestamp; leave it out for no lower bound. An event "
+    "is in the range when it overlaps it: one that only touches it is not."
+)
+RANGE_TO_TEXT = (
+    "End of the time range, a minute timestamp; leave it out for no upper bound. Events "
+    f"outside the {LOOK_AHEAD_DAYS}-day look-ahead are not served, and one that runs past "
+    "its end is cut there."
+)
 
 
 class AccountsInput(BaseModel):
@@ -60,21 +85,58 @@ class Filters(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    read_status: ReadStatus | None = None
-    received_from: Minute | None = None
-    received_to: Minute | None = None
-    has_attachments: bool | None = None
-    sender_handle: Handle | None = None
-    thread_handle: Handle | None = None
-    account_handle: Handle | None = None
+    read_status: ReadStatus | None = Field(default=None, description="Read status of the item.")
+    received_from: Minute | None = Field(
+        default=None,
+        description="Earliest received time, a minute timestamp, inclusive.",
+    )
+    received_to: Minute | None = Field(
+        default=None,
+        description="Latest received time, a minute timestamp, inclusive.",
+    )
+    has_attachments: bool | None = Field(
+        default=None, description="Whether the item has an attachment."
+    )
+    sender_handle: Handle | None = Field(default=None, description="Sender handle.")
+    thread_handle: Handle | None = Field(
+        default=None,
+        description="Thread handle (for messenger items the conversation handle, direct or group).",
+    )
+    account_handle: Handle | None = Field(default=None, description="Account handle.")
     # The semantic fields. A topic ID that is not configured matches nothing; a deadline
     # range matches only items whose deadline is known.
-    topic: TopicId | None = None
-    reply_needed: YesNoUnknown | None = None
-    action_requested: YesNoUnknown | None = None
-    deadline_from: Minute | None = None
-    deadline_to: Minute | None = None
-    classification_status: ClassificationStatus | None = None
+    topic: TopicId | None = Field(
+        default=None,
+        description="Topic ID (see list_topics); one that is not configured matches nothing. "
+        f"{SEMANTIC_TEXT}",
+    )
+    reply_needed: YesNoUnknown | None = Field(
+        default=None, description=f"Whether a reply is needed. {SEMANTIC_TEXT}"
+    )
+    action_requested: YesNoUnknown | None = Field(
+        default=None, description=f"Whether an action is requested. {SEMANTIC_TEXT}"
+    )
+    deadline_from: Minute | None = Field(
+        default=None,
+        description="Earliest deadline, a minute timestamp, inclusive; only items whose "
+        f"deadline is known match. {SEMANTIC_TEXT}",
+    )
+    deadline_to: Minute | None = Field(
+        default=None,
+        description="Latest deadline, a minute timestamp, inclusive; only items whose "
+        f"deadline is known match. {SEMANTIC_TEXT}",
+    )
+    item_kind: ItemKind | None = Field(
+        default=None, description=f"What kind of item it is. {SEMANTIC_TEXT}"
+    )
+    urgency: Urgency | None = Field(
+        default=None, description=f"How soon it needs attention. {SEMANTIC_TEXT}"
+    )
+    classification_status: ClassificationStatus | None = Field(
+        default=None,
+        description="How far the classification of the item got: every semantic field valid "
+        "(classified), some (partial), none (invalid), or no answer (unavailable).",
+    )
 
     def only_filters(self) -> "Filters":
         """These filters alone, without the sort, page size or cursor of a subclass."""
@@ -82,9 +144,9 @@ class Filters(BaseModel):
 
 
 class ListInput(Filters):
-    sort: SortOrder = "received_desc"
-    limit: int = Field(default=MAX_ITEMS, ge=1, le=MAX_ITEMS)
-    cursor: Cursor | None = None
+    sort: SortOrder = Field(default="received_desc", description="Fixed sort order.")
+    limit: int = Field(default=MAX_ITEMS, ge=1, le=MAX_ITEMS, description=LIMIT_TEXT)
+    cursor: Cursor | None = Field(default=None, description=CURSOR_TEXT)
 
 
 class CountInput(Filters):
@@ -98,30 +160,37 @@ class RangeFilters(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    range_from: Minute | None = None
-    range_to: Minute | None = None
-    account_handle: Handle | None = None
+    range_from: Minute | None = Field(default=None, description=RANGE_FROM_TEXT)
+    range_to: Minute | None = Field(default=None, description=RANGE_TO_TEXT)
+    account_handle: Handle | None = Field(
+        default=None, description="Account handle of one calendar account."
+    )
 
 
 class EventFilters(RangeFilters):
-    busy_status: BusyStatus | None = None
-    all_day: bool | None = None
+    busy_status: BusyStatus | None = Field(
+        default=None,
+        description="Busy status of the event: busy, tentative or unknown hold time, free "
+        "does not (cancelled, declined or marked as free). A status the source gave that "
+        "the gate does not know is unknown.",
+    )
+    all_day: bool | None = Field(default=None, description="Whether the event is all-day.")
 
 
 class RangeInput(RangeFilters):
     """The input of the availability and overlap tools: a range and a page."""
 
-    limit: int = Field(default=MAX_ITEMS, ge=1, le=MAX_ITEMS)
-    cursor: Cursor | None = None
+    limit: int = Field(default=MAX_ITEMS, ge=1, le=MAX_ITEMS, description=LIMIT_TEXT)
+    cursor: Cursor | None = Field(default=None, description=CURSOR_TEXT)
 
     def only_filters(self) -> RangeFilters:
         return _restricted(self, RangeFilters)
 
 
 class EventsInput(EventFilters):
-    sort: EventSortOrder = "start_asc"
-    limit: int = Field(default=MAX_ITEMS, ge=1, le=MAX_ITEMS)
-    cursor: Cursor | None = None
+    sort: EventSortOrder = Field(default="start_asc", description="Fixed sort order.")
+    limit: int = Field(default=MAX_ITEMS, ge=1, le=MAX_ITEMS, description=LIMIT_TEXT)
+    cursor: Cursor | None = Field(default=None, description=CURSOR_TEXT)
 
     def only_filters(self) -> EventFilters:
         return _restricted(self, EventFilters)
@@ -139,9 +208,9 @@ class TopicsInput(BaseModel):
 
 
 class GroupInput(Filters):
-    group_by: GroupBy
-    limit: int = Field(default=MAX_ITEMS, ge=1, le=MAX_ITEMS)
-    cursor: Cursor | None = None
+    group_by: GroupBy = Field(description="What to count the matching items by. Largest first.")
+    limit: int = Field(default=MAX_ITEMS, ge=1, le=MAX_ITEMS, description=LIMIT_TEXT)
+    cursor: Cursor | None = Field(default=None, description=CURSOR_TEXT)
 
 
 def query_digest(tool: str, filters: BaseModel, selector: str) -> bytes:

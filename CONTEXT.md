@@ -35,7 +35,7 @@ The language model inside the gate that reads attacker-controlled text, holds no
 _Avoid_: Summarizer, extractor, inner agent
 
 **Semantic field**:
-A permitted field whose value is a judgment of the quarantined classifier: topic, reply-needed, action-requested, deadline. Always untrusted, never an authorization for an action.
+A permitted field whose value is a judgment of the quarantined classifier: topic, reply-needed, action-requested, deadline, item kind, urgency and, for an invoice, amount and currency, for an appointment request, proposed times. Always untrusted, never an authorization for an action.
 _Avoid_: Label, tag, insight
 
 **Topic**:

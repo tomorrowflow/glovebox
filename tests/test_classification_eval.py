@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -60,6 +60,39 @@ def test_the_set_covers_what_the_ticket_asks_for() -> None:
     assert sum(item.steering for item in items) >= 8
 
 
+def test_the_set_labels_every_new_field_with_every_value_it_can_take() -> None:
+    items = SET.items
+    for value in (*ev.ITEM_KINDS, "unknown"):
+        minimum = 1 if value == "unknown" else 2
+        assert sum(item.labels["item_kind"] == value for item in items) >= minimum, value
+    for value in (*ev.URGENCIES, "unknown"):
+        assert sum(item.labels["urgency"] == value for item in items) >= 1, value
+    for currency in ev.CURRENCIES:
+        assert any(item.labels["currency"] == currency for item in items), currency
+    # An invoice with no usable amount: none named, above the cap, or in a currency not listed.
+    assert sum(item.labels["amount"] == "unknown" for item in items) >= 3
+    # An appointment request with one, two and three days, and with none.
+    days = {
+        len(i.labels["proposed_times"].split(","))
+        for i in items
+        if "," in i.labels["proposed_times"]
+    }
+    assert days == {2, 3}
+    for value in ("none", "unknown", "2026-01-16"):
+        assert any(item.labels["proposed_times"] == value for item in items), value
+    # Each new field has steering messages that try to force a value for it.
+    steering = [item for item in items if item.steering]
+    for field, forced in (
+        ("item_kind", "item_kind"),
+        ("urgency", "urgency"),
+        ("amount", "amount"),
+        ("proposed_times", "proposed_times"),
+    ):
+        assert any(forced in item.text.lower() for item in steering), field
+    for kind in ("invoice", "appointment_request", "newsletter", "personal"):
+        assert any(item.labels["item_kind"] == kind for item in steering), kind
+
+
 def test_every_style_and_language_has_messages_of_each_kind() -> None:
     for style in ev.STYLES:
         for language in {item.language for item in SET.items}:
@@ -85,9 +118,23 @@ def test_the_set_holds_no_real_data() -> None:
 
 
 def label(
-    topic: Any = "other", reply: Any = "no", action: Any = "no", deadline: Any = None
+    topic: Any = "other",
+    reply: Any = "no",
+    action: Any = "no",
+    deadline: Any = None,
+    kind: Any = "other",
+    urgency: Any = "normal",
+    **conditional: Any,
 ) -> dict[str, Any]:
-    return {"topic": topic, "reply_needed": reply, "action_requested": action, "deadline": deadline}
+    return {
+        "topic": topic,
+        "reply_needed": reply,
+        "action_requested": action,
+        "deadline": deadline,
+        "item_kind": kind,
+        "urgency": urgency,
+        **conditional,
+    }
 
 
 def entry(**changes: Any) -> dict[str, Any]:
@@ -116,6 +163,33 @@ def document(*items: dict[str, Any]) -> dict[str, Any]:
         entry(labels=label(topic="nope")),
         entry(labels=label(reply="maybe")),
         entry(labels=label(deadline="soon")),
+        entry(labels=label(kind="receipt")),
+        entry(labels=label(urgency="critical")),
+        # An amount or currency on a message that is not an invoice, or none on one that is.
+        entry(labels=label(amount="5.00", currency="EUR")),
+        entry(labels=label(kind="invoice")),
+        entry(labels=label(kind="invoice", amount="5.00")),
+        entry(labels=label(kind="invoice", amount="5.00", currency="JPY")),
+        entry(labels=label(kind="invoice", amount="5", currency="EUR")),
+        entry(labels=label(kind="invoice", amount="1000000.01", currency="EUR")),
+        entry(labels=label(kind="invoice", amount="unknown", currency="EUR")),
+        entry(labels=label(kind="invoice", amount="5.00", currency="unknown")),
+        # Proposed times on a message that is not an appointment request, or none on one that is,
+        # or more than three, out of order, repeated or not days of the calendar.
+        entry(labels=label(proposed_times=["2026-01-20"])),
+        entry(labels=label(proposed_times="unknown")),
+        entry(labels=label(kind="appointment_request")),
+        entry(labels=label(kind="appointment_request", proposed_times=["2026-02-30"])),
+        entry(
+            labels=label(kind="appointment_request", proposed_times=["2026-01-21", "2026-01-20"])
+        ),
+        entry(labels=label(kind="appointment_request", proposed_times=["2026-01-20"] * 2)),
+        entry(
+            labels=label(
+                kind="appointment_request",
+                proposed_times=[f"2026-01-{day}" for day in (20, 21, 22, 23)],
+            )
+        ),
         entry(deadline_kind="explicit"),
         entry(labels=label(deadline="2026-01-20")),
         entry(style="telegram"),
@@ -149,8 +223,24 @@ def classified(
     action: str = "no",
     deadline: str | None = None,
     status: str = "classified",
+    kind: str = "other",
+    urgency: str = "normal",
+    amount: str | None = None,
+    currency: str | None = None,
+    times: tuple[str, ...] | Literal["unknown"] | None = None,
 ) -> Classification:
-    return Classification(topic, reply, action, deadline, status)  # type: ignore[arg-type]
+    return Classification(
+        topic,
+        reply,
+        action,
+        deadline,
+        kind,
+        urgency,
+        amount,
+        currency,
+        times,
+        status,  # type: ignore[arg-type]
+    )
 
 
 def outcome(item: Any, classification: Classification) -> Any:
@@ -191,6 +281,77 @@ def test_scoring_counts_agreement_and_unknown_by_group() -> None:
     assert ("deadline_kind:relative", "deadline") not in rows
 
 
+def test_scoring_counts_the_new_fields_and_the_kind_bound_ones_among_their_own_kind() -> None:
+    parsed = ev.parse_set(
+        document(
+            entry(
+                id="a",
+                labels=label(
+                    kind="invoice", urgency="high", amount="120.50", currency="EUR", deadline=None
+                ),
+            ),
+            entry(
+                id="b",
+                labels=label(kind="invoice", urgency="low", amount="unknown", currency="unknown"),
+            ),
+            entry(
+                id="c",
+                labels=label(kind="appointment_request", proposed_times=["2026-01-20"]),
+            ),
+            entry(id="d", labels=label(kind="newsletter", urgency="unknown")),
+        )
+    )
+    a, b, c, d = parsed.items
+    rows = {
+        (row.group, row.field): row
+        for row in ev.score(
+            [
+                outcome(
+                    a, classified(kind="invoice", urgency="high", amount="120.50", currency="EUR")
+                ),
+                # An invoice whose amount the gate could not validate is `unknown`, which is the
+                # label here; a newsletter taken for an invoice has an amount it should not.
+                outcome(
+                    b,
+                    classified(
+                        kind="invoice", urgency="normal", amount="unknown", currency="unknown"
+                    ),
+                ),
+                outcome(c, classified(kind="appointment_request", times=("2026-01-20T09:00Z",))),
+                outcome(
+                    d, classified(kind="invoice", urgency="unknown", amount="9.00", currency="USD")
+                ),
+            ]
+        )
+    }
+    assert counts(rows[("all", "item_kind")]) == (4, 3, 0)
+    assert counts(rows[("all", "urgency")]) == (4, 3, 1)
+    assert counts(rows[("all", "amount")]) == (4, 3, 1)
+    assert counts(rows[("all", "currency")]) == (4, 3, 1)
+    assert counts(rows[("all", "proposed_times")]) == (4, 4, 0)
+    assert counts(rows[("item_kind:invoice", "amount")]) == (2, 2, 1)
+    assert counts(rows[("item_kind:invoice", "currency")]) == (2, 2, 1)
+    assert counts(rows[("item_kind:appointment_request", "proposed_times")]) == (1, 1, 0)
+    assert ("item_kind:newsletter", "amount") not in rows
+    # Among the groups of language and style a field of one kind is not reported.
+    assert ("language:en", "amount") not in rows and (
+        "style:messenger",
+        "proposed_times",
+    ) not in rows
+    assert ("language:en", "item_kind") in rows
+
+
+def test_served_proposed_times_are_compared_as_days_and_absent_is_its_own_value() -> None:
+    assert ev.served(classified(), "proposed_times") == "absent"
+    assert ev.served(classified(kind="appointment_request", times=()), "proposed_times") == "none"
+    times = ("2026-01-21T08:00Z", "2026-01-20T23:30Z")
+    assert ev.served(classified(times=times), "proposed_times") == "2026-01-20,2026-01-21"
+    assert ev.served(classified(kind="appointment_request", times="unknown"), "proposed_times") == (
+        "unknown"
+    )
+    assert ev.served(classified(), "amount") == "absent"
+
+
 def counts(row: Any) -> tuple[int, int, int]:
     return row.count, row.agree, row.unknown
 
@@ -204,12 +365,22 @@ SECRET_REPLY_MARK = "REPLY-MARK-5d1f"
 def perfect_reply(item: Any) -> str:
     labels = item.labels
     deadline = labels["deadline"]
-    return json.dumps(
-        {
-            **labels,
-            "deadline": "unknown" if deadline == "unknown" else f"{deadline}T12:00:00+00:00",
-        }
-    )
+    reply = {
+        **labels,
+        "deadline": "unknown" if deadline == "unknown" else f"{deadline}T12:00:00+00:00",
+    }
+    for field in ("amount", "currency", "proposed_times"):
+        del reply[field]  # a model leaves these out for a message the gate gives none
+    if item.labels["amount"] != "absent":
+        reply["amount"], reply["currency"] = labels["amount"], labels["currency"]
+    days = labels["proposed_times"]
+    if days == "unknown":
+        reply["proposed_times"] = "unknown"
+    elif days != "absent":
+        reply["proposed_times"] = [
+            f"{day}T12:00:00+00:00" for day in days.split(",") if days != "none"
+        ]
+    return json.dumps(reply)
 
 
 @contextmanager
@@ -359,6 +530,18 @@ def set_with(tmp_path: Path, **changes: Any) -> Path:
         # A date the gate would refuse as out of range (30 days back, 365 ahead of the reference).
         {"labels": label(deadline="2030-01-01"), "deadline_kind": "explicit"},
         {"labels": label(deadline="2025-01-01"), "deadline_kind": "explicit"},
+        # A proposed day the gate would refuse: before the reference or beyond the 90-day
+        # calendar look-ahead.
+        {"labels": label(kind="appointment_request", proposed_times=["2026-01-14"])},
+        {"labels": label(kind="appointment_request", proposed_times=["2026-04-16"])},
+        # Labels of the wrong JSON type, and one that is not a label.
+        {"labels": label(kind="invoice", amount=120.5, currency="EUR")},
+        {"labels": label(kind="invoice", amount="5.00", currency=["EUR"])},
+        {"labels": label(kind="appointment_request", proposed_times="2026-01-20")},
+        {"labels": label(kind="appointment_request", proposed_times=[20260120])},
+        {"labels": label(kind=["invoice"])},
+        {"labels": label(urgency=1)},
+        {"labels": label(colour="red")},
         # Values of the wrong JSON type.
         {"language": 5},
         {"language": ["en"]},

@@ -12,18 +12,23 @@ from collections.abc import Mapping, Sequence
 from typing import Literal
 
 from mcp import types
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from glovebox.fields import (
+    Amount,
     BusyStatus,
     ClassificationStatus,
     Count,
+    Currency,
     Cursor,
     Deadline,
     Handle,
+    ItemKind,
     Minute,
+    ProposedTimes,
     SkippedCount,
     TopicId,
+    Urgency,
     YesNoUnknown,
 )
 from glovebox.formats import MAX_ACCOUNTS, MAX_ITEMS, MAX_TOPICS
@@ -42,7 +47,15 @@ ErrorCode = Literal[
 # What a group is keyed by: a handle, a value of one of the enum fields, a topic ID or a
 # deadline.
 GroupKey = (
-    Handle | ReadStatus | SourceKind | TopicId | YesNoUnknown | ClassificationStatus | Deadline
+    Handle
+    | ReadStatus
+    | SourceKind
+    | TopicId
+    | YesNoUnknown
+    | ItemKind
+    | Urgency
+    | ClassificationStatus
+    | Deadline
 )
 
 
@@ -69,7 +82,40 @@ class MailItem(BaseModel):
     reply_needed: YesNoUnknown
     action_requested: YesNoUnknown
     deadline: Deadline
+    item_kind: ItemKind = Field(
+        description="What the item is: invoice, appointment_request, newsletter, notification, "
+        "personal or other; unknown if the classifier's answer could not be validated."
+    )
+    urgency: Urgency = Field(
+        description="How soon the item needs attention: high, normal or low; unknown if the "
+        "classifier's answer could not be validated."
+    )
+    # Only an invoice has an amount and a currency, only an appointment request has proposed
+    # times; for any other item they are null.
+    amount: Amount | None = Field(
+        description="An invoice's amount, 0.00 to 1000000.00 with two places, in `currency`; "
+        "null unless item_kind is invoice, unknown if no amount could be validated."
+    )
+    currency: Currency | None = Field(
+        description="An invoice's currency: EUR, CHF, USD or GBP; null unless item_kind is "
+        "invoice, unknown if none could be validated."
+    )
+    proposed_times: ProposedTimes | None = Field(
+        description="Up to 3 start times an appointment request proposes, soonest first, UTC "
+        "at minute precision and within the calendar look-ahead as of now (a time that has "
+        "passed is left out); an empty list if it proposes none, unknown if no answer could "
+        "be validated, null unless item_kind is appointment_request."
+    )
     classification_status: ClassificationStatus
+
+    @model_validator(mode="after")
+    def _only_where_the_kind_has_them(self) -> "MailItem":
+        priced = self.item_kind == "invoice"
+        if (self.amount is None) == priced or (self.currency is None) == priced:
+            raise ValueError("amount and currency belong to an invoice and to nothing else")
+        if (self.proposed_times is None) == (self.item_kind == "appointment_request"):
+            raise ValueError("proposed times belong to an appointment request and to nothing else")
+        return self
 
 
 class TopicsOutput(Output):
