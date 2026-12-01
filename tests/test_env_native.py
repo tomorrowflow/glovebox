@@ -53,6 +53,11 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     return module
 
 
+def fingerprint(env: ModuleType) -> str:
+    """The release of the env file as it is now, as a new invocation would compute it."""
+    return str(env.release_fingerprint(env.resolve_native_settings()))
+
+
 def install_plists(
     env: ModuleType, tmp_path: Path, *extra: str, user_home: Path | None = None
 ) -> Path:
@@ -451,12 +456,12 @@ def test_the_local_check_probes_the_address_the_gate_is_published_on(
     monkeypatch.setattr(env, "probe_gate", record)
     monkeypatch.setattr(env, "native_standins_status", lambda: "ok")
 
-    env.native_status()
+    env.native_status(env.resolve_native_settings())
     monkeypatch.setenv("GLOVEBOX_ENV_PUBLISH_HOST", "100.101.102.103")
     monkeypatch.setenv("GLOVEBOX_ENV_PUBLISH_PORT", "18765")
-    env.native_status()
+    env.native_status(env.resolve_native_settings())
     monkeypatch.setenv("GLOVEBOX_ENV_PUBLISH_HOST", "::1")
-    env.native_status()
+    env.native_status(env.resolve_native_settings())
 
     assert probed == [
         "http://127.0.0.1:8765/mcp",
@@ -564,6 +569,121 @@ def test_serve_refuses_to_run_on_the_docker_backend(monkeypatch: pytest.MonkeyPa
     assert result.stdout == "serve: runs on the native test backend only\n"
 
 
+# --- one read of the env file per invocation --------------------------------------------
+
+
+def count_env_file_reads(env: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Every read of the env file from now on."""
+    reads: list[Path] = []
+    real_read_text = Path.read_text
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == env.ENV_FILE:
+            reads.append(self)
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    return reads
+
+
+def moved_gate_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A moved port and an explicitly cleared setting, over a process environment that differs."""
+    monkeypatch.delenv("GLOVEBOX_TEST_TOKEN", raising=False)
+    monkeypatch.setenv("GLOVEBOX_ENV_ALLOWED_HOSTS", "a.ts.net:8765")
+    monkeypatch.setenv("GLOVEBOX_ENV_PUBLISH_PORT", "9999")
+    (tmp_path / ".env").write_text(
+        "GLOVEBOX_TEST_TOKEN=abc123\nGLOVEBOX_ENV_PUBLISH_PORT=18765\nGLOVEBOX_ENV_ALLOWED_HOSTS=\n"
+    )
+
+
+@pytest.mark.parametrize("pin", ["", "GLOVEBOX_FIXED_NOW=2026-01-06T18:00:00Z\n"])
+def test_up_reads_the_env_file_once_for_the_pin_the_release_and_the_probe_address(
+    env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: str
+) -> None:
+    """With the pin missing `up` writes it, and the release it starts includes it."""
+    moved_gate_env_file(tmp_path, monkeypatch)
+    monkeypatch.delenv("GLOVEBOX_FIXED_NOW", raising=False)
+    with (tmp_path / ".env").open("a") as handle:
+        handle.write(pin)
+    probed: list[str] = []
+
+    def record(url: str, token: str | None) -> str:
+        probed.append(url)
+        return "ok"
+
+    monkeypatch.setattr(env, "install_dependencies", lambda: True)
+    monkeypatch.setattr(env, "native_seed", lambda: True)
+    monkeypatch.setattr(env, "probe_gate", record)
+    monkeypatch.setattr(env, "native_standins_status", lambda: "ok")
+    monkeypatch.setattr(env, "running_release", lambda service: env.read_desired())
+    reads = count_env_file_reads(env, monkeypatch)
+
+    assert env.main(["up"]) == 0
+
+    assert len(reads) == 1
+    assert probed == ["http://127.0.0.1:18765/mcp"]
+    assert env.read_env_file()["GLOVEBOX_FIXED_NOW"] == env.FIXTURE_NOW
+    assert env.read_desired() == f"up {fingerprint(env)}"
+
+
+def test_check_reads_the_env_file_once_for_the_address_and_the_token(
+    env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved_gate_env_file(tmp_path, monkeypatch)
+    probed: list[tuple[str, str | None]] = []
+
+    def record(url: str, token: str | None) -> str:
+        probed.append((url, token))
+        return "ok"
+
+    monkeypatch.setattr(env, "probe_gate", record)
+    monkeypatch.setattr(env, "probe_fixture_items", record)
+    monkeypatch.setattr(env, "native_standins_status", lambda: "ok")
+    reads = count_env_file_reads(env, monkeypatch)
+
+    assert env.main(["check"]) == 0
+
+    assert len(reads) == 1
+    assert probed == [("http://127.0.0.1:18765/mcp", "abc123")] * 2  # the gate, then the items
+
+
+def test_one_read_supplies_the_launch_plan_the_probe_address_and_the_digest_inputs(
+    env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    moved_gate_env_file(tmp_path, monkeypatch)
+    settings = env.resolve_native_settings()
+    first_digest = env.gate_settings_digest(settings)
+    # Another process may change the file now; this invocation keeps the settings it read.
+    (tmp_path / ".env").write_text(
+        "GLOVEBOX_TEST_TOKEN=def456\nGLOVEBOX_ENV_PUBLISH_PORT=28765\n"
+        "GLOVEBOX_ENV_ALLOWED_HOSTS=b.ts.net:28765\n"
+    )
+
+    _, environment = settings.plan("gate")
+
+    assert environment["GLOVEBOX_PORT"] == "18765"
+    assert environment["GLOVEBOX_FIXTURE_TOKEN"] == "abc123"
+    assert "GLOVEBOX_ALLOWED_HOSTS" not in environment  # cleared in the file, set in the process
+    assert settings.gate_url == "http://127.0.0.1:18765/mcp"
+    assert settings.token == "abc123"
+    assert env.gate_settings_digest(settings) == first_digest
+    assert env.gate_settings_digest(env.resolve_native_settings()) != first_digest
+
+
+def test_a_cleared_setting_and_an_absent_one_resolve_differently(
+    env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GLOVEBOX_ENV_PUBLISH_PORT", "9999")
+    (tmp_path / ".env").write_text("GLOVEBOX_ENV_PUBLISH_PORT=\n")
+    cleared = env.resolve_native_settings()
+    (tmp_path / ".env").write_text("")
+    absent = env.resolve_native_settings()
+
+    assert cleared.gate_url == "http://127.0.0.1:8765/mcp"  # the default applies again
+    assert absent.gate_url == "http://127.0.0.1:9999/mcp"  # the process environment applies
+    assert env.gate_settings_digest(cleared) != env.gate_settings_digest(absent)
+
+
 # --- up, reset, down and check ----------------------------------------------------------
 
 
@@ -597,8 +717,8 @@ def test_up_installs_seeds_and_asks_for_the_release_it_ran(
 
     monkeypatch.setattr(env, "install_dependencies", install)
     monkeypatch.setattr(env, "native_seed", seed)
-    monkeypatch.setattr(env, "native_status", lambda: ("ok", "ok"))
-    monkeypatch.setattr(env, "release_fingerprint", lambda: "abc-123")
+    monkeypatch.setattr(env, "native_status", lambda settings: ("ok", "ok"))
+    monkeypatch.setattr(env, "release_fingerprint", lambda settings: "abc-123")
     monkeypatch.setattr(env, "running_release", lambda service: "up abc-123")
 
     assert env.main(["up"]) == 0
@@ -616,12 +736,12 @@ def test_up_pins_the_gate_clock_so_the_cast_is_inside_its_window(
     """A new env file gets the pin, and so does one made before the pin existed."""
     monkeypatch.setattr(env, "install_dependencies", lambda: True)
     monkeypatch.setattr(env, "native_seed", lambda: True)
-    monkeypatch.setattr(env, "native_status", lambda: ("ok", "ok"))
+    monkeypatch.setattr(env, "native_status", lambda settings: ("ok", "ok"))
     monkeypatch.setattr(env, "running_release", lambda service: env.read_desired())
     monkeypatch.delenv("GLOVEBOX_FIXED_NOW", raising=False)
     if existing is not None:
         (tmp_path / ".env").write_text(existing)
-        unpinned = env.release_fingerprint()
+        unpinned = fingerprint(env)
 
     assert env.main(["up"]) == 0
 
@@ -635,22 +755,22 @@ def test_the_release_changes_with_the_gate_settings_the_runner_reads(
     env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / ".env").write_text("GLOVEBOX_TEST_TOKEN=abc123\n")
-    before = env.release_fingerprint()
-    assert env.release_fingerprint() == before  # nothing changed: the same release
+    before = fingerprint(env)
+    assert fingerprint(env) == before  # nothing changed: the same release
 
     (tmp_path / ".env").write_text(
         "GLOVEBOX_TEST_TOKEN=abc123\nGLOVEBOX_ENV_ALLOWED_HOSTS=a.ts.net:8765\n"
     )
-    allowed = env.release_fingerprint()
+    allowed = fingerprint(env)
     (tmp_path / ".env").write_text(
         "GLOVEBOX_TEST_TOKEN=abc123\nGLOVEBOX_ENV_ALLOWED_HOSTS=b.ts.net:8765\n"
     )
-    other_host = env.release_fingerprint()
+    other_host = fingerprint(env)
     monkeypatch.setenv("GLOVEBOX_ENV_PUBLISH_HOST", "100.101.102.103")
-    published = env.release_fingerprint()
+    published = fingerprint(env)
     monkeypatch.delenv("GLOVEBOX_ENV_PUBLISH_HOST")
     monkeypatch.setenv("GLOVEBOX_ENV_PUBLISH_PORT", "18765")
-    other_port = env.release_fingerprint()
+    other_port = fingerprint(env)
 
     assert len({before, allowed, other_host, published, other_port}) == 5
 
@@ -659,14 +779,14 @@ def test_the_release_changes_with_any_setting_in_the_env_file_such_as_a_rotated_
     env: ModuleType, tmp_path: Path
 ) -> None:
     (tmp_path / ".env").write_text("GLOVEBOX_TEST_TOKEN=abc123\n")
-    before = env.release_fingerprint()
+    before = fingerprint(env)
 
     (tmp_path / ".env").write_text("GLOVEBOX_TEST_TOKEN=def456\n")
-    rotated = env.release_fingerprint()
+    rotated = fingerprint(env)
     (tmp_path / ".env").write_text(
         "GLOVEBOX_TEST_TOKEN=def456\nGLOVEBOX_FIXED_NOW=2026-01-10T12:00Z\n"
     )
-    pinned = env.release_fingerprint()
+    pinned = fingerprint(env)
 
     assert len({before, rotated, pinned}) == 3
 
@@ -676,13 +796,13 @@ def test_clearing_a_setting_in_the_env_file_is_a_new_release_not_the_absent_one(
 ) -> None:
     token = "GLOVEBOX_TEST_TOKEN=abc123\n"
     (tmp_path / ".env").write_text(token + "GLOVEBOX_ENV_ALLOWED_HOSTS=a.ts.net:8765\n")
-    set_up = env.release_fingerprint()
+    set_up = fingerprint(env)
     (tmp_path / ".env").write_text(token + "GLOVEBOX_ENV_ALLOWED_HOSTS=\n")
-    cleared = env.release_fingerprint()
+    cleared = fingerprint(env)
     (tmp_path / ".env").write_text(token)
-    absent = env.release_fingerprint()
+    absent = fingerprint(env)
     (tmp_path / ".env").write_text("# a comment\n" + token + "\n")
-    commented = env.release_fingerprint()
+    commented = fingerprint(env)
 
     assert len({set_up, cleared, absent}) == 3
     assert commented == absent  # comments and blank lines are not settings
@@ -702,7 +822,7 @@ def test_the_publish_port_is_read_from_the_env_file_like_the_other_knobs(
     monkeypatch.setattr(env, "native_standins_status", lambda: "ok")
 
     _, environment = env.service_plan("gate")
-    env.native_status()
+    env.native_status(env.resolve_native_settings())
 
     assert environment["GLOVEBOX_PORT"] == "18765"
     assert probed == ["http://127.0.0.1:18765/mcp"]
@@ -739,11 +859,11 @@ def test_a_commented_out_setting_in_the_env_file_is_not_a_setting(
 ) -> None:
     token = "GLOVEBOX_TEST_TOKEN=abc123\n"
     (tmp_path / ".env").write_text(token)
-    plain = env.release_fingerprint()
+    plain = fingerprint(env)
 
     (tmp_path / ".env").write_text("# GLOVEBOX_ENV_ALLOWED_HOSTS=\n" + token)
 
-    assert env.release_fingerprint() == plain
+    assert fingerprint(env) == plain
     assert "# GLOVEBOX_ENV_ALLOWED_HOSTS" not in env.read_env_file(keep_empty=True)
 
 
@@ -754,10 +874,10 @@ def test_the_release_does_not_carry_the_settings_in_the_clear(
         "GLOVEBOX_TEST_TOKEN=abc123xyz\nGLOVEBOX_ENV_ALLOWED_HOSTS=florians.ts.net:8765\n"
     )
 
-    fingerprint = env.release_fingerprint()
+    release = fingerprint(env)
 
-    assert "florians" not in fingerprint
-    assert "abc123xyz" not in fingerprint
+    assert "florians" not in release
+    assert "abc123xyz" not in release
 
 
 def test_up_asks_for_a_new_release_when_the_allowed_hosts_in_the_env_file_change(
@@ -765,7 +885,7 @@ def test_up_asks_for_a_new_release_when_the_allowed_hosts_in_the_env_file_change
 ) -> None:
     monkeypatch.setattr(env, "install_dependencies", lambda: True)
     monkeypatch.setattr(env, "native_seed", lambda: True)
-    monkeypatch.setattr(env, "native_status", lambda: ("ok", "ok"))
+    monkeypatch.setattr(env, "native_status", lambda settings: ("ok", "ok"))
     monkeypatch.setattr(env, "running_release", lambda service: env.read_desired())
     (tmp_path / ".env").write_text("GLOVEBOX_TEST_TOKEN=abc123\n")
     assert env.main(["up"]) == 0
@@ -837,7 +957,7 @@ def test_a_changed_gate_setting_in_the_env_file_reaches_the_running_gate_on_the_
     python.touch()
     monkeypatch.setattr(env, "install_dependencies", lambda: True)
     monkeypatch.setattr(env, "native_seed", lambda: True)
-    monkeypatch.setattr(env, "native_status", lambda: ("ok", "ok"))
+    monkeypatch.setattr(env, "native_status", lambda settings: ("ok", "ok"))
     monkeypatch.setattr(env, "running_release", lambda service: env.read_desired())
     monkeypatch.setattr(env, "service_plan", plan)
     monkeypatch.setattr(env, "RESTART_DELAY_SECONDS", 0)
@@ -879,7 +999,7 @@ def test_up_reports_a_start_that_never_became_healthy(
 ) -> None:
     monkeypatch.setattr(env, "install_dependencies", lambda: True)
     monkeypatch.setattr(env, "native_seed", lambda: True)
-    monkeypatch.setattr(env, "native_status", lambda: ("unreachable", "missing"))
+    monkeypatch.setattr(env, "native_status", lambda settings: ("unreachable", "missing"))
     monkeypatch.setattr(env, "NATIVE_WAIT_SECONDS", 0)
 
     assert env.main(["up"]) == 1
@@ -893,8 +1013,8 @@ def test_up_does_not_accept_the_previous_release_answering_healthy(
 ) -> None:
     monkeypatch.setattr(env, "install_dependencies", lambda: True)
     monkeypatch.setattr(env, "native_seed", lambda: True)
-    monkeypatch.setattr(env, "native_status", lambda: ("ok", "ok"))
-    monkeypatch.setattr(env, "release_fingerprint", lambda: "new")
+    monkeypatch.setattr(env, "native_status", lambda settings: ("ok", "ok"))
+    monkeypatch.setattr(env, "release_fingerprint", lambda settings: "new")
     monkeypatch.setattr(env, "running_release", lambda service: "up old")
     monkeypatch.setattr(env, "pid_alive", lambda path: True)
     monkeypatch.setattr(env, "NATIVE_WAIT_SECONDS", 0)
@@ -1016,7 +1136,7 @@ def test_the_native_backend_never_runs_launchctl_or_sudo(
 ) -> None:
     recorder = Recorder()
     monkeypatch.setattr(env.subprocess, "run", recorder)
-    monkeypatch.setattr(env, "native_status", lambda: ("ok", "ok"))
+    monkeypatch.setattr(env, "native_status", lambda settings: ("ok", "ok"))
     monkeypatch.setattr(env, "running_release", lambda service: env.read_desired())
     (tmp_path / "venv" / "bin").mkdir(parents=True)
     (tmp_path / "venv" / "bin" / "python").touch()
@@ -1060,7 +1180,7 @@ def test_check_reports_the_native_status_words(
         asked.append(url)
         return "ok"
 
-    monkeypatch.setattr(env, "native_status", lambda: status)
+    monkeypatch.setattr(env, "native_status", lambda settings: status)
     monkeypatch.setattr(env, "probe_fixture_items", probe)
 
     assert env.main(["check"]) == code
@@ -1093,7 +1213,7 @@ def test_check_fails_when_the_fixture_account_serves_no_items(
         tokens.append(token)
         return items
 
-    monkeypatch.setattr(env, "native_status", lambda: ("ok", "ok"))
+    monkeypatch.setattr(env, "native_status", lambda settings: ("ok", "ok"))
     monkeypatch.setattr(env, "probe_fixture_items", probe)
 
     assert env.main(["check"]) == (0 if items == "ok" else 1)
@@ -1106,7 +1226,7 @@ def test_ensure_test_fails_when_the_fixture_account_serves_no_items(
     env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(env, "LOCK_FILE", tmp_path / ".env.lock")
-    monkeypatch.setattr(env, "native_status", lambda: ("ok", "ok"))
+    monkeypatch.setattr(env, "native_status", lambda settings: ("ok", "ok"))
     monkeypatch.setattr(env, "probe_fixture_items", lambda url, token: "empty")
     ran = []
 
@@ -1319,8 +1439,8 @@ def test_up_waits_through_a_restart_that_removes_the_pid_file(
     (tmp_path / "run").mkdir()
     monkeypatch.setattr(env, "install_dependencies", lambda: True)
     monkeypatch.setattr(env, "native_seed", lambda: True)
-    monkeypatch.setattr(env, "native_status", lambda: ("ok", "ok"))
-    monkeypatch.setattr(env, "release_fingerprint", lambda: "new")
+    monkeypatch.setattr(env, "native_status", lambda settings: ("ok", "ok"))
+    monkeypatch.setattr(env, "release_fingerprint", lambda settings: "new")
     monkeypatch.setattr(env.time, "sleep", lambda seconds: None)
     looks = {"count": 0}
 

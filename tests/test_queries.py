@@ -704,6 +704,8 @@ async def test_inputs_are_closed_and_there_is_no_text_or_semantic_query(
                 "action_requested",
                 "deadline_from",
                 "deadline_to",
+                "item_kind",
+                "urgency",
                 "classification_status",
             }
             assert set(tools[COUNT_TOOL].input_schema["properties"]) == filters

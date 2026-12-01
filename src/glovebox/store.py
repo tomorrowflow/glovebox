@@ -11,6 +11,7 @@ digest, enough to tell that it changed.
 
 import hashlib
 import hmac
+import json
 import secrets
 import sqlite3
 from collections.abc import Sequence
@@ -23,7 +24,7 @@ from typing import Any, get_args
 from glovebox import db
 from glovebox.availability import look_ahead_range
 from glovebox.calendars import BLOCKING_STATUSES, SourceCalendar, clip_to_look_ahead, look_ahead
-from glovebox.classification import UNKNOWN, Classification
+from glovebox.classification import UNKNOWN, Classification, Times
 from glovebox.db import MINT_ATTEMPTS, new_handle
 from glovebox.fields import ClassificationStatus
 from glovebox.formats import (
@@ -71,14 +72,19 @@ GROUP_COLUMNS: dict[GroupBy, str] = {
     "reply_needed": "reply_needed",
     "action_requested": "action_requested",
     "deadline": "deadline",
+    "item_kind": "item_kind",
+    "urgency": "urgency",
     "classification_status": "classification_status",
 }
 STATUSES = get_args(ClassificationStatus)
 
-ITEM_COLUMN_COUNT = 15  # the columns of the items table, in the order it declares them
+ITEM_COLUMN_COUNT = 20  # the columns of the items table, in the order it declares them
 
 # The columns of an item row that the classifier decides, with its status.
-SEMANTIC_COLUMNS = "topic, reply_needed, action_requested, deadline, classification_status"
+SEMANTIC_COLUMNS = (
+    "topic, reply_needed, action_requested, deadline, item_kind, urgency,"
+    " amount, currency, proposed_times, classification_status"
+)
 
 
 @dataclass(frozen=True)
@@ -201,6 +207,11 @@ class Store:
                         classification.reply_needed,
                         classification.action_requested,
                         classification.deadline,
+                        classification.item_kind,
+                        classification.urgency,
+                        classification.amount,
+                        classification.currency,
+                        _encode_times(classification.proposed_times),
                         classification.status,
                         prepared_item.content_digest,
                         config_digest,
@@ -352,6 +363,7 @@ class Store:
                 f" order by {SORT_ORDERS[order]} limit ? offset ?",
                 (*parameters, limit, offset),
             ).fetchall()
+        proposal_bounds = tuple(minute(moment) for moment in look_ahead(now))
         return [
             {
                 "item_handle": row[0],
@@ -367,7 +379,12 @@ class Store:
                 "reply_needed": row[9],
                 "action_requested": row[10],
                 "deadline": UNKNOWN if row[11] is None else row[11],
-                "classification_status": row[12],
+                "item_kind": row[12],
+                "urgency": row[13],
+                "amount": row[14],
+                "currency": row[15],
+                "proposed_times": _served_times(row[16], proposal_bounds),
+                "classification_status": row[17],
             }
             for row in rows
         ]
@@ -533,6 +550,8 @@ def _where(accounts: Sequence[str], now: datetime, filters: Filters) -> tuple[st
         ("topic = ?", filters.topic),
         ("reply_needed = ?", filters.reply_needed),
         ("action_requested = ?", filters.action_requested),
+        ("item_kind = ?", filters.item_kind),
+        ("urgency = ?", filters.urgency),
         # An unknown deadline is stored as no value, which no range matches.
         ("deadline >= ?", filters.deadline_from),
         ("deadline <= ?", filters.deadline_to),
@@ -555,10 +574,45 @@ def _reusable(row: Any, content_digest: str, config_digest: str) -> Classificati
     """The classification in a stored item row, if it answers for this text and configuration."""
     if row is None or (row[1], row[2]) != (content_digest, config_digest):
         return None
-    topic, reply_needed, action_requested, deadline, status = row[3:8]
+    topic, reply_needed, action_requested, deadline, item_kind, urgency = row[3:9]
+    amount, currency, proposed_times, status = row[9:13]
     if status not in STATUSES or status == "unavailable":
         return None
-    return Classification(topic, reply_needed, action_requested, deadline, status)
+    return Classification(
+        topic,
+        reply_needed,
+        action_requested,
+        deadline,
+        item_kind,
+        urgency,
+        amount,
+        currency,
+        _decode_times(proposed_times),
+        status,
+    )
+
+
+def _encode_times(times: Times | None) -> str | None:
+    """Proposed times as stored: a JSON list of minutes, or the JSON string `unknown`."""
+    return None if times is None else json.dumps(times)
+
+
+def _decode_times(stored: str | None) -> Times | None:
+    if stored is None:
+        return None
+    times = json.loads(stored)
+    return UNKNOWN if times == UNKNOWN else tuple(times)
+
+
+def _served_times(stored: str | None, bounds: tuple[str, ...]) -> list[str] | str | None:
+    """Proposed times as served: only those inside `bounds`, the first and last minute of the
+    calendar look-ahead of the clock now, whenever the classification was made, so one that
+    has passed is never offered, across restarts and for a row that is not classified again."""
+    times = _decode_times(stored)
+    if times is None or times == UNKNOWN:
+        return times
+    start, end = bounds
+    return [time for time in times if start <= time <= end]
 
 
 def _meta_key(database: sqlite3.Connection, name: str) -> bytes:

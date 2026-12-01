@@ -323,6 +323,8 @@ FILTER_PARAMETERS = (
     "action_requested",
     "deadline_from",
     "deadline_to",
+    "item_kind",
+    "urgency",
     "classification_status",
 )
 
