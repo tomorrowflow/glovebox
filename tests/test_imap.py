@@ -23,6 +23,7 @@ from tests.client import ACCOUNTS_TOOL, COUNT_TOOL, LIST_TOOL, agent_client
 from tests.conftest import GateStarter, RunningGate, operator
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
 from tests.imap_standin import (
+    BODY_ITEM,
     PASSWORD,
     PEEKING_ITEM,
     READ_COMMANDS,
@@ -181,6 +182,20 @@ async def test_a_server_that_breaks_every_fetch_is_an_outage_and_not_skipped_mai
     assert account_of(down)["status"] == "stale"
 
 
+def test_a_connection_that_dies_while_the_text_is_fetched_is_an_outage() -> None:
+    """The metadata is answered first, so this is the body stage failing, not the first fetch."""
+    with imap_serving(icloud_inbox()) as standin:
+        standin.fault = "text_drop"
+        with pytest.raises(imapmail.MailboxError):
+            read_standin(standin)
+
+    metadata = " ".join(imapmail.META_ITEMS)
+    assert standin.fetches[0] == metadata
+    assert any(BODY_ITEM.match(item) for item in fetch_items(standin.fetches[1]))
+    assert not any(BODY_ITEM.match(item) for item in fetch_items(metadata))
+    assert standin.connections == 1  # no new connection: the drop was not taken for a skip
+
+
 @pytest.mark.parametrize("claimed", [100, 1_000_000_000])
 def test_the_text_read_of_a_message_is_cut_at_the_cap_whatever_its_size_metadata_says(
     claimed: int,
@@ -196,6 +211,44 @@ def test_the_text_read_of_a_message_is_cut_at_the_cap_whatever_its_size_metadata
     assert found.skipped == 0
     assert "TAIL-MARKER" not in texts["1"] and len(texts["1"]) <= imapmail.MAX_MESSAGE_BYTES
     assert "Short." in texts["2"]
+
+
+def test_no_literal_larger_than_the_cap_is_taken_in_whatever_the_size_metadata_says(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bound is on what the connection receives, not on what is kept afterwards."""
+    asked: list[int] = []
+    read = imaplib.IMAP4.read
+
+    def recording(self: imaplib.IMAP4, size: int) -> bytes:
+        asked.append(size)  # what the library goes on to take in from the socket
+        return read(self, size)
+
+    monkeypatch.setattr(imaplib.IMAP4, "read", recording)
+    big = long_text_mail(1, "TAIL-MARKER")
+    big.claimed_size = 100
+    small = mail(2, "small@example.test", "2026-01-05T18:01:00Z", body="Short.")
+    with imap_serving([big, small]) as standin:
+        found = read_standin(standin)
+
+    assert len(big.raw) > 3 * imapmail.MAX_MESSAGE_BYTES  # the test would see it if it came in
+    assert max(asked) <= imapmail.MAX_MESSAGE_BYTES
+    assert found.skipped == 0
+    texts = {message.key.split(":")[1]: message.text for message in found.messages}
+    assert texts["1"].startswith("\n\nA line of filler text") and "TAIL-MARKER" not in texts["1"]
+    assert "Short." in texts["2"]
+    assert imapmail.CAPPED_BODY[0] in standin.fetches  # the message that does not fit: a range
+
+
+def test_a_message_longer_than_its_size_says_does_not_cost_the_messages_around_it() -> None:
+    liar = long_text_mail(2, "TAIL-MARKER")
+    liar.claimed_size = 100
+    around = icloud_inbox()
+    with imap_serving([around[0], liar, around[2]]) as standin:
+        found = read_standin(standin)
+
+    assert sorted(message.key.split(":")[1] for message in found.messages) == ["1", "2", "3"]
+    assert found.skipped == 0
 
 
 def test_a_message_that_overstates_its_size_and_is_mis_sized_by_the_server_is_one_skip() -> None:

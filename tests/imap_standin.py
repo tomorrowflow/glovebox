@@ -48,6 +48,8 @@ PEEKING_ITEM = re.compile(
     r"^(UID|FLAGS|INTERNALDATE|RFC822\.SIZE|BODYSTRUCTURE|BODY\.PEEK\[[^\]]*\](<\d+\.\d+>)?)$",
     re.IGNORECASE,
 )
+# A fetch item that asks for the text of a message, not for its structure (`BODYSTRUCTURE`).
+BODY_ITEM = re.compile(r"BODY(\.PEEK)?\[", re.IGNORECASE)
 
 
 @dataclass
@@ -430,7 +432,7 @@ class Handler(socketserver.StreamRequestHandler):
         standin.fetches.append(" ".join(items))
         if standin.fault == "fetch_drop":
             return True
-        if standin.fault == "text_drop" and any(item.upper().startswith("BODY") for item in items):
+        if standin.fault == "text_drop" and any(BODY_ITEM.match(item) for item in items):
             return True  # the metadata is answered, the text is where the connection dies
         if standin.fault == "stall":
             standin.released.wait(STALL_SECONDS)

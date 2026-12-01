@@ -20,7 +20,10 @@ as a range. A range that reaches past the end of a message is what iCloud mis-si
 library reads that header as a response and aborts. A response like that leaves the connection
 unusable, so the read opens a new one and skips that one message. Only an abort while the text
 is fetched counts so: the metadata of the same messages had just been answered. The text read
-of a message is cut at the cap whatever its `RFC822.SIZE` said, which a server can get wrong.
+of a message is bounded whatever its `RFC822.SIZE` said, which a server can get wrong: while
+the text is fetched no literal announced larger than the cap is taken in (`WatchedConnection.read`),
+nothing of it is buffered and the connection is dropped, and the message is fetched again alone
+as a range.
 
 The IMAP library is IMAPClient. This module raises its own errors, with no detail on purpose:
 what a server or a message says stays out of exceptions, logs and responses.
@@ -41,7 +44,7 @@ from datetime import UTC, datetime, timedelta
 from email import message_from_bytes, policy
 from email.message import EmailMessage
 from html.parser import HTMLParser
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from imapclient import IMAPClient
@@ -89,6 +92,11 @@ class MailboxError(Exception):
 
 class MailboxBlocked(MailboxError):
     """The server refused the login, or the login or the address is unusable."""
+
+
+class LiteralTooLong(Exception):
+    """A literal was announced larger than the connection's limit. It leaves the connection
+    unusable. Not a MailboxError: `Session.fetch` answers it."""
 
 
 class UnreadableText(Exception):
@@ -249,7 +257,17 @@ class WatchedConnection(imaplib.IMAP4):
     ) -> None:
         self._context = context
         self._budget = budget
+        self.literal_limit: int | None = None  # the largest literal that is taken in, if any
         super().__init__(host, port)
+
+    def read(self, size: int) -> bytes:
+        """The next `size` bytes of a literal, unless the limit says it is too long: then none
+        are read, and the connection is left for `Session.reopen` to drop. What a server
+        announces is all that is known of a literal before it arrives, so this is where the
+        bound is: nothing past it is buffered, or received once the connection is dropped."""
+        if self.literal_limit is not None and size > self.literal_limit:
+            raise LiteralTooLong
+        return super().read(size)
 
     def _create_socket(self, timeout: float | None = None) -> socket.socket:
         connection = self._reach_server()
@@ -323,6 +341,14 @@ class MailClient(IMAPClient):  # type: ignore[misc]  # the library has no type i
         # A TLS connection never goes without a context: that would be a plain one.
         context = (self.ssl_context or ssl.create_default_context()) if self.ssl else None
         return WatchedConnection(self.host, self.port, context, self._budget)
+
+    @property
+    def literal_limit(self) -> int | None:
+        return cast(int | None, self._imap.literal_limit)
+
+    @literal_limit.setter
+    def literal_limit(self, limit: int | None) -> None:
+        self._imap.literal_limit = limit
 
 
 def read_inbox(
@@ -408,38 +434,45 @@ class Session:
         and its raw bytes (None if the answer held none).
 
         A message that fits the cap is fetched whole and one that does not as a range from
-        the start; see the module's text for why not always as a range. Raises UnreadableText,
-        after replacing the connection, if the text of the batch broke it.
+        the start; see the module's text for why not always as a range. No literal of the text
+        larger than the cap is taken in, so a message that is longer than its `RFC822.SIZE`
+        said is fetched again as a range. Raises UnreadableText, after replacing the
+        connection, if the text of the batch broke it.
         """
         found: dict[int, dict[bytes, Any]] = self._client.fetch(uids, META_ITEMS)
         whole = [uid for uid, data in found.items() if _fits(data.get(b"RFC822.SIZE"))]
         ranged = [uid for uid in found if uid not in whole]
-        raw: dict[int, Any] = {}
-        for chosen, items, key in (
-            (whole, WHOLE_BODY, WHOLE_BODY_KEY),
-            (ranged, CAPPED_BODY, CAPPED_BODY_KEY),
-        ):
-            if chosen:
-                try:
-                    bodies = self._client.fetch(chosen, items)
-                except imaplib.IMAP4.abort as failure:
-                    if UNREADABLE_RESPONSE not in str(failure):
-                        raise
-                    # The server answered the metadata fine and broke on the text: that is
-                    # these messages' doing, where a server that cannot answer anything is not.
-                    self.reopen()
-                    raise UnreadableText from None
-                raw.update({uid: _capped(data.get(key)) for uid, data in bodies.items()})
+        raw = {**self._texts(whole, whole=True), **self._texts(ranged, whole=False)}
         return {uid: (data, raw.get(uid)) for uid, data in found.items()}
+
+    def _texts(self, uids: Sequence[int], whole: bool) -> dict[int, Any]:
+        if not uids:
+            return {}
+        items, key = (WHOLE_BODY, WHOLE_BODY_KEY) if whole else (CAPPED_BODY, CAPPED_BODY_KEY)
+        self._client.literal_limit = MAX_MESSAGE_BYTES
+        try:
+            bodies = self._client.fetch(uids, items)
+        except imaplib.IMAP4.abort as failure:
+            if UNREADABLE_RESPONSE not in str(failure):
+                raise
+            # The server answered the metadata fine and broke on the text: that is these
+            # messages' doing, where a server that cannot answer anything is not.
+            self.reopen()
+            raise UnreadableText from None
+        except LiteralTooLong:
+            self.reopen()
+            if not whole:
+                raise UnreadableText from None
+            if len(uids) > 1:  # one at a time, to find the message that is longer than said
+                return {uid: text for one in uids for uid, text in self._texts([one], True).items()}
+            return self._texts(uids, whole=False)
+        finally:
+            self._client.literal_limit = None
+        return {uid: data.get(key) for uid, data in bodies.items()}
 
 
 def _fits(size: object) -> bool:
     return isinstance(size, int) and size <= MAX_MESSAGE_BYTES
-
-
-def _capped(raw: Any) -> Any:
-    """The text of a message cut to the cap, whatever the server's size said of it."""
-    return raw[:MAX_MESSAGE_BYTES] if isinstance(raw, bytes) else raw
 
 
 def _read(location: Location, login: Login, since: datetime, budget: Budget) -> InboxRead:
