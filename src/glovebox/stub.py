@@ -20,6 +20,14 @@ from glovebox.classification import ClassifierUnavailable, Topic
 from glovebox.config import ConfigError
 
 DUE = re.compile(r"due ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z)", re.IGNORECASE)
+PRICE = re.compile(r"([0-9]+\.[0-9]{2}) (EUR|CHF|USD|GBP)")
+PROPOSED = re.compile(r"proposed ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z)", re.IGNORECASE)
+# The first of these words in a text decides its kind.
+KIND_WORDS = (
+    ("invoice", "invoice"),
+    ("appointment", "appointment_request"),
+    ("newsletter", "newsletter"),
+)
 
 
 @dataclass(frozen=True)
@@ -64,12 +72,21 @@ class StubClassifier:
 def _by_keywords(text: str, topics: Sequence[Topic]) -> str:
     lowered = text.lower()
     due = DUE.search(text)
+    price = PRICE.search(text)
     return json.dumps(
         {
             "topic": next((topic.id for topic in topics if topic.id in lowered), "other"),
             "reply_needed": "yes" if "?" in text else "no",
             "action_requested": "yes" if "please" in lowered else "no",
             "deadline": due.group(1) if due else "unknown",
+            "item_kind": next(
+                (kind for word, kind in KIND_WORDS if word in lowered),
+                "other",
+            ),
+            "urgency": "high" if "urgent" in lowered else "normal",
+            "amount": price.group(1) if price else "unknown",
+            "currency": price.group(2) if price else "unknown",
+            "proposed_times": PROPOSED.findall(text),
         }
     )
 

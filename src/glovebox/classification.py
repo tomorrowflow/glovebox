@@ -3,8 +3,8 @@
 The classifier is a plain function of two inputs: one item's text and the operator's
 topic list. It has no tool, no credential and no other item's handle to use, and what it
 returns is untrusted text. This module is the only place that text is read: it is parsed,
-and each of the four semantic fields is checked on its own against its closed
-vocabulary. A field that fails becomes `unknown`; the raw output is dropped as soon as
+and each of the semantic fields is checked on its own against its closed vocabulary or
+bounds. A field that fails becomes `unknown`; the raw output is dropped as soon as
 it has been checked and is neither logged nor kept.
 """
 
@@ -14,10 +14,19 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from decimal import Decimal
+from typing import Final, Literal, Protocol, get_args
 
-from glovebox.fields import ClassificationStatus
-from glovebox.formats import RESERVED_TOPICS, TOPIC_UNKNOWN, WINDOW_DAYS, minute
+from glovebox.calendars import look_ahead
+from glovebox.fields import ClassificationStatus, Currency, ItemKind, Urgency
+from glovebox.formats import (
+    AMOUNT_MAX,
+    MAX_PROPOSED_TIMES,
+    RESERVED_TOPICS,
+    TOPIC_UNKNOWN,
+    WINDOW_DAYS,
+    minute,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +34,15 @@ MAX_OUTPUT_CHARS = 2048
 # A deadline can lie this far ahead of the classification unless the operator sets a range.
 DEFAULT_DEADLINE_DAYS_AHEAD = 365
 
-UNKNOWN = "unknown"
+UNKNOWN: Final = "unknown"
+# Proposed times as classified: minutes soonest first (possibly none), or `unknown`.
+Times = tuple[str, ...] | Literal["unknown"]
 YES_NO = ("yes", "no")
+ITEM_KINDS = tuple(kind for kind in get_args(ItemKind) if kind != "unknown")
+URGENCIES = tuple(level for level in get_args(Urgency) if level != "unknown")
+CURRENCIES = tuple(code for code in get_args(Currency) if code != "unknown")
+# ASCII digits only, up to two places; a sign, an exponent or a separator is not an amount.
+AMOUNT_SHAPE = re.compile(r"[0-9]{1,7}(\.[0-9]{1,2})?")
 # ISO 8601 with an explicit offset, ASCII digits only; seconds and a fraction are dropped.
 DEADLINE_SHAPE = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,6})?)?(Z|[+-][0-9]{2}:[0-9]{2})"
@@ -58,17 +74,32 @@ class Classifier(Protocol):
 
 @dataclass(frozen=True)
 class Classification:
-    """The four semantic fields as the gate serves them, and how the classification went."""
+    """The semantic fields as the gate serves them, and how the classification went.
+
+    `amount` and `currency` exist only for an `invoice` and `proposed_times` only for an
+    `appointment_request`; for any other item they are None, which is served as absent.
+    """
 
     topic: str
     reply_needed: str
     action_requested: str
     deadline: str | None  # a minute timestamp, or None for `unknown`
+    item_kind: str
+    urgency: str
+    amount: str | None  # an invoice's amount with two places, or `unknown`
+    currency: str | None  # an invoice's currency, or `unknown`
+    proposed_times: Times | None  # minute timestamps soonest first, or `unknown`
     status: ClassificationStatus
 
 
-UNAVAILABLE = Classification(TOPIC_UNKNOWN, UNKNOWN, UNKNOWN, None, "unavailable")
-INVALID = Classification(TOPIC_UNKNOWN, UNKNOWN, UNKNOWN, None, "invalid")
+def _without_answer(status: ClassificationStatus) -> Classification:
+    return Classification(
+        TOPIC_UNKNOWN, UNKNOWN, UNKNOWN, None, UNKNOWN, UNKNOWN, None, None, None, status
+    )
+
+
+UNAVAILABLE = _without_answer("unavailable")
+INVALID = _without_answer("invalid")
 
 
 @dataclass(frozen=True)
@@ -114,15 +145,27 @@ class QuarantinedClassifier:
             # Only the type is logged: an exception message may hold the item's text.
             logger.warning("classifier failed: %s", type(error).__name__)
             return UNAVAILABLE
-        return validate(raw, {topic.id for topic in self._topics}, *self._range.bounds(now))
+        return validate(
+            raw, {topic.id for topic in self._topics}, *self._range.bounds(now), look_ahead(now)
+        )
 
 
 def validate(
-    raw: object, topic_ids: set[str], earliest: datetime, latest: datetime
+    raw: object,
+    topic_ids: set[str],
+    earliest: datetime,
+    latest: datetime,
+    proposal_range: tuple[datetime, datetime],
 ) -> Classification:
     """Check a raw proposal field by field. The output holds nothing of `raw` itself:
-    every value in it is a constant of this module, a configured topic ID or a parsed
-    minute."""
+    every value in it is a constant of this module, a configured topic ID, a parsed
+    minute or an amount rebuilt from digits.
+
+    `earliest` and `latest` bound a deadline, `proposal_range` the times an appointment
+    request proposes. An amount and its currency are checked only for an invoice and the
+    proposed times only for an appointment request: for any other kind the model's
+    values for them are not read, and the item has none.
+    """
     proposal = _parse(raw)
     if proposal is None:
         return INVALID
@@ -130,12 +173,23 @@ def validate(
     reply_needed = _yes_no(proposal.get("reply_needed"))
     action_requested = _yes_no(proposal.get("action_requested"))
     deadline_valid, deadline = _deadline(proposal.get("deadline"), earliest, latest)
+    item_kind = _choice(proposal.get("item_kind"), ITEM_KINDS)
+    urgency = _choice(proposal.get("urgency"), URGENCIES)
     valid = [
         topic is not None,
         reply_needed is not None,
         action_requested is not None,
         deadline_valid,
+        item_kind is not None,
+        urgency is not None,
     ]
+    amount = currency = proposed_times = None
+    if item_kind == "invoice":
+        amount_valid, amount, currency = _price(proposal.get("amount"), proposal.get("currency"))
+        valid.append(amount_valid)
+    elif item_kind == "appointment_request":
+        times_valid, proposed_times = _times(proposal.get("proposed_times"), *proposal_range)
+        valid.append(times_valid)
     status: ClassificationStatus = (
         "classified" if all(valid) else "partial" if any(valid) else "invalid"
     )
@@ -144,6 +198,11 @@ def validate(
         reply_needed=reply_needed or UNKNOWN,
         action_requested=action_requested or UNKNOWN,
         deadline=deadline,
+        item_kind=item_kind or UNKNOWN,
+        urgency=urgency or UNKNOWN,
+        amount=amount,
+        currency=currency,
+        proposed_times=proposed_times,
         status=status,
     )
 
@@ -172,16 +231,66 @@ def _yes_no(value: object) -> str | None:
     return None
 
 
+def _choice(value: object, vocabulary: tuple[str, ...]) -> str | None:
+    if isinstance(value, str) and (value in vocabulary or value == UNKNOWN):
+        return value
+    return None
+
+
 def _deadline(value: object, earliest: datetime, latest: datetime) -> tuple[bool, str | None]:
     """Whether the proposal was valid, and the minute it names (None for `unknown`)."""
     if value == UNKNOWN:
         return True, None
+    moment = _moment(value, earliest, latest)
+    return moment is not None, moment
+
+
+def _moment(value: object, earliest: datetime, latest: datetime) -> str | None:
+    """The minute a proposed timestamp names, if it is well formed and inside the range."""
     if not isinstance(value, str) or DEADLINE_SHAPE.fullmatch(value) is None:
-        return False, None
+        return None
     try:
         parsed = datetime.fromisoformat(value).astimezone(UTC).replace(second=0, microsecond=0)
     except (ValueError, OverflowError):
-        return False, None
+        return None
     if not earliest.replace(second=0, microsecond=0) <= parsed <= latest:
-        return False, None
-    return True, minute(parsed)
+        return None
+    return minute(parsed)
+
+
+def _times(value: object, earliest: datetime, latest: datetime) -> tuple[bool, Times]:
+    """Whether the proposal was valid, and its minutes, soonest first. An empty list is a
+    valid answer (no time is proposed); a proposal that is not valid is `unknown` as a whole,
+    never in part, as is one that says so."""
+    if value == UNKNOWN:
+        return True, UNKNOWN
+    if not isinstance(value, list) or len(value) > MAX_PROPOSED_TIMES:
+        return False, UNKNOWN
+    moments = [_moment(entry, earliest, latest) for entry in value]
+    if None in moments:
+        return False, UNKNOWN
+    return True, tuple(sorted({moment for moment in moments if moment is not None}))
+
+
+def _price(amount: object, currency: object) -> tuple[bool, str, str]:
+    """Whether the proposal was valid, and the amount and currency to serve. The two stand
+    or fall together: a figure without its currency, or the reverse, is not an amount."""
+    figure = UNKNOWN if amount == UNKNOWN else _amount(amount)
+    code = currency if isinstance(currency, str) and currency in (*CURRENCIES, UNKNOWN) else None
+    if figure is None or code is None:
+        return False, UNKNOWN, UNKNOWN
+    if UNKNOWN in (figure, code):
+        return True, UNKNOWN, UNKNOWN
+    return True, figure, code
+
+
+def _amount(value: object) -> str | None:
+    """A number or numeric string of up to two places from 0 to AMOUNT_MAX, spelled with
+    exactly two places."""
+    if isinstance(value, bool) or not isinstance(value, str | int | float):
+        return None
+    text = value if isinstance(value, str) else repr(value)
+    if AMOUNT_SHAPE.fullmatch(text) is None:
+        return None
+    number = Decimal(text)
+    return f"{number:.2f}" if number <= AMOUNT_MAX else None
