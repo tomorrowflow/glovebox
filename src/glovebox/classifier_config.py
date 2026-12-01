@@ -48,7 +48,8 @@ INFERENCE_VERSION = 3
 @dataclass(frozen=True)
 class Endpoint:
     """An OpenAI-compatible chat completions server: its base URL and the model it is asked
-    for. `key_file` holds the bearer token, for an external provider that needs one."""
+    for. `key_file` holds the bearer token, for a server that needs one: an external
+    provider, or a local runtime such as oMLX that refuses unauthenticated inference."""
 
     url: str | None
     model: str
@@ -84,6 +85,8 @@ class ClassifierConfig:
         endpoint = {"local": self.local, "external": self.external}.get(route or "")
         inference: list[object] = [route, self.profile]
         if endpoint is not None:
+            # `key_file` is left out on purpose: the key only lets the gate in. The backend's
+            # identity is its address and model, and a new key does not change either.
             inference += [INFERENCE_VERSION, endpoint.url, endpoint.model]
         document = {
             "version": VALIDATION_VERSION,
@@ -101,11 +104,15 @@ class ClassifierConfig:
         throwaway and test stacks point the gate at them, checked as a whole.
 
         An address from the environment is the operator's own and is not held to the rules of
-        one in the file (loopback for local, https or loopback for external).
+        one in the file (loopback for local, https or loopback for external). The local key
+        file does not follow the replacement: the key was written for the address next to it
+        in the file, and an address that is held to no rule must not receive it.
         """
         config = self
         if local_url:
-            config = replace(config, local=replace(config.local, url=_base(local_url)))
+            config = replace(
+                config, local=replace(config.local, url=_base(local_url), key_file=None)
+            )
         if external_url and config.external is not None:
             config = replace(config, external=replace(config.external, url=_base(external_url)))
         if config.external_accounts and (config.external is None or config.external.url is None):
@@ -149,14 +156,14 @@ def parse_classifier_config(document: object) -> ClassifierConfig:
 
 
 def _local(value: object) -> Endpoint:
-    fields = _object(value, {"url", "model"}, "inference.local")
+    fields = _object(value, {"url", "model", "api_key_file"}, "inference.local")
     url = _url(fields.get("url", DEFAULT_LOCAL_URL), "inference.local.url", external=False)
     model = _model(fields.get("model", DEFAULT_LOCAL_MODEL), "inference.local.model")
     if model.lower().endswith("cloud"):
         # A loopback address is not proof of local execution: Ollama forwards a cloud-tagged
         # model (`name:cloud`, `name-cloud`) to its own servers.
         raise ConfigError("inference.local.model names a cloud model, which does not run here")
-    return Endpoint(url, model)
+    return Endpoint(url, model, _key_file(fields, "inference.local"))
 
 
 def _external(value: object) -> tuple[Endpoint | None, frozenset[str]]:
@@ -168,17 +175,23 @@ def _external(value: object) -> tuple[Endpoint | None, frozenset[str]]:
         url = _url(url, "inference.external.url", external=True)
     if "model" not in fields:
         raise ConfigError("inference.external.model is required")
-    key_file = fields.get("api_key_file")
-    if key_file is not None and (not isinstance(key_file, str) or not key_file):
-        raise ConfigError("inference.external.api_key_file must be a file path")
     names = fields.get("accounts", [])
     if not isinstance(names, list) or not all(
         isinstance(name, str) and ACCOUNT_NAME.fullmatch(name) for name in names
     ):
         raise ConfigError("inference.external.accounts must be a list of account names")
     model = _model(fields["model"], "inference.external.model")
-    endpoint = Endpoint(url, model, None if key_file is None else Path(key_file))
-    return endpoint, frozenset(names)
+    return Endpoint(url, model, _key_file(fields, "inference.external")), frozenset(names)
+
+
+def _key_file(fields: dict[str, Any], what: str) -> Path | None:
+    """The optional `api_key_file` of an endpoint's section: a path, read when a call is made."""
+    key_file = fields.get("api_key_file")
+    if key_file is None:
+        return None
+    if not isinstance(key_file, str) or not key_file:
+        raise ConfigError(f"{what}.api_key_file must be a file path")
+    return Path(key_file)
 
 
 def _model(value: object, what: str) -> str:

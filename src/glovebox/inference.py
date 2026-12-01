@@ -3,9 +3,10 @@
 Local inference is an existing runtime on the gateway host (docs/inference.md); external
 inference is the same call to a provider the operator named for an account. The call
 carries the topic list, the one item's text and nothing else: no tool, no credential of
-any source and no other item. A bearer token goes only to the external provider, and
-only if the operator gave one. The reply's text is returned as it came: the validation of
-`classification.py` is the only thing that reads it.
+any source and no other item. A bearer token goes only to the server whose section of
+the configuration names a key file (local or external), and only if the operator gave
+one. The reply's text is returned as it came: the validation of `classification.py` is
+the only thing that reads it.
 
 Nothing here logs the request, the reply or an exception message, which may quote them;
 a failure is logged as its kind only. A failure of any kind is `ClassifierUnavailable`:
