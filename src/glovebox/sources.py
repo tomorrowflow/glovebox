@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
 from pathlib import Path
-from typing import Final, Literal, Protocol, get_args
+from typing import Final, Literal, Protocol, cast, get_args
 from urllib.parse import urlsplit
 
 from glovebox import chatdb, imapmail, whatsappdb
@@ -29,6 +29,9 @@ from glovebox.credentials import Secret, read_credentials
 ReadStatus = Literal["read", "unread", "unknown"]
 MAILBOX_ORG_KIND: Final = "mailbox_org_mail"
 MAILBOX_ORG_CALENDAR_KIND: Final = "mailbox_org_calendar"
+IMAP_KIND: Final = "imap"
+# The kinds read over IMAP, by the one reader in `glovebox.imapmail`.
+IMAP_MAIL_KINDS: Final = (MAILBOX_ORG_KIND, IMAP_KIND)
 # The kinds read by the CalDAV reader (`glovebox.davcalendar`): one implementation under two
 # names, `caldav` for any server and `mailbox_org_calendar` for mailbox.org's.
 CALDAV_KINDS: Final = (MAILBOX_ORG_CALENDAR_KIND, "caldav")
@@ -43,13 +46,14 @@ SourceKind = Literal[
     "o365_calendar",
     "mailbox_org_mail",
     "mailbox_org_calendar",
+    "imap",
     "caldav",
 ]
 # Who stops a write to the source. `provider`: the access method cannot write at all, so the
 # gate could not write if it tried. `gateway`: the access method could write and the gate has
 # no code path that does (ADR 0003). The two Office 365 sources are the ones whose credential
 # cannot write (`docs/o365.md`, `docs/office365-calendar.md`); an IMAP login, mailbox.org's
-# included, can.
+# and iCloud's included, can.
 ReadOnlyEnforcement = Literal["gateway", "provider"]
 # How fresh and complete an account's data is. `current`: the last sync read the whole
 # source. `incomplete`: it did, but some items could not be understood and are missing.
@@ -69,7 +73,7 @@ READ_ONLY_ENFORCEMENT: dict[str, ReadOnlyEnforcement] = {
 # local file, or a stand-in that asks for none) and the Signal source (a bridge on this host,
 # or the stand-in) need none.
 CREDENTIALS_REQUIRED: frozenset[str] = frozenset(
-    {"o365_mail", "o365_calendar", MAILBOX_ORG_KIND, *CALDAV_KINDS}
+    {"o365_mail", "o365_calendar", *IMAP_MAIL_KINDS, *CALDAV_KINDS}
 )
 HTTP_SCHEMES = ("http", "https")
 IMAP_SCHEMES = ("imap", "imaps")
@@ -436,23 +440,23 @@ class SignalSource(FixtureSource):
         return super().fetch(since, now)
 
 
-class MailboxOrgMailSource:
-    """The operator's mailbox.org inbox, read over IMAP and never changed; see
-    `glovebox.imapmail`.
+class ImapMailSource:
+    """The operator's inbox on an IMAP server (mailbox.org, or any IMAPS server under the
+    `imap` kind, iCloud's for one), read and never changed; see `glovebox.imapmail`.
 
-    The source is `imaps://imap.mailbox.org`; the credentials file holds the login, the user
-    name on the first line and the password on the second. Every message of the window is
-    read afresh at each fetch, and none is kept.
+    The source is `imaps://imap.mailbox.org` or `imaps://imap.mail.me.com`; the credentials
+    file holds the login, the user name on the first line and the password on the second.
+    Every message of the window is read afresh at each fetch, and none is kept.
     """
-
-    kind: SourceKind = MAILBOX_ORG_KIND
 
     def __init__(
         self,
+        kind: SourceKind,
         source: str,
         credentials: Secret,
         deadline: timedelta = imapmail.DEFAULT_READ_DEADLINE,
     ) -> None:
+        self.kind = kind
         self._source = source
         self._credentials = credentials
         self._deadline = deadline
@@ -487,9 +491,7 @@ class MailboxOrgMailSource:
                     text=message.text[:MAX_TEXT_CHARS],
                 ),
             )
-        return SourceMailbox(
-            account_key=MAILBOX_ORG_KIND, items=list(items.values()), skipped=skipped
-        )
+        return SourceMailbox(account_key=self.kind, items=list(items.values()), skipped=skipped)
 
 
 def parse_conversations(document: object) -> SourceMailbox:
@@ -675,10 +677,10 @@ def open_source(
     Raises CredentialsError, which carries no detail, if the file cannot be used.
     """
     secret = read_credentials(credentials) if credentials is not None else None
-    if kind == MAILBOX_ORG_KIND:
+    if kind in IMAP_MAIL_KINDS:
         if secret is None:
             raise SourceBlocked
-        return MailboxOrgMailSource(location, secret, mailbox_read_deadline)
+        return ImapMailSource(cast(SourceKind, kind), location, secret, mailbox_read_deadline)
     if kind == "o365_mail":
         if secret is None or credentials is None:
             raise SourceBlocked

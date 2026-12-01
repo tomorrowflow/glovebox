@@ -22,8 +22,8 @@ from glovebox.sources import (
     BEARER_KINDS,
     CALDAV_KINDS,
     HTTP_SCHEMES,
+    IMAP_MAIL_KINDS,
     IMAP_SCHEMES,
-    MAILBOX_ORG_KIND,
     SOURCE_KINDS,
     bridge_problem,
 )
@@ -64,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "a file path, an http(s) URL (https://dav.mailbox.org for a mailbox.org calendar, "
             "the server's CalDAV address for a caldav one), "
-            "or imaps://HOST for a mailbox.org mail account"
+            "or imaps://HOST for a mailbox.org or generic IMAP mail account"
         ),
     )
     add.add_argument("--credentials", type=Path, help="file holding the upstream credentials")
@@ -149,17 +149,17 @@ def _account(args: argparse.Namespace, access: Access, out: TextIO) -> int:
             problem = bridge_problem(source, args.credentials is not None)
             if problem is not None:
                 raise AccessError(problem)
-        if args.kind == MAILBOX_ORG_KIND:
+        if args.kind in IMAP_MAIL_KINDS:
             problem = imapmail.location_problem(source)
             if problem is None and secret is not None and imapmail.login_of(secret) is None:
                 problem = (
-                    "the credentials file holds the mailbox.org user name on its first line "
+                    "the credentials file holds the IMAP user name on its first line "
                     "and the password on its second, and nothing else"
                 )
             if problem is not None:
                 raise AccessError(problem)
         elif urlsplit(source).scheme in IMAP_SCHEMES:
-            raise AccessError(f"an IMAP source is for the {MAILBOX_ORG_KIND} kind")
+            raise AccessError(f"an IMAP source is for the {' and '.join(IMAP_MAIL_KINDS)} kinds")
         if args.kind in CALDAV_KINDS:
             problem = davcalendar.location_problem(source)
             if problem is None and secret is not None:
