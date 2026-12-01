@@ -9,6 +9,7 @@ by the operator (docs/imap.md).
 
 import imaplib
 import json
+import socket
 import subprocess
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
@@ -219,12 +220,20 @@ def test_no_literal_larger_than_the_cap_is_taken_in_whatever_the_size_metadata_s
     """The bound is on what the connection receives, not on what is kept afterwards."""
     asked: list[int] = []
     read = imaplib.IMAP4.read
+    received = [0]
+    recv = socket.socket.recv
 
-    def recording(self: imaplib.IMAP4, size: int) -> bytes:
+    def recording_read(self: imaplib.IMAP4, size: int) -> bytes:
         asked.append(size)  # what the library goes on to take in from the socket
         return read(self, size)
 
-    monkeypatch.setattr(imaplib.IMAP4, "read", recording)
+    def counting_recv(self: socket.socket, *args: Any) -> bytes:
+        data: bytes = recv(self, *args)
+        received[0] += len(data)  # every byte that arrives, the stand-in's side included
+        return data
+
+    monkeypatch.setattr(imaplib.IMAP4, "read", recording_read)
+    monkeypatch.setattr(socket.socket, "recv", counting_recv)
     big = long_text_mail(1, "TAIL-MARKER")
     big.claimed_size = 100
     small = mail(2, "small@example.test", "2026-01-05T18:01:00Z", body="Short.")
@@ -233,6 +242,10 @@ def test_no_literal_larger_than_the_cap_is_taken_in_whatever_the_size_metadata_s
 
     assert len(big.raw) > 3 * imapmail.MAX_MESSAGE_BYTES  # the test would see it if it came in
     assert max(asked) <= imapmail.MAX_MESSAGE_BYTES
+    # The whole read, the retry of the message as a range included, takes in less than the
+    # message itself: the oversize literal is not received, only dropped.
+    assert received[0] < len(big.raw)
+    assert standin.connections == 3  # the batch is dropped, then the message alone is
     assert found.skipped == 0
     texts = {message.key.split(":")[1]: message.text for message in found.messages}
     assert texts["1"].startswith("\n\nA line of filler text") and "TAIL-MARKER" not in texts["1"]
@@ -247,8 +260,13 @@ def test_a_message_longer_than_its_size_says_does_not_cost_the_messages_around_i
     with imap_serving([around[0], liar, around[2]]) as standin:
         found = read_standin(standin)
 
-    assert sorted(message.key.split(":")[1] for message in found.messages) == ["1", "2", "3"]
+    texts = {message.key.split(":")[1]: message.text for message in found.messages}
+    assert sorted(texts) == ["1", "2", "3"]
     assert found.skipped == 0
+    assert "TAIL-MARKER" not in texts["2"] and "First." in texts["1"] and "Third." in texts["3"]
+    # The batch fails on the liar (a new connection), then each message is fetched alone and
+    # the liar again fails whole (another one), so the messages around it are read whole.
+    assert standin.connections == 3
 
 
 def test_a_message_that_overstates_its_size_and_is_mis_sized_by_the_server_is_one_skip() -> None:

@@ -96,7 +96,7 @@ class MailboxBlocked(MailboxError):
 
 class LiteralTooLong(Exception):
     """A literal was announced larger than the connection's limit. It leaves the connection
-    unusable. Not a MailboxError: `Session.fetch` answers it."""
+    unusable. Not a MailboxError: `Session._texts` answers it."""
 
 
 class UnreadableText(Exception):
