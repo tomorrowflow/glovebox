@@ -48,6 +48,8 @@ PEEKING_ITEM = re.compile(
     r"^(UID|FLAGS|INTERNALDATE|RFC822\.SIZE|BODYSTRUCTURE|BODY\.PEEK\[[^\]]*\](<\d+\.\d+>)?)$",
     re.IGNORECASE,
 )
+# A fetch item that asks for the text of a message, not for its structure (`BODYSTRUCTURE`).
+BODY_ITEM = re.compile(r"BODY(\.PEEK)?\[", re.IGNORECASE)
 
 
 @dataclass
@@ -60,6 +62,13 @@ class Mail:
     received: datetime
     flags: set[str] = field(default_factory=set)
     internaldate: bytes | None = None  # what the server says instead of `received`
+    # A header the server adds to the message as it delivers it (iCloud's `Original-recipient`)
+    # and leaves out of the size it announces for the literal, so that more bytes follow than
+    # the literal says. It does so for a body fetch that asks for a range reaching past the end
+    # of the message and, with `unsizable`, for every body fetch of the message.
+    added_header: bytes | None = None
+    unsizable: bool = False
+    claimed_size: int | None = None  # what `RFC822.SIZE` says instead of the message's size
 
 
 def quoted(text: bytes) -> bytes:
@@ -252,7 +261,8 @@ def render_item(item: str, message: Mail, writable: bool) -> bytes:
         stamp = f"{when.day:02d}-{MONTHS[when.month - 1]}-{when.year} {when:%H:%M:%S} +0000"
         return b'INTERNALDATE "' + stamp.encode() + b'"'
     if name == "RFC822.SIZE":
-        return b"RFC822.SIZE %d" % len(message.raw)
+        claimed = len(message.raw) if message.claimed_size is None else message.claimed_size
+        return b"RFC822.SIZE %d" % claimed
     if name == "BODYSTRUCTURE":
         return b"BODYSTRUCTURE " + message.structure
     found = re.fullmatch(r"BODY(\.PEEK)?\[([^\]]*)\](?:<(\d+)\.(\d+)>)?", item, re.IGNORECASE)
@@ -263,12 +273,17 @@ def render_item(item: str, message: Mail, writable: bool) -> bytes:
         raise ValueError(item)  # only the whole message is served
     data = message.raw
     key = f"BODY[{section}]"
+    past_the_end = False
     if start is not None:
+        past_the_end = int(start) + int(length) > len(data)
         data = data[int(start) : int(start) + int(length)]
         key += f"<{start}>"
     if writable and not peek:
         message.flags.add("\\Seen")
-    return key.encode() + b" {%d}\r\n" % len(data) + data
+    announced = b"%s {%d}\r\n" % (key.encode(), len(data))
+    if message.added_header is not None and (past_the_end or message.unsizable):
+        return announced + message.added_header + data
+    return announced + data
 
 
 class ImapStandIn:
@@ -417,6 +432,8 @@ class Handler(socketserver.StreamRequestHandler):
         standin.fetches.append(" ".join(items))
         if standin.fault == "fetch_drop":
             return True
+        if standin.fault == "text_drop" and any(BODY_ITEM.match(item) for item in items):
+            return True  # the metadata is answered, the text is where the connection dies
         if standin.fault == "stall":
             standin.released.wait(STALL_SECONDS)
             return True
