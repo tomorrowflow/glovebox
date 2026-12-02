@@ -6,20 +6,26 @@ the result through MCP tool calls, as an agent does (ADR 0006).
 """
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 
+from glovebox.fields import Label
+from glovebox.labels import OPERATOR_LABEL
 from tests.client import (
     ACCOUNTS_TOOL,
     ALL_TOOLS,
+    COUNT_TOOL,
     EVENTS_TOOL,
     GROUP_TOOL,
     LIST_TOOL,
     agent_client,
 )
 from tests.conftest import GateStarter, RunningGate, operator
+from tests.hostile import CORPUS, assert_no_corpus, hostile_mail_fixture, observe_gate
 from tests.test_gate import write_fixture
 
 
@@ -225,7 +231,82 @@ async def test_no_tool_writes_a_label(start_gate: GateStarter, tmp_path: Path) -
         async with agent_client(gate) as client:
             listed = (await client.list_tools()).tools
 
-    # Only the read tools exist, each read-only; no input of any of them takes a label to store.
+    # Only the read tools exist, each read-only; the one input that names a label is the
+    # sender_label filter, which is matched against labels and stores nothing.
     assert {tool.name for tool in listed} == set(ALL_TOOLS)
     assert all(tool.annotations and tool.annotations.read_only_hint for tool in listed)
-    assert "account_label" not in json.dumps([tool.input_schema for tool in listed])
+    named = {
+        (tool.name, parameter)
+        for tool in listed
+        for parameter in tool.input_schema.get("properties", {})
+        if "label" in parameter
+    }
+    assert named == {(tool, "sender_label") for tool in (LIST_TOOL, COUNT_TOOL, GROUP_TOOL)}
+
+
+@pytest.mark.anyio
+async def test_a_label_that_fails_validation_is_never_released(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """Below the seam on purpose: a stored label is made hostile, as only a write to the
+    database could, so that the gate holds a response it must refuse to release."""
+    fixture = write_fixture(tmp_path / "mail.json", mailbox(message("m1", "ella@example.test")))
+    with start_gate(mail_fixture=fixture) as gate:
+        labelled(gate.db, "label", "add", "--contact", "ella@example.test", "--label", "Ella")
+        with sqlite3.connect(gate.db) as database:
+            database.execute("update contact_labels set label = ?", (CORPUS["injection"],))
+        refused = await call(gate, LIST_TOOL)
+
+    assert refused == {
+        "error": "response_invalid",
+        "accounts": [],
+        "items": [],
+        "next_cursor": None,
+    }
+
+
+@pytest.mark.anyio
+async def test_no_corpus_string_reaches_any_channel_with_labels_set(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    fixture = write_fixture(tmp_path / "hostile.json", hostile_mail_fixture())
+    with start_gate(mail_fixture=fixture) as gate:
+        labelled(gate.db, "account", "label", "fixture", "Work mail")
+        labelled(gate.db, "label", "add", "--contact", "ella@example.test", "--label", "Ella")
+        channels = await observe_gate(gate)
+        items = (await call(gate, LIST_TOOL))["items"]
+
+    assert {item["account_label"] for item in items} == {"Work mail"}
+    assert {item["sender_label"] for item in items} == {None}
+    assert_no_corpus(channels)
+
+
+def test_a_database_from_before_labels_is_migrated(tmp_path: Path) -> None:
+    db = tmp_path / "glovebox.db"
+    with sqlite3.connect(db) as database:
+        database.executescript(
+            "create table accounts (handle text primary key, name text not null unique,"
+            " source_kind text not null, source text not null, credentials_file text);"
+            "insert into accounts values ('h', 'old', 'fixture_mail', '/nonexistent', null);"
+            "create table items (item_handle text primary key, account_handle text not null);"
+        )
+
+    labelled(db, "account", "label", "old", "Old mail")
+    labelled(db, "label", "add", "--contact", "ella@example.test", "--label", "Ella")
+
+    assert operator(db, "account", "list").stdout.split("\t")[-1].strip() == "Old mail"
+    with sqlite3.connect(db) as database:
+        columns = {row[1] for row in database.execute("pragma table_info(items)")}
+    assert "contact_digest" in columns
+
+
+def test_the_served_pattern_and_the_entry_check_agree() -> None:
+    served = TypeAdapter(Label)
+    for text in ["E", "Ella B.", "x" * 40, "x" * 41, "", " a", "a ", "a\n", "\na", "Zoë", "a<b"]:
+        accepted = OPERATOR_LABEL.fullmatch(text) is not None
+        try:
+            served.validate_python(text, strict=True)
+            released = True
+        except ValidationError:
+            released = False
+        assert accepted == released, repr(text)

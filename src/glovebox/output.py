@@ -2,8 +2,9 @@
 
 Each output model is both the published output schema of a tool and the rule every
 response of that tool is checked against, so what the tool declares is what it can
-release. No field is a free string: each is an enum, a bool, a handle, a count, a
-cursor or a minute-precision timestamp, and every object is closed. `release` checks
+release. No field is a free string: each is an enum, a bool, a handle, an operator label
+(a short string of a fixed pattern that only the operator writes), a count, a cursor or a
+minute-precision timestamp, and every object is closed. `release` checks
 the entire response and, if anything is off, returns the fixed error instead; nothing
 of the failed response survives.
 """
@@ -88,7 +89,9 @@ class MailItem(BaseModel):
     source_kind: SourceKind
     sender_handle: Handle
     sender_label: Label | None = Field(description=SENDER_LABEL_TEXT)
-    thread_handle: Handle
+    thread_handle: Handle = Field(
+        description="Thread handle; for a messenger item the conversation handle, direct or group."
+    )
     received: Minute
     read_status: ReadStatus
     has_attachments: bool

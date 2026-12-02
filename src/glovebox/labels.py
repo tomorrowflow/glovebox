@@ -3,9 +3,11 @@
 A label is written by the operator on the gate host and by nobody else. No source, sender,
 organizer or agent can set one, and nothing a source says is ever turned into one: a contact
 is labeled only when its identity (an address, a number or a messenger ID) is the one the
-operator entered. The identity is compared in one canonical spelling on both sides, and the
-database keeps a keyed digest of it next to each stored item, never the sender's own key
-(ADR 0004).
+operator entered. The identity is compared in one canonical spelling on both sides. A stored
+item keeps only a keyed digest of its sender's identity, never the sender's own key (ADR
+0004); the operator's own list of labeled contacts keeps the identities they typed, as
+configuration, so that it can be listed. A contact's label applies in every account, and a
+phone number matches only in the form given (the same digits with the same `+`).
 """
 
 import hashlib
