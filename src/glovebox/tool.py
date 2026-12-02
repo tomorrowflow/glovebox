@@ -41,6 +41,7 @@ from glovebox.output import (
     Output,
     TopicsOutput,
     error_result,
+    grouped_output,
     release,
     success_result,
 )
@@ -297,6 +298,8 @@ class ReadTool:
             spec = None if grant is None else _permitted_spec(name, grant.operations)
             if spec is not None:
                 output = spec.output
+                if issubclass(output, GroupOutput):
+                    output = grouped_output(arguments)
             if grant is None or spec is None:
                 # A tool outside the token's operations is answered as one that does not exist.
                 response = error_result("unknown_tool" if grant else "internal_error")

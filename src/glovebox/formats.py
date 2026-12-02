@@ -43,17 +43,17 @@ LABEL_PUNCTUATION = " '._-"
 def is_label(text: str) -> bool:
     if not 0 < len(text) <= LABEL_MAX_LENGTH or not unicodedata.is_normalized("NFC", text):
         return False
-    previous = " "
+    on_a_letter = False  # whether a combining mark here would sit on a letter
     for character in text:
-        mark = unicodedata.category(character).startswith("M")
-        if not (
-            character.isalpha()
-            or character.isdecimal()
-            or character in LABEL_PUNCTUATION
-            or (mark and previous not in LABEL_PUNCTUATION)
-        ):
+        if unicodedata.category(character).startswith("M"):
+            if not on_a_letter:
+                return False
+        elif character.isalpha():
+            on_a_letter = True
+        elif character.isdecimal() or character in LABEL_PUNCTUATION:
+            on_a_letter = False
+        else:
             return False
-        previous = character
     return text[-1] != " " and text[0] != " "
 
 

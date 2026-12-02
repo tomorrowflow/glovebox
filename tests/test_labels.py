@@ -9,13 +9,15 @@ import json
 import re
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from glovebox.fields import Label
 from glovebox.formats import LABEL_PATTERN, is_label
+from glovebox.output import GROUP_OUTPUTS
+from glovebox.query import GroupBy
 from tests import test_classifier as classifier
 from tests.client import (
     ACCOUNTS_TOOL,
@@ -224,6 +226,7 @@ def test_a_label_is_checked_when_the_operator_enters_it(tmp_path: Path) -> None:
     # Letters of any script are letters; format, control and symbol characters are not.
     refused += [f"a{ZERO_WIDTH_SPACE}b", f"a{RIGHT_TO_LEFT_OVERRIDE}b", f"Ella {EMOJI}"]
     refused += [f"a{IDEOGRAPHIC_SPACE}b", "a!b", f"a {COMBINING_MARK}", COMBINING_MARK]
+    refused += [f"3{COMBINING_MARK}", f"a3{COMBINING_MARK}"]  # a mark needs a letter under it
     for text in refused:
         contact = operator(db, "label", "add", "--contact", "ella@example.test", "--label", text)
         account = operator(db, "account", "label", "work", text)
@@ -331,6 +334,41 @@ async def test_a_stored_label_that_fits_the_schema_but_is_not_a_label_is_never_r
 
 
 @pytest.mark.anyio
+async def test_a_group_key_is_checked_against_the_field_that_was_grouped_by(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """Below the seam on purpose. A stored value that is no label but is a valid deadline must
+    not be released as a sender-label group, and a valid label must not be released as the key
+    of a grouping by any other field."""
+    fixture = write_fixture(tmp_path / "mail.json", mailbox(message("m1", "ella@example.test")))
+    with start_gate(mail_fixture=fixture) as gate:
+        labelled(gate.db, "label", "add", "--contact", "ella@example.test", "--label", "Ella")
+        honest = await call(gate, GROUP_TOOL, group_by="sender_label")
+        with sqlite3.connect(gate.db) as database:
+            database.execute("update contact_labels set label = ?", ("2026-01-05T09:00Z",))
+        by_label = await call(gate, GROUP_TOOL, group_by="sender_label")
+        with sqlite3.connect(gate.db) as database:
+            database.execute("update contact_labels set label = ?", ("Ella",))
+            # Every read writes the items again, so the row is corrupted as it is written.
+            for event in ("INSERT", "UPDATE"):
+                database.execute(
+                    f"create trigger tamper_{event.lower()} after {event} on items begin "
+                    "update items set read_status = 'Ella' where item_handle = new.item_handle; end"
+                )
+        by_status = await call(gate, GROUP_TOOL, group_by="read_status")
+
+    assert honest["groups"] == [{"key": "Ella", "count": "1"}]
+    refusal: dict[str, object] = {
+        "error": "response_invalid",
+        "accounts": [],
+        "groups": [],
+        "next_cursor": None,
+    }
+    assert by_label == refusal
+    assert by_status == refusal
+
+
+@pytest.mark.anyio
 async def test_no_corpus_string_reaches_any_channel_with_labels_set(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
@@ -381,12 +419,23 @@ async def test_a_database_from_before_labels_keeps_its_classifications(
     }
 
 
+def test_every_grouping_has_its_own_key_check() -> None:
+    assert set(GROUP_OUTPUTS) == set(get_args(GroupBy))
+
+
 def test_the_validator_and_the_entry_check_agree_and_the_published_pattern_is_a_superset() -> None:
     served = TypeAdapter(Label)
     texts = ["E", "Ella B.", "x" * 40, "x" * 41, "", " a", "a ", "a\n", "\na", ZOE, "a<b"]
     texts += [CYRILLIC, JAPANESE, ARABIC_INDIC_THREE, f"Zoe {EMOJI}", "a b", "O'Neil-Smith_2"]
     texts += [f"a{IDEOGRAPHIC_SPACE}b", f"a{ZERO_WIDTH_SPACE}b", f"a{RIGHT_TO_LEFT_OVERRIDE}b"]
     texts += [ZOE_NFD, DEVANAGARI, COMBINING_MARK, f"a {COMBINING_MARK}", "a\x00b", "a\tb"]
+    # A combining mark needs a letter under it, however many marks follow it; a script whose
+    # letters take several marks is still a label.
+    without_a_letter = [f"3{COMBINING_MARK}", f"a3{COMBINING_MARK}", f"a'{COMBINING_MARK}"]
+    without_a_letter += [f"{DEVANAGARI} 3{COMBINING_MARK}", f"{DEVANAGARI}3{COMBINING_MARK}"]
+    assert is_label(DEVANAGARI)
+    assert not any(is_label(text) for text in without_a_letter)
+    texts += without_a_letter
     texts += [text_of(0x20000) * 40, text_of(0x20000) * 41]  # letters outside the basic plane
     for text in texts:
         try:
