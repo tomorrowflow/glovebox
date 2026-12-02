@@ -28,11 +28,18 @@ from glovebox.formats import (
     SKIPPED_PATTERN,
     TOPIC_ID_MAX_LENGTH,
     TOPIC_ID_PATTERN,
+    is_label,
 )
 
 
 def _is_a_minute(value: str) -> str:
     datetime.strptime(value, MINUTE_FORMAT)
+    return value
+
+
+def _is_a_label(value: str) -> str:
+    if not is_label(value):
+        raise ValueError("not a label")
     return value
 
 
@@ -43,7 +50,9 @@ Handle = Annotated[
 # What the operator wrote for a contact or an account: no sender, organizer or participant
 # ever writes one.
 Label = Annotated[
-    str, StringConstraints(pattern=LABEL_PATTERN, min_length=1, max_length=LABEL_MAX_LENGTH)
+    str,
+    StringConstraints(pattern=LABEL_PATTERN, min_length=1, max_length=LABEL_MAX_LENGTH),
+    AfterValidator(_is_a_label),
 ]
 Minute = Annotated[
     str,

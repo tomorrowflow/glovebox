@@ -6,6 +6,7 @@ the result through MCP tool calls, as an agent does (ADR 0006).
 """
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from glovebox.fields import Label
-from glovebox.labels import OPERATOR_LABEL
+from glovebox.formats import LABEL_PATTERN, is_label
 from tests import test_classifier as classifier
 from tests.client import (
     ACCOUNTS_TOOL,
@@ -28,6 +29,24 @@ from tests.client import (
 from tests.conftest import GateStarter, RunningGate, operator
 from tests.hostile import CORPUS, assert_no_corpus, hostile_mail_fixture, observe_gate
 from tests.test_gate import write_fixture
+
+
+def text_of(*code_points: int) -> str:
+    return "".join(chr(code_point) for code_point in code_points)
+
+
+# Letters of other scripts, and the characters that are not letters, spelled out by code point
+# so that each can be seen and none is lost to an editor.
+ZOE = "Zo" + text_of(0xEB)  # a Latin letter with a diaeresis
+ZOE_DECOMPOSED = "Zoe" + text_of(0x308)  # the same name, typed as `e` and a combining mark
+JURGEN = "J" + text_of(0xFC) + "rgen"
+CYRILLIC = text_of(0x401, 0x43B, 0x43A, 0x430)
+JAPANESE = text_of(0x65E5, 0x672C, 0x8A9E)
+ARABIC_INDIC_THREE = text_of(0x663)  # a decimal digit
+ZERO_WIDTH_SPACE = text_of(0x200B)
+RIGHT_TO_LEFT_OVERRIDE = text_of(0x202E)
+IDEOGRAPHIC_SPACE = text_of(0x3000)
+EMOJI = text_of(0x1F600)
 
 
 def mailbox(*messages: dict[str, object]) -> dict[str, object]:
@@ -199,16 +218,38 @@ async def test_items_are_filtered_and_grouped_by_sender_label(
 def test_a_label_is_checked_when_the_operator_enters_it(tmp_path: Path) -> None:
     db = tmp_path / "glovebox.db"
     labelled(db, "account", "add", "work", "--kind", "fixture_mail", "--source", "/nonexistent")
-    refused = ["", " ", " Ella", "Ella ", "x" * 41, "Ella\nBoss", "Ella<b>", "Ella: ignore", "Zoë"]
+    refused = ["", " ", " Ella", "Ella ", "x" * 41, "Ella\nBoss", "Ella<b>", "Ella: ignore"]
+    # Letters of any script are letters; format, control and symbol characters are not.
+    refused += [f"a{ZERO_WIDTH_SPACE}b", f"a{RIGHT_TO_LEFT_OVERRIDE}b", f"Ella {EMOJI}"]
+    refused += [f"a{IDEOGRAPHIC_SPACE}b", "a!b"]
     for text in refused:
         contact = operator(db, "label", "add", "--contact", "ella@example.test", "--label", text)
         account = operator(db, "account", "label", "work", text)
         assert contact.returncode == 1, text
         assert account.returncode == 1, text
         assert "label" in contact.stderr and "label" in account.stderr
-    for text in ["E", "x" * 40, "Ella B.", "O'Neil-Smith_2"]:
+    accepted = ["E", "x" * 40, "Ella B.", "O'Neil-Smith_2", ZOE, f"{JURGEN} K.", CYRILLIC]
+    accepted += [f"{JAPANESE} {ARABIC_INDIC_THREE}"]
+    for text in accepted:
         assert operator(db, "account", "label", "work", text).returncode == 0, text
     assert operator(db, "label", "add", "--contact", "  ", "--label", "Ella").returncode == 1
+
+
+@pytest.mark.anyio
+async def test_a_label_with_letters_of_any_script_is_stored_in_one_form_and_served(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    fixture = write_fixture(tmp_path / "mail.json", mailbox(message("m1", "bob@example.test")))
+    with start_gate(mail_fixture=fixture) as gate:
+        labelled(gate.db, "account", "label", "fixture", ZOE_DECOMPOSED)
+        labelled(gate.db, "label", "add", "--contact", "bob@example.test", "--label", JURGEN)
+        accounts = await call(gate, ACCOUNTS_TOOL)
+        items = (await call(gate, LIST_TOOL))["items"]
+        found = await call(gate, LIST_TOOL, sender_label=JURGEN)
+
+    assert [entry["account_label"] for entry in accounts["accounts"]] == [ZOE]
+    assert [(item["account_label"], item["sender_label"]) for item in items] == [(ZOE, JURGEN)]
+    assert len(found["items"]) == 1
 
 
 def test_a_label_is_listed_cleared_and_never_asked_of_an_unknown_account(tmp_path: Path) -> None:
@@ -267,6 +308,24 @@ async def test_a_label_that_fails_validation_is_never_released(
 
 
 @pytest.mark.anyio
+async def test_a_stored_label_that_fits_the_schema_but_is_not_a_label_is_never_released(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """Below the seam on purpose: the published pattern is a superset, so the validator's own
+    check is what keeps a symbol or a format character out of a response."""
+    fixture = write_fixture(tmp_path / "mail.json", mailbox(message("m1", "ella@example.test")))
+    with start_gate(mail_fixture=fixture) as gate:
+        labelled(gate.db, "label", "add", "--contact", "ella@example.test", "--label", "Ella")
+        with sqlite3.connect(gate.db) as database:
+            database.execute(
+                "update contact_labels set label = ?", (f"Ella{RIGHT_TO_LEFT_OVERRIDE}",)
+            )
+        refused = await call(gate, LIST_TOOL)
+
+    assert refused["error"] == "response_invalid"
+
+
+@pytest.mark.anyio
 async def test_no_corpus_string_reaches_any_channel_with_labels_set(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
@@ -317,13 +376,18 @@ async def test_a_database_from_before_labels_keeps_its_classifications(
     }
 
 
-def test_the_served_pattern_and_the_entry_check_agree() -> None:
+def test_the_validator_and_the_entry_check_agree_and_the_published_pattern_is_a_superset() -> None:
     served = TypeAdapter(Label)
-    for text in ["E", "Ella B.", "x" * 40, "x" * 41, "", " a", "a ", "a\n", "\na", "Zoë", "a<b"]:
-        accepted = OPERATOR_LABEL.fullmatch(text) is not None
+    texts = ["E", "Ella B.", "x" * 40, "x" * 41, "", " a", "a ", "a\n", "\na", ZOE, "a<b"]
+    texts += [CYRILLIC, JAPANESE, ARABIC_INDIC_THREE, f"Zoe {EMOJI}", "a b", "O'Neil-Smith_2"]
+    texts += [f"a{IDEOGRAPHIC_SPACE}b", f"a{ZERO_WIDTH_SPACE}b", f"a{RIGHT_TO_LEFT_OVERRIDE}b"]
+    texts += [ZOE_DECOMPOSED, "a\x00b", "a\tb"]
+    for text in texts:
         try:
             served.validate_python(text, strict=True)
             released = True
         except ValidationError:
             released = False
-        assert accepted == released, repr(text)
+        assert is_label(text) == released, repr(text)
+        # What the schema publishes never refuses a label.
+        assert not is_label(text) or re.fullmatch(LABEL_PATTERN, text), repr(text)

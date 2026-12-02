@@ -26,10 +26,25 @@ TOPIC_UNKNOWN = "unknown"
 RESERVED_TOPICS = (TOPIC_OTHER, TOPIC_UNKNOWN)
 MAX_TOPICS = 32
 
-# An operator-written label for a contact or an account (ADR 0001, addendum): 1 to 40 ASCII
-# letters, digits, spaces and `-_.'`, never starting or ending with a space.
+# An operator-written label for a contact or an account (ADR 0001, addendum): 1 to 40
+# characters, each a letter of any script, a decimal digit, a space or one of `-_.'`, never
+# starting or ending with a space. `is_label` is the rule. The published schema carries
+# `LABEL_PATTERN` beside it, a superset every client's regex dialect reads alike (Unicode
+# classes such as `\p{L}` are not portable, and a client that cannot read a pattern fails
+# the call); the output validator and the input check apply `is_label` as well.
 LABEL_MAX_LENGTH = 40
-LABEL_PATTERN = rf"^[A-Za-z0-9'._-]([A-Za-z0-9 '._-]{{0,{LABEL_MAX_LENGTH - 2}}}[A-Za-z0-9'._-])?$"
+LABEL_PATTERN = rf"^\S(.{{0,{LABEL_MAX_LENGTH - 2}}}\S)?$"
+LABEL_PUNCTUATION = " '._-"
+
+
+def is_label(text: str) -> bool:
+    return (
+        0 < len(text) <= LABEL_MAX_LENGTH
+        and all(c.isalpha() or c.isdecimal() or c in LABEL_PUNCTUATION for c in text)
+        and text[0] != " "
+        and text[-1] != " "
+    )
+
 
 # An invoice amount: 0.00 to 1000000.00, two places, no sign and no leading zeros.
 AMOUNT_MAX = 1_000_000

@@ -13,11 +13,10 @@ phone number matches only in the form given (the same digits with the same `+`).
 import hashlib
 import hmac
 import re
+import unicodedata
 
-from glovebox.formats import LABEL_PATTERN
 from glovebox.sources import sender_key_of
 
-OPERATOR_LABEL = re.compile(LABEL_PATTERN)
 MAX_IDENTITY_LENGTH = 254
 # A phone number as people write it: digits, with spaces, dots, dashes and brackets between.
 PHONE_NUMBER = re.compile(r"\+?[0-9 ().-]+")
@@ -25,6 +24,11 @@ PHONE_NUMBER = re.compile(r"\+?[0-9 ().-]+")
 # What `items.contact_digest` holds for a sender whose identity cannot be spelled: no label's
 # digest is empty, so it matches none.
 NO_DIGEST = ""
+
+
+def normalized_label(text: str) -> str:
+    """`text` in Unicode normal form C, so that one name is one label however it was typed."""
+    return unicodedata.normalize("NFC", text)
 
 
 def contact_identity(text: str) -> str | None:

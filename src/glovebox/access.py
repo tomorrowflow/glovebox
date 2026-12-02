@@ -20,8 +20,8 @@ from pathlib import Path
 
 from glovebox import db
 from glovebox.db import MINT_ATTEMPTS, new_handle
-from glovebox.formats import MAX_ACCOUNTS, MINUTE_FORMAT
-from glovebox.labels import OPERATOR_LABEL, contact_digest, contact_identity
+from glovebox.formats import MAX_ACCOUNTS, MINUTE_FORMAT, is_label
+from glovebox.labels import contact_digest, contact_identity, normalized_label
 from glovebox.sources import CREDENTIALS_REQUIRED, SOURCE_KINDS
 
 LIST_ACCOUNTS_OPERATION = "list_accounts"
@@ -142,12 +142,11 @@ class Access:
     def set_account_label(self, name: str, label: str | None) -> None:
         """Give an account the label agents see for it, or with None take it away. A label
         is read at every call, so the change is served from the next read on."""
-        if label is not None:
-            _check_label(label)
+        stored = None if label is None else _checked_label(label)
         with db.transaction(self._path) as database:
             if _account_named(database, name) is None:
                 raise AccessError(f"no account named {name}")
-            database.execute("update accounts set label = ? where name = ?", (label, name))
+            database.execute("update accounts set label = ? where name = ?", (stored, name))
 
     def set_contact_label(self, contact: str, label: str) -> None:
         """Label the contact with this address, number or messenger ID, or change its label.
@@ -155,14 +154,14 @@ class Access:
         The gate matches the contact to a sender by the identity in its canonical spelling
         (`labels.contact_identity`), and never by anything the sender wrote about themselves.
         """
-        _check_label(label)
+        stored = _checked_label(label)
         identity = _checked_contact(contact)
         with db.transaction(self._path) as database:
             digest = contact_digest(db.meta_key(database, "handle_key"), identity)
             database.execute(
                 "insert into contact_labels (identity, digest, label) values (?, ?, ?)"
                 " on conflict (identity) do update set label = excluded.label",
-                (identity, digest, label),
+                (identity, digest, stored),
             )
 
     def remove_contact_label(self, contact: str) -> bool:
@@ -411,12 +410,15 @@ def _account_named(database: sqlite3.Connection, name: str) -> Account | None:
     return None if row is None else _account(row)
 
 
-def _check_label(label: str) -> None:
-    if not OPERATOR_LABEL.fullmatch(label):
+def _checked_label(text: str) -> str:
+    """The label as it is stored: in normal form C, after the check."""
+    label = normalized_label(text)
+    if not is_label(label):
         raise AccessError(
             "a label is 1 to 40 letters, digits, spaces, '.', '_', '-' or \"'\", "
             "and does not start or end with a space"
         )
+    return label
 
 
 def _checked_contact(contact: str) -> str:
