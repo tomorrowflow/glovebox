@@ -37,8 +37,10 @@ def text_of(*code_points: int) -> str:
 
 # Letters of other scripts, and the characters that are not letters, spelled out by code point
 # so that each can be seen and none is lost to an editor.
-ZOE = "Zo" + text_of(0xEB)  # a Latin letter with a diaeresis
-ZOE_DECOMPOSED = "Zoe" + text_of(0x308)  # the same name, typed as `e` and a combining mark
+ZOE = "Zo" + text_of(0xEB)  # a Latin letter with a diaeresis, in normal form C
+ZOE_NFD = "Zoe" + text_of(0x308)  # the same name, typed as `e` and a combining mark
+DEVANAGARI = text_of(0x928, 0x92E, 0x938, 0x94D, 0x924, 0x947)  # letters with combining marks
+COMBINING_MARK = text_of(0x308)
 JURGEN = "J" + text_of(0xFC) + "rgen"
 CYRILLIC = text_of(0x401, 0x43B, 0x43A, 0x430)
 JAPANESE = text_of(0x65E5, 0x672C, 0x8A9E)
@@ -221,7 +223,7 @@ def test_a_label_is_checked_when_the_operator_enters_it(tmp_path: Path) -> None:
     refused = ["", " ", " Ella", "Ella ", "x" * 41, "Ella\nBoss", "Ella<b>", "Ella: ignore"]
     # Letters of any script are letters; format, control and symbol characters are not.
     refused += [f"a{ZERO_WIDTH_SPACE}b", f"a{RIGHT_TO_LEFT_OVERRIDE}b", f"Ella {EMOJI}"]
-    refused += [f"a{IDEOGRAPHIC_SPACE}b", "a!b"]
+    refused += [f"a{IDEOGRAPHIC_SPACE}b", "a!b", f"a {COMBINING_MARK}", COMBINING_MARK]
     for text in refused:
         contact = operator(db, "label", "add", "--contact", "ella@example.test", "--label", text)
         account = operator(db, "account", "label", "work", text)
@@ -229,7 +231,7 @@ def test_a_label_is_checked_when_the_operator_enters_it(tmp_path: Path) -> None:
         assert account.returncode == 1, text
         assert "label" in contact.stderr and "label" in account.stderr
     accepted = ["E", "x" * 40, "Ella B.", "O'Neil-Smith_2", ZOE, f"{JURGEN} K.", CYRILLIC]
-    accepted += [f"{JAPANESE} {ARABIC_INDIC_THREE}"]
+    accepted += [f"{JAPANESE} {ARABIC_INDIC_THREE}", DEVANAGARI]
     for text in accepted:
         assert operator(db, "account", "label", "work", text).returncode == 0, text
     assert operator(db, "label", "add", "--contact", "  ", "--label", "Ella").returncode == 1
@@ -241,15 +243,18 @@ async def test_a_label_with_letters_of_any_script_is_stored_in_one_form_and_serv
 ) -> None:
     fixture = write_fixture(tmp_path / "mail.json", mailbox(message("m1", "bob@example.test")))
     with start_gate(mail_fixture=fixture) as gate:
-        labelled(gate.db, "account", "label", "fixture", ZOE_DECOMPOSED)
-        labelled(gate.db, "label", "add", "--contact", "bob@example.test", "--label", JURGEN)
+        labelled(gate.db, "account", "label", "fixture", ZOE_NFD)
+        labelled(gate.db, "label", "add", "--contact", "bob@example.test", "--label", DEVANAGARI)
         accounts = await call(gate, ACCOUNTS_TOOL)
         items = (await call(gate, LIST_TOOL))["items"]
-        found = await call(gate, LIST_TOOL, sender_label=JURGEN)
+        found = await call(gate, LIST_TOOL, sender_label=DEVANAGARI)
+        decomposed = await call(gate, LIST_TOOL, sender_label=ZOE_NFD)
 
     assert [entry["account_label"] for entry in accounts["accounts"]] == [ZOE]
-    assert [(item["account_label"], item["sender_label"]) for item in items] == [(ZOE, JURGEN)]
+    assert [(i["account_label"], i["sender_label"]) for i in items] == [(ZOE, DEVANAGARI)]
     assert len(found["items"]) == 1
+    # A filter in another form of the same name is refused, not answered with nothing.
+    assert decomposed["error"] == "invalid_arguments"
 
 
 def test_a_label_is_listed_cleared_and_never_asked_of_an_unknown_account(tmp_path: Path) -> None:
@@ -381,7 +386,8 @@ def test_the_validator_and_the_entry_check_agree_and_the_published_pattern_is_a_
     texts = ["E", "Ella B.", "x" * 40, "x" * 41, "", " a", "a ", "a\n", "\na", ZOE, "a<b"]
     texts += [CYRILLIC, JAPANESE, ARABIC_INDIC_THREE, f"Zoe {EMOJI}", "a b", "O'Neil-Smith_2"]
     texts += [f"a{IDEOGRAPHIC_SPACE}b", f"a{ZERO_WIDTH_SPACE}b", f"a{RIGHT_TO_LEFT_OVERRIDE}b"]
-    texts += [ZOE_DECOMPOSED, "a\x00b", "a\tb"]
+    texts += [ZOE_NFD, DEVANAGARI, COMBINING_MARK, f"a {COMBINING_MARK}", "a\x00b", "a\tb"]
+    texts += [text_of(0x20000) * 40, text_of(0x20000) * 41]  # letters outside the basic plane
     for text in texts:
         try:
             served.validate_python(text, strict=True)

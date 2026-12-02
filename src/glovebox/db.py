@@ -131,7 +131,9 @@ def prepare(path: Path) -> None:
 
 def _drop_items_from_before_the_latest_semantic_field(database: sqlite3.Connection) -> None:
     """Items are a copy of what the source serves, rebuilt on every call, so a table from
-    before the latest semantic field is dropped rather than migrated."""
+    before the latest semantic field is dropped rather than migrated: a column of the old
+    classifications cannot be filled in. A column that holds no classification (`contact_digest`)
+    is added to the table instead, and the classifications in it are kept."""
     columns = {row[1] for row in database.execute("pragma table_info(items)")}
     if columns and "proposed_times" not in columns:
         database.execute("drop table items")
