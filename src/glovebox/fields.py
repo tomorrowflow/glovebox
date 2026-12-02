@@ -18,6 +18,8 @@ from glovebox.formats import (
     CURSOR_PATTERN,
     HANDLE_LENGTH,
     HANDLE_PATTERN,
+    LABEL_MAX_LENGTH,
+    LABEL_PATTERN,
     MAX_PROPOSED_TIMES,
     MINUTE_FORMAT,
     MINUTE_LENGTH,
@@ -37,6 +39,11 @@ def _is_a_minute(value: str) -> str:
 Handle = Annotated[
     str,
     StringConstraints(pattern=HANDLE_PATTERN, min_length=HANDLE_LENGTH, max_length=HANDLE_LENGTH),
+]
+# What the operator wrote for a contact or an account: no sender, organizer or participant
+# ever writes one.
+Label = Annotated[
+    str, StringConstraints(pattern=LABEL_PATTERN, min_length=1, max_length=LABEL_MAX_LENGTH)
 ]
 Minute = Annotated[
     str,

@@ -24,6 +24,10 @@ _Avoid_: Safe field, typed field, metadata
 A gate-generated opaque reference to an upstream entity (item, thread, conversation, sender, event, account). Stable per account, generated independently of content, and never dereferenced into an agent's context.
 _Avoid_: ID, reference, pointer, upstream ID
 
+**Operator label**:
+A short name the operator gives a contact or an account on the gate host (`glovebox label add`, `glovebox account label`), served as `sender_label` and `account_label`. Operator-authored, so a permitted field; never taken from a source and null where the operator named nothing (ADR 0001, addendum).
+_Avoid_: Display name, nickname, alias (a sender's own name for themselves never crosses the gate)
+
 **Gateway-enforced read-only**:
 Read-only access that holds because the gate exposes no write operation, even though the upstream credential could write. The opposite is provider-enforced read-only, where the credential itself cannot write.
 _Avoid_: Read-only mode, safe mode

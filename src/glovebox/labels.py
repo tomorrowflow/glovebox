@@ -1,0 +1,54 @@
+"""Operator labels: what the operator calls a contact or an account (ADR 0001, addendum).
+
+A label is written by the operator on the gate host and by nobody else. No source, sender,
+organizer or agent can set one, and nothing a source says is ever turned into one: a contact
+is labeled only when its identity (an address, a number or a messenger ID) is the one the
+operator entered. The identity is compared in one canonical spelling on both sides, and the
+database keeps a keyed digest of it next to each stored item, never the sender's own key
+(ADR 0004).
+"""
+
+import hashlib
+import hmac
+import re
+
+from glovebox.formats import LABEL_PATTERN
+from glovebox.sources import sender_key_of
+
+OPERATOR_LABEL = re.compile(LABEL_PATTERN)
+MAX_IDENTITY_LENGTH = 254
+# A phone number as people write it: digits, with spaces, dots, dashes and brackets between.
+PHONE_NUMBER = re.compile(r"\+?[0-9 ().-]+")
+
+# What `items.contact_digest` holds for a sender whose identity cannot be spelled: it matches
+# no label, which is hex.
+NO_DIGEST = ""
+
+
+def contact_identity(text: str) -> str | None:
+    """The canonical spelling of an address, a phone number or a messenger ID, or None if
+    there is none.
+
+    The same function reads what the operator types and what a source gave as the sender, so
+    that `Ella <ELLA@x.test>`, `ella@x.test` and `ELLA@X.TEST` are one contact, and so are
+    `+49 170 1234567` and `+491701234567`.
+    """
+    spelled = text.strip()
+    if PHONE_NUMBER.fullmatch(spelled):
+        # Before the address parser, which takes `(555)` for a comment and drops it.
+        digits = re.sub(r"[^0-9]", "", spelled)
+        return f"+{digits}" if spelled.startswith("+") and digits else digits or None
+    key = sender_key_of(text)
+    if key is None or len(key) > MAX_IDENTITY_LENGTH or not key.isprintable():
+        return None
+    return key
+
+
+def contact_digest(key: bytes, text: str) -> str:
+    """The keyed digest of a contact's identity: enough to match a sender to a label, not to
+    recover or guess the sender. `NO_DIGEST` if the identity has no canonical spelling."""
+    identity = contact_identity(text)
+    if identity is None:
+        return NO_DIGEST
+    material = b"\0".join((b"contact", identity.encode("utf-8", "surrogatepass")))
+    return hmac.new(key, material, hashlib.sha256).hexdigest()

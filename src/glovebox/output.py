@@ -24,6 +24,7 @@ from glovebox.fields import (
     Deadline,
     Handle,
     ItemKind,
+    Label,
     Minute,
     ProposedTimes,
     SkippedCount,
@@ -44,10 +45,11 @@ ErrorCode = Literal[
     "internal_error",
 ]
 
-# What a group is keyed by: a handle, a value of one of the enum fields, a topic ID or a
-# deadline.
+# What a group is keyed by: a handle, an operator's label, a value of one of the enum fields,
+# a topic ID or a deadline.
 GroupKey = (
     Handle
+    | Label
     | ReadStatus
     | SourceKind
     | TopicId
@@ -65,13 +67,27 @@ class Output(BaseModel):
     error: ErrorCode
 
 
+# Operator-authored, so permitted (ADR 0001, addendum): written on the gate host by whoever runs
+# the gate, never taken from a source or a message.
+ACCOUNT_LABEL_TEXT = (
+    "Operator-written label of the account, such as `Work mail`; null if it has none. Set on "
+    "the gate host, never taken from a source."
+)
+SENDER_LABEL_TEXT = (
+    "Operator-written label of the sender, such as `Ella`; null if this sender has none. Set "
+    "on the gate host, never taken from the message."
+)
+
+
 class MailItem(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     item_handle: Handle
     account_handle: Handle
+    account_label: Label | None = Field(description=ACCOUNT_LABEL_TEXT)
     source_kind: SourceKind
     sender_handle: Handle
+    sender_label: Label | None = Field(description=SENDER_LABEL_TEXT)
     thread_handle: Handle
     received: Minute
     read_status: ReadStatus
@@ -130,6 +146,7 @@ class AccountEntry(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     account_handle: Handle
+    account_label: Label | None = Field(description=ACCOUNT_LABEL_TEXT)
     source_kind: SourceKind
     read_only_enforcement: ReadOnlyEnforcement
     status: SyncStatus
@@ -160,7 +177,10 @@ class CountOutput(ReadOutput):
 class Group(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    key: GroupKey
+    key: GroupKey | None = Field(
+        description="The value the group shares; null, grouped by sender_label, for the "
+        "senders that have no label."
+    )
     count: Count
 
 
@@ -177,6 +197,7 @@ class CalendarEvent(BaseModel):
 
     event_handle: Handle
     account_handle: Handle
+    account_label: Label | None = Field(description=ACCOUNT_LABEL_TEXT)
     start: Minute
     end: Minute
     all_day: bool

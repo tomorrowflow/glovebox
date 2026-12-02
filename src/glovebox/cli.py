@@ -70,6 +70,27 @@ def build_parser() -> argparse.ArgumentParser:
     account_commands.add_parser("list", help="list accounts")
     remove = account_commands.add_parser("remove", help="remove an account and its stored items")
     remove.add_argument("name")
+    label = account_commands.add_parser(
+        "label", help="set or clear the label agents see for an account, such as 'Work mail'"
+    )
+    label.add_argument("name")
+    label.add_argument("text", nargs="?", metavar="LABEL", help="1 to 40 letters, digits, ' .-_'")
+    label.add_argument("--clear", action="store_true", help="take the label away")
+
+    contacts = commands.add_parser(
+        "label", help="add, remove or list the labels agents see for contacts"
+    )
+    contact_commands = contacts.add_subparsers(dest="action", required=True)
+    contact_add = contact_commands.add_parser("add", help="label a contact, or relabel it")
+    contact_remove = contact_commands.add_parser("remove", help="take a contact's label away")
+    for contact_command in (contact_add, contact_remove):
+        contact_command.add_argument(
+            "--contact", required=True, help="an email address, a phone number or a messenger ID"
+        )
+    contact_add.add_argument(
+        "--label", required=True, dest="text", help="1 to 40 letters, digits, ' .-_'"
+    )
+    contact_commands.add_parser("list", help="list labeled contacts")
 
     login = commands.add_parser(
         "o365-login",
@@ -127,6 +148,8 @@ def run(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) -
         access = Access(Settings.from_env(env).db_path)
         if args.command == "account":
             return _account(args, access, out)
+        if args.command == "label":
+            return _contact_labels(args, access, out)
         return _token(args, access, out, err)
     except (AccessError, CredentialsError, ConfigError) as error:
         print(f"glovebox: {error}", file=err)
@@ -183,11 +206,30 @@ def _account(args: argparse.Namespace, access: Access, out: TextIO) -> int:
                 account.source,
                 str(account.credentials or "-"),
                 status,
+                account.label or "-",
             )
             print("\t".join(fields), file=out)
+    elif args.action == "label":
+        if (args.text is None) != args.clear:
+            raise AccessError("give the label to set, or --clear to take it away")
+        access.set_account_label(args.name, None if args.clear else args.text)
+        print(f"{'cleared' if args.clear else 'set'} the label of account {args.name}", file=out)
     else:
         access.remove_account(args.name)
         print(f"removed account {args.name}", file=out)
+    return 0
+
+
+def _contact_labels(args: argparse.Namespace, access: Access, out: TextIO) -> int:
+    if args.action == "add":
+        access.set_contact_label(args.contact, args.text)
+        print("labeled it", file=out)
+    elif args.action == "remove":
+        removed = access.remove_contact_label(args.contact)
+        print("took its label away" if removed else "it had no label", file=out)
+    else:
+        for identity, text in access.contact_labels():
+            print(f"{identity}\t{text}", file=out)
     return 0
 
 

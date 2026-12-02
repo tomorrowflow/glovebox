@@ -18,6 +18,14 @@ The tagline "prompt injection out by construction" is the goal, never a proven b
 
 (d) The client/model adapter must be verified to preserve the boundary.
 
+## Addendum: operator labels (GLB-1.41)
+
+The guarantee forbids strings authored by a message sender, event organizer or chat participant. A string the operator wrote is not that, so one kind of it is a permitted field: the **operator label**, 1 to 40 ASCII letters, digits, spaces and `-_.'`, that the operator gives a contact (`glovebox label add --contact ... --label ...`, served as `sender_label` next to `sender_handle`) or an account (`glovebox account label NAME LABEL`, served as `account_label`).
+
+**Why it is permitted.** No attacker authors it. A label is typed on the gate host through the operator's command line, validated there against a closed pattern, stored in the gate's database and read from it at every call. It is never taken from a source: a contact is matched to a sender only by the identity the operator entered (an address, a phone number or a messenger ID, compared in one canonical spelling), never by a display name or anything else a sender wrote, so a sender who calls themselves by a label stays unlabeled. No MCP tool, resource or prompt can set, change or read back a label other than as served; the output validator checks it against the same pattern as every other field, and the label filter is matched whole against the operator's labels.
+
+**Non-claim.** A label tells the agent whom the operator decided to name, and that those senders and accounts matter to them. The gate does not hide this: an unlabeled sender is `null`, so the labeled ones are told apart. Nor does a label vouch for a message: it says who the sender's address is, not that the text is true or safe, and a sender's account can be taken over. The operator chooses what to name; a label is not a secret from any agent whose token covers the account.
+
 ## Considered Options
 
 - **Claim blanket prompt-injection immunity.** Rejected: no reviewed source establishes it, and schema typing alone cannot prove it.
@@ -25,6 +33,6 @@ The tagline "prompt injection out by construction" is the goal, never a proven b
 
 ## Consequences
 
-- Sender names, addresses, subjects, filenames, upstream IDs and upstream error text never cross the gate, which limits what an agent can tell the operator about an item. The agent refers to items by handle; showing the text is someone else's job.
+- Sender names, addresses, subjects, filenames, upstream IDs and upstream error text never cross the gate, which limits what an agent can tell the operator about an item. The agent refers to items by handle, and by the operator's label where the operator gave one (addendum above); showing the text is someone else's job.
 - Output limits bound the side channels: at most 50 items per response with opaque pagination, fixed sorting choices with no classifier-generated ranking, counts capped at `1000+`, timestamps at minute precision, no arbitrary semantic queries.
 - Every response is validated as a whole before release; a response that fails validation is replaced by a fixed error enum, never released in part.

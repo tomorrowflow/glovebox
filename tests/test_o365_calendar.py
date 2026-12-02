@@ -239,6 +239,7 @@ async def test_the_work_calendar_serves_availability_overlaps_and_events(
         assert set(entry) == {
             "event_handle",
             "account_handle",
+            "account_label",
             "start",
             "end",
             "all_day",

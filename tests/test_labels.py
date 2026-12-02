@@ -1,0 +1,231 @@
+"""Operator labels for contacts and accounts (GLB-1.41).
+
+The operator writes a label on the gate host with the command line; the gate serves it next
+to the handle it belongs to. These tests drive the command line as the operator does and read
+the result through MCP tool calls, as an agent does (ADR 0006).
+"""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.client import (
+    ACCOUNTS_TOOL,
+    ALL_TOOLS,
+    EVENTS_TOOL,
+    GROUP_TOOL,
+    LIST_TOOL,
+    agent_client,
+)
+from tests.conftest import GateStarter, RunningGate, operator
+from tests.test_gate import write_fixture
+
+
+def mailbox(*messages: dict[str, object]) -> dict[str, object]:
+    return {"account": "alice@example.test", "messages": list(messages)}
+
+
+def message(
+    key: str, sender: str, when: str = "2026-01-05T09:00:00Z", thread: str | None = None
+) -> dict[str, object]:
+    return {
+        "id": key,
+        "from": sender,
+        "thread": thread or key,
+        "received": when,
+        "read": False,
+        "subject": f"Subject {key}",
+        "body": f"Body {key}",
+    }
+
+
+async def call(gate: RunningGate, tool: str, **arguments: object) -> dict[str, Any]:
+    async with agent_client(gate) as client:
+        result = await client.call_tool(tool, arguments)
+    structured: dict[str, Any] | None = result.structured_content
+    assert structured is not None
+    return structured
+
+
+def labelled(db: Path, *args: str) -> None:
+    result = operator(db, *args)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.anyio
+async def test_an_account_label_is_served_in_list_accounts_and_on_items(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    fixture = write_fixture(tmp_path / "mail.json", mailbox(message("m1", "bob@example.test")))
+    with start_gate(mail_fixture=fixture) as gate:
+        before = await call(gate, ACCOUNTS_TOOL)
+        labelled(gate.db, "account", "label", "fixture", "Work mail")
+        accounts = await call(gate, ACCOUNTS_TOOL)
+        items = await call(gate, LIST_TOOL)
+
+    assert [entry["account_label"] for entry in before["accounts"]] == [None]
+    assert [entry["account_label"] for entry in accounts["accounts"]] == ["Work mail"]
+    assert [item["account_label"] for item in items["items"]] == ["Work mail"]
+
+
+@pytest.mark.anyio
+async def test_an_account_label_is_served_on_calendar_events(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    source = tmp_path / "calendar.json"
+    event = {"id": "e1", "start": "2026-01-12T09:00:00Z", "end": "2026-01-12T09:30:00Z"}
+    source.write_text(json.dumps({"account": "alice@example.test", "events": [event]}))
+    with start_gate(
+        accounts={"cal": source}, kinds={"cal": "fixture_calendar"}, tokens={"default": ["cal"]}
+    ) as gate:
+        labelled(gate.db, "account", "label", "cal", "Private calendar")
+        events = await call(gate, EVENTS_TOOL)
+
+    assert [event["account_label"] for event in events["events"]] == ["Private calendar"]
+
+
+@pytest.mark.anyio
+async def test_a_contact_label_is_served_next_to_the_sender_handle_of_that_contact_only(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    fixture = write_fixture(
+        tmp_path / "mail.json",
+        mailbox(
+            message("m1", "Ella Example <ella@example.test>"),
+            message("m2", "ELLA@example.test", "2026-01-05T10:00:00Z"),
+            message("m3", "carol@example.test", "2026-01-05T11:00:00Z"),
+        ),
+    )
+    with start_gate(mail_fixture=fixture) as gate:
+        labelled(gate.db, "label", "add", "--contact", "ella@example.test", "--label", "Ella")
+        items = (await call(gate, LIST_TOOL, sort="received_asc"))["items"]
+
+    assert [item["sender_label"] for item in items] == ["Ella", "Ella", None]
+    assert items[0]["sender_handle"] == items[1]["sender_handle"] != items[2]["sender_handle"]
+
+
+@pytest.mark.anyio
+async def test_a_phone_number_is_a_contact_however_the_operator_spells_it(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    source = tmp_path / "chat.json"
+    chat = {
+        "id": "dm",
+        "group": False,
+        "name": "Ella",
+        "participants": ["+15550100", "+15550103"],
+        "messages": [
+            {"id": "s1", "from": "+15550103", "sent": "2026-01-05T18:00:00Z", "text": "Hi"},
+            {"id": "s2", "from": "+15550104", "sent": "2026-01-05T18:05:00Z", "text": "Hi"},
+        ],
+    }
+    source.write_text(json.dumps({"account": "+15550100", "conversations": [chat]}))
+    with start_gate(
+        accounts={"chat": source}, kinds={"chat": "fixture_messenger"}, tokens={"default": ["chat"]}
+    ) as gate:
+        labelled(gate.db, "label", "add", "--contact", "+1 (555) 010-3", "--label", "Ella")
+        items = (await call(gate, LIST_TOOL, sort="received_asc"))["items"]
+
+    assert [item["sender_label"] for item in items] == ["Ella", None]
+
+
+@pytest.mark.anyio
+async def test_a_label_change_takes_effect_at_the_next_read(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    fixture = write_fixture(tmp_path / "mail.json", mailbox(message("m1", "ella@example.test")))
+    with start_gate(mail_fixture=fixture) as gate:
+        labelled(gate.db, "label", "add", "--contact", "ella@example.test", "--label", "Ella")
+        first = (await call(gate, LIST_TOOL))["items"][0]["sender_label"]
+        labelled(gate.db, "label", "add", "--contact", "ella@example.test", "--label", "Ella B")
+        second = (await call(gate, LIST_TOOL))["items"][0]["sender_label"]
+        labelled(gate.db, "label", "remove", "--contact", "ella@example.test")
+        third = (await call(gate, LIST_TOOL))["items"][0]["sender_label"]
+
+    assert (first, second, third) == ("Ella", "Ella B", None)
+
+
+@pytest.mark.anyio
+async def test_a_sender_whose_display_name_is_a_label_stays_unlabeled(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    fixture = write_fixture(
+        tmp_path / "mail.json",
+        mailbox(
+            message("m1", "Ella <attacker@example.test>"),
+            message("m2", "ella@example.test", "2026-01-05T10:00:00Z"),
+        ),
+    )
+    with start_gate(mail_fixture=fixture) as gate:
+        labelled(gate.db, "label", "add", "--contact", "ella@example.test", "--label", "Ella")
+        items = (await call(gate, LIST_TOOL, sort="received_asc"))["items"]
+
+    assert [item["sender_label"] for item in items] == [None, "Ella"]
+
+
+@pytest.mark.anyio
+async def test_items_are_filtered_and_grouped_by_sender_label(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    fixture = write_fixture(
+        tmp_path / "mail.json",
+        mailbox(
+            message("m1", "ella@example.test"),
+            message("m2", "ella.private@example.test", "2026-01-05T10:00:00Z"),
+            message("m3", "carol@example.test", "2026-01-05T11:00:00Z"),
+        ),
+    )
+    with start_gate(mail_fixture=fixture) as gate:
+        for address in ("ella@example.test", "ella.private@example.test"):
+            labelled(gate.db, "label", "add", "--contact", address, "--label", "Ella")
+        found = await call(gate, LIST_TOOL, sender_label="Ella")
+        groups = await call(gate, GROUP_TOOL, group_by="sender_label")
+        nobody = await call(gate, LIST_TOOL, sender_label="Nobody")
+
+    assert len(found["items"]) == 2
+    assert groups["groups"] == [{"key": "Ella", "count": "2"}, {"key": None, "count": "1"}]
+    assert nobody["items"] == []
+
+
+def test_a_label_is_checked_when_the_operator_enters_it(tmp_path: Path) -> None:
+    db = tmp_path / "glovebox.db"
+    labelled(db, "account", "add", "work", "--kind", "fixture_mail", "--source", "/nonexistent")
+    refused = ["", " ", " Ella", "Ella ", "x" * 41, "Ella\nBoss", "Ella<b>", "Ella: ignore", "Zoë"]
+    for text in refused:
+        contact = operator(db, "label", "add", "--contact", "ella@example.test", "--label", text)
+        account = operator(db, "account", "label", "work", text)
+        assert contact.returncode == 1, text
+        assert account.returncode == 1, text
+        assert "label" in contact.stderr and "label" in account.stderr
+    for text in ["E", "x" * 40, "Ella B.", "O'Neil-Smith_2"]:
+        assert operator(db, "account", "label", "work", text).returncode == 0, text
+    assert operator(db, "label", "add", "--contact", "  ", "--label", "Ella").returncode == 1
+
+
+def test_a_label_is_listed_cleared_and_never_asked_of_an_unknown_account(tmp_path: Path) -> None:
+    db = tmp_path / "glovebox.db"
+    labelled(db, "account", "add", "work", "--kind", "fixture_mail", "--source", "/nonexistent")
+    labelled(db, "account", "label", "work", "Work mail")
+    labelled(db, "label", "add", "--contact", "Ella@Example.test", "--label", "Ella")
+
+    assert "Work mail" in operator(db, "account", "list").stdout
+    assert operator(db, "label", "list").stdout.splitlines() == ["ella@example.test\tElla"]
+    assert operator(db, "account", "label", "nope", "Home").returncode == 1
+
+    labelled(db, "account", "label", "work", "--clear")
+    assert "Work mail" not in operator(db, "account", "list").stdout
+
+
+@pytest.mark.anyio
+async def test_no_tool_writes_a_label(start_gate: GateStarter, tmp_path: Path) -> None:
+    fixture = write_fixture(tmp_path / "mail.json", mailbox(message("m1", "bob@example.test")))
+    with start_gate(mail_fixture=fixture) as gate:
+        async with agent_client(gate) as client:
+            listed = (await client.list_tools()).tools
+
+    # Only the read tools exist, each read-only; no input of any of them takes a label to store.
+    assert {tool.name for tool in listed} == set(ALL_TOOLS)
+    assert all(tool.annotations and tool.annotations.read_only_hint for tool in listed)
+    assert "account_label" not in json.dumps([tool.input_schema for tool in listed])

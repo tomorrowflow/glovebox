@@ -36,6 +36,7 @@ from glovebox.formats import (
     WINDOW_DAYS,
     minute,
 )
+from glovebox.labels import contact_digest
 from glovebox.query import EventFilters, EventSortOrder, Filters, GroupBy, SortOrder
 from glovebox.sources import READ_ONLY_ENFORCEMENT, SourceItem, SourceMailbox, SyncStatus
 
@@ -62,12 +63,16 @@ EVENT_SORT_ORDERS: dict[EventSortOrder, str] = {
     "start_asc": "start_time, end_time, event_handle",
     "start_desc": "start_time desc, end_time desc, event_handle",
 }
-EVENT_COLUMNS = "event_handle, account_handle, start_time, end_time, all_day, busy_status"
+EVENT_COLUMNS = (
+    "event_handle, account_handle, start_time, end_time, all_day, busy_status, accounts.label"
+)
+EVENTS_WITH_LABELS = "events left join accounts on accounts.handle = events.account_handle"
 GROUP_COLUMNS: dict[GroupBy, str] = {
     "sender_handle": "sender_handle",
+    "sender_label": "contact_labels.label",
     "thread_handle": "thread_handle",
     "read_status": "read_status",
-    "source_kind": "source_kind",
+    "source_kind": "items.source_kind",
     "topic": "topic",
     "reply_needed": "reply_needed",
     "action_requested": "action_requested",
@@ -78,7 +83,15 @@ GROUP_COLUMNS: dict[GroupBy, str] = {
 }
 STATUSES = get_args(ClassificationStatus)
 
-ITEM_COLUMN_COUNT = 20  # the columns of the items table, in the order it declares them
+ITEM_COLUMN_COUNT = 21  # the columns of the items table, in the order it declares them
+
+# Where an item's labels are read from, at every call: the operator's labels are tables of
+# their own, so a change shows at the next read, and the label of a sender is found by the
+# keyed digest of its identity (`items.contact_digest`), never by anything it wrote.
+ITEMS_WITH_LABELS = (
+    "items left join contact_labels on contact_labels.digest = items.contact_digest"
+    " left join accounts on accounts.handle = items.account_handle"
+)
 
 # The columns of an item row that the classifier decides, with its status.
 SEMANTIC_COLUMNS = (
@@ -215,6 +228,7 @@ class Store:
                         classification.status,
                         prepared_item.content_digest,
                         config_digest,
+                        contact_digest(key, item.sender_key),
                     ),
                 )
             status: SyncStatus = "incomplete" if prepared.skipped else "current"
@@ -322,7 +336,7 @@ class Store:
         with self._reader() as database:
             rows = database.execute(
                 "select accounts.handle, accounts.source_kind, sync_state.status,"
-                " sync_state.last_sync, sync_state.skipped from accounts"
+                " sync_state.last_sync, sync_state.skipped, accounts.label from accounts"
                 " left join sync_state on sync_state.account_handle = accounts.handle"
                 f" where accounts.handle in ({marks})",
                 tuple(accounts),
@@ -330,6 +344,7 @@ class Store:
         by_handle = {
             row[0]: {
                 "account_handle": row[0],
+                "account_label": row[5],
                 "source_kind": row[1],
                 "read_only_enforcement": READ_ONLY_ENFORCEMENT.get(row[1], "gateway"),
                 "status": "stale" if row[2] is None else row[2],
@@ -357,9 +372,10 @@ class Store:
         where, parameters = _where(accounts, now, filters)
         with self._reader() as database:
             rows = database.execute(
-                "select item_handle, account_handle, source_kind, sender_handle, thread_handle,"
-                f" received, read_status, has_attachments, {SEMANTIC_COLUMNS} from items"
-                f" where {where}"
+                "select item_handle, account_handle, items.source_kind, sender_handle,"
+                " thread_handle, received, read_status, has_attachments,"
+                f" {SEMANTIC_COLUMNS}, contact_labels.label, accounts.label"
+                f" from {ITEMS_WITH_LABELS} where {where}"
                 f" order by {SORT_ORDERS[order]} limit ? offset ?",
                 (*parameters, limit, offset),
             ).fetchall()
@@ -370,6 +386,8 @@ class Store:
                 "account_handle": row[1],
                 "source_kind": row[2],
                 "sender_handle": row[3],
+                "sender_label": row[18],
+                "account_label": row[19],
                 "thread_handle": row[4],
                 "received": row[5],
                 "read_status": row[6],
@@ -395,7 +413,7 @@ class Store:
         with self._reader() as database:
             # Counting stops one past the cap: no more is ever reported.
             (count,) = database.execute(
-                f"select count(*) from (select 1 from items where {where} limit ?)",
+                f"select count(*) from (select 1 from {ITEMS_WITH_LABELS} where {where} limit ?)",
                 (*parameters, COUNT_CAP + 1),
             ).fetchone()
         return spell_count(count)
@@ -418,13 +436,16 @@ class Store:
         column = GROUP_COLUMNS[group_by]
         with self._reader() as database:
             rows = database.execute(
-                f"select {column}, count(*) from items where {where} group by {column}"
+                f"select {column}, count(*) from {ITEMS_WITH_LABELS} where {where}"
+                f" group by {column}"
                 f" order by min(count(*), ?) desc, {column} limit ? offset ?",
                 (*parameters, COUNT_CAP + 1, limit, offset),
             ).fetchall()
-        # A deadline that is not known is stored as no value and spelled `unknown`.
+        # A deadline that is not known is stored as no value and spelled `unknown`; the senders
+        # that have no label are the group with no key, not one called `unknown`.
+        missing = UNKNOWN if group_by == "deadline" else None
         return [
-            {"key": UNKNOWN if row[0] is None else row[0], "count": spell_count(row[1])}
+            {"key": missing if row[0] is None else row[0], "count": spell_count(row[1])}
             for row in rows
         ]
 
@@ -452,7 +473,7 @@ class Store:
                 parameters.append(value)
         with self._reader() as database:
             rows = database.execute(
-                f"select {EVENT_COLUMNS} from events where {where}"
+                f"select {EVENT_COLUMNS} from {EVENTS_WITH_LABELS} where {where}"
                 f" order by {EVENT_SORT_ORDERS[order]} limit ? offset ?",
                 (*parameters, limit, offset),
             ).fetchall()
@@ -469,7 +490,8 @@ class Store:
         marks = ", ".join("?" for _ in BLOCKING_STATUSES)
         with self._reader() as database:
             rows = database.execute(
-                f"select {EVENT_COLUMNS} from events where {where} and busy_status in ({marks})"
+                f"select {EVENT_COLUMNS} from {EVENTS_WITH_LABELS}"
+                f" where {where} and busy_status in ({marks})"
                 f" order by {EVENT_SORT_ORDERS['start_asc']}",
                 (*parameters, *BLOCKING_STATUSES),
             ).fetchall()
@@ -480,6 +502,7 @@ def _event(row: Sequence[Any]) -> dict[str, Any]:
     return {
         "event_handle": row[0],
         "account_handle": row[1],
+        "account_label": row[6],
         "start": row[2],
         "end": row[3],
         # Anything but 0 or 1 stays as it is, for the output validator to refuse.
@@ -546,6 +569,7 @@ def _where(accounts: Sequence[str], now: datetime, filters: Filters) -> tuple[st
             None if filters.has_attachments is None else int(filters.has_attachments),
         ),
         ("sender_handle = ?", filters.sender_handle),
+        ("contact_labels.label = ?", filters.sender_label),
         ("thread_handle = ?", filters.thread_handle),
         ("topic = ?", filters.topic),
         ("reply_needed = ?", filters.reply_needed),

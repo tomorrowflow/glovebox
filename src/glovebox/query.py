@@ -1,8 +1,9 @@
 """Tool inputs and page cursors.
 
-Inputs are the same closed kinds as outputs: enums, handles, minute timestamps,
-booleans, a bounded number and a cursor. There is no text or semantic query
-parameter, so nothing an agent sends can be a search string. The input models are
+Inputs are the same closed kinds as outputs: enums, handles, an operator's label, minute
+timestamps, booleans, a bounded number and a cursor. There is no text or semantic query
+parameter, and a label filter is matched whole against the operator's own labels, so nothing
+an agent sends can be a search string. The input models are
 both the published input schemas and the rule every call is checked against.
 
 A cursor is an offset plus a MAC over the caller, the query and that offset. It
@@ -25,6 +26,7 @@ from glovebox.fields import (
     Cursor,
     Handle,
     ItemKind,
+    Label,
     Minute,
     TopicId,
     Urgency,
@@ -37,6 +39,7 @@ SortOrder = Literal["received_desc", "received_asc", "unread_first", "attachment
 EventSortOrder = Literal["start_asc", "start_desc"]
 GroupBy = Literal[
     "sender_handle",
+    "sender_label",
     "thread_handle",
     "read_status",
     "source_kind",
@@ -98,6 +101,11 @@ class Filters(BaseModel):
         default=None, description="Whether the item has an attachment."
     )
     sender_handle: Handle | None = Field(default=None, description="Sender handle.")
+    sender_label: Label | None = Field(
+        default=None,
+        description="Operator-written label of the sender, as served in `sender_label`; one "
+        "that no sender has matches nothing.",
+    )
     thread_handle: Handle | None = Field(
         default=None,
         description="Thread handle (for messenger items the conversation handle, direct or group).",

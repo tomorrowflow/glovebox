@@ -34,6 +34,11 @@ create table if not exists accounts (
     source text not null,
     credentials_file text
 );
+create table if not exists contact_labels (
+    identity text primary key,
+    digest text not null unique,
+    label text not null
+);
 create table if not exists tokens (
     id text primary key,
     digest text not null unique,
@@ -71,7 +76,8 @@ create table if not exists items (
     proposed_times text,
     classification_status text not null,
     content_digest text not null,
-    config_digest text not null
+    config_digest text not null,
+    contact_digest text not null
 );
 create index if not exists items_by_received on items (received desc, item_handle);
 create table if not exists events (
@@ -104,8 +110,11 @@ def prepare(path: Path) -> None:
     # The file is private to the gateway's user before anything is written to it.
     os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
     with closing(sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS)) as database:
-        _drop_items_from_before_the_latest_semantic_field(database)
+        _drop_items_from_before_the_latest_column(database)
         database.executescript(SCHEMA)
+        # A database from before account labels: add the column the schema now has.
+        if "label" not in {row[1] for row in database.execute("pragma table_info(accounts)")}:
+            database.execute("alter table accounts add column label text")
         # A database from before sync counts: add the column the schema now has.
         columns = {row[1] for row in database.execute("pragma table_info(sync_state)")}
         if "skipped" not in columns:
@@ -116,12 +125,21 @@ def prepare(path: Path) -> None:
             )
 
 
-def _drop_items_from_before_the_latest_semantic_field(database: sqlite3.Connection) -> None:
+def _drop_items_from_before_the_latest_column(database: sqlite3.Connection) -> None:
     """Items are a copy of what the source serves, rebuilt on every call, so a table from
-    before the latest semantic field is dropped rather than migrated."""
+    before the latest column is dropped rather than migrated."""
     columns = {row[1] for row in database.execute("pragma table_info(items)")}
-    if columns and "proposed_times" not in columns:
+    if columns and "contact_digest" not in columns:
         database.execute("drop table items")
+
+
+def meta_key(database: sqlite3.Connection, name: str) -> bytes:
+    """The secret key stored under `name`, made on first use. Within a transaction."""
+    database.execute(
+        "insert or ignore into meta (key, value) values (?, ?)", (name, secrets.token_hex(32))
+    )
+    row = database.execute("select value from meta where key = ?", (name,)).fetchone()
+    return bytes.fromhex(row[0])
 
 
 @contextmanager

@@ -316,6 +316,7 @@ FILTER_PARAMETERS = (
     "received_to",
     "has_attachments",
     "sender_handle",
+    "sender_label",
     "thread_handle",
     "account_handle",
     "topic",

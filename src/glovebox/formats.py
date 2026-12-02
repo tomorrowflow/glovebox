@@ -26,6 +26,11 @@ TOPIC_UNKNOWN = "unknown"
 RESERVED_TOPICS = (TOPIC_OTHER, TOPIC_UNKNOWN)
 MAX_TOPICS = 32
 
+# An operator-written label for a contact or an account (ADR 0001, addendum): 1 to 40 ASCII
+# letters, digits, spaces and `-_.'`, never starting or ending with a space.
+LABEL_MAX_LENGTH = 40
+LABEL_PATTERN = rf"^[A-Za-z0-9'._-]([A-Za-z0-9 '._-]{{0,{LABEL_MAX_LENGTH - 2}}}[A-Za-z0-9'._-])?$"
+
 # An invoice amount: 0.00 to 1000000.00, two places, no sign and no leading zeros.
 AMOUNT_MAX = 1_000_000
 AMOUNT_PATTERN = r"^(0|[1-9][0-9]{0,5})\.[0-9]{2}$|^1000000\.00$"
