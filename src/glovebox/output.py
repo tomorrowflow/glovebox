@@ -214,7 +214,7 @@ GROUP_KEY_TYPES: dict[str, Any] = {
 }
 
 
-def _grouped_output(key_type: Any) -> type[GroupOutput]:
+def _output_for_key_type(key_type: Any) -> type[GroupOutput]:
     group = create_model("Group", __base__=Group, key=(key_type, Field(description=KEY_TEXT)))
     return create_model(
         "GroupOutput",
@@ -224,7 +224,7 @@ def _grouped_output(key_type: Any) -> type[GroupOutput]:
 
 
 GROUP_OUTPUTS: dict[str, type[GroupOutput]] = {
-    group_by: _grouped_output(key_type) for group_by, key_type in GROUP_KEY_TYPES.items()
+    group_by: _output_for_key_type(key_type) for group_by, key_type in GROUP_KEY_TYPES.items()
 }
 
 

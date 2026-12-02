@@ -420,6 +420,8 @@ async def test_a_database_from_before_labels_keeps_its_classifications(
 
 
 def test_every_grouping_has_its_own_key_check() -> None:
+    """Below the seam on purpose: a grouping added to the query without a key type would
+    otherwise be checked against nothing until the first call to it."""
     assert set(GROUP_OUTPUTS) == set(get_args(GroupBy))
 
 
