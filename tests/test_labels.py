@@ -15,6 +15,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from glovebox.fields import Label
 from glovebox.labels import OPERATOR_LABEL
+from tests import test_classifier as classifier
 from tests.client import (
     ACCOUNTS_TOOL,
     ALL_TOOLS,
@@ -281,23 +282,39 @@ async def test_no_corpus_string_reaches_any_channel_with_labels_set(
     assert_no_corpus(channels)
 
 
-def test_a_database_from_before_labels_is_migrated(tmp_path: Path) -> None:
-    db = tmp_path / "glovebox.db"
-    with sqlite3.connect(db) as database:
-        database.executescript(
-            "create table accounts (handle text primary key, name text not null unique,"
-            " source_kind text not null, source text not null, credentials_file text);"
-            "insert into accounts values ('h', 'old', 'fixture_mail', '/nonexistent', null);"
-            "create table items (item_handle text primary key, account_handle text not null);"
-        )
+@pytest.mark.anyio
+async def test_a_database_from_before_labels_keeps_its_classifications(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    setup = classifier.Setup(tmp_path)
+    setup.rule("body", classifier.GOOD)
+    fixture = write_fixture(
+        tmp_path / "mail.json",
+        classifier.mailbox(
+            classifier.message("m1", "body-one", 1), classifier.message("m2", "body-two", 2)
+        ),
+    )
+    with start_gate(mail_fixture=fixture, extra_env=setup.env()) as gate:
+        before = (await call(gate, LIST_TOOL, sort="received_asc"))["items"]
+    assert len(setup.calls()) == 2
 
-    labelled(db, "account", "label", "old", "Old mail")
-    labelled(db, "label", "add", "--contact", "ella@example.test", "--label", "Ella")
+    # Below the seam on purpose: the database as the version before labels left it.
+    with sqlite3.connect(gate.db) as database:
+        database.execute("alter table items drop column contact_digest")
+        database.execute("alter table accounts drop column label")
 
-    assert operator(db, "account", "list").stdout.split("\t")[-1].strip() == "Old mail"
-    with sqlite3.connect(db) as database:
-        columns = {row[1] for row in database.execute("pragma table_info(items)")}
-    assert "contact_digest" in columns
+    with start_gate(mail_fixture=fixture, extra_env=setup.env()) as gate:
+        labelled(gate.db, "account", "label", "fixture", "Work mail")
+        labelled(gate.db, "label", "add", "--contact", "bob@example.test", "--label", "Bob")
+        after = (await call(gate, LIST_TOOL, sort="received_asc"))["items"]
+
+    # An unchanged message is not classified again: the stored classification was kept.
+    assert len(setup.calls()) == 2
+    assert [item["topic"] for item in after] == ["billing", "billing"]
+    assert [item["item_handle"] for item in after] == [item["item_handle"] for item in before]
+    assert {(item["account_label"], item["sender_label"]) for item in after} == {
+        ("Work mail", "Bob")
+    }
 
 
 def test_the_served_pattern_and_the_entry_check_agree() -> None:
