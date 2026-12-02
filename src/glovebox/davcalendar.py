@@ -1,21 +1,22 @@
-"""Read the operator's mailbox.org calendar over CalDAV, without changing it.
+"""Read the operator's calendar over CalDAV (mailbox.org, Synology, Nextcloud, ...), unchanged.
 
 The gate logs in as the operator and asks the server for the events of the look-ahead. Only
 two HTTP methods are ever sent: `PROPFIND`, to find the account's calendars, and `REPORT`
 with a `calendar-query`, to read their events. Nothing that creates, changes, answers or
 deletes an event is sent, because no code path builds such a request. That is gateway-enforced
-read-only: a CalDAV login can also write, and mailbox.org documents no read-only credential
-for it (docs/mailbox-org-calendar.md), so what holds the line is the gate (ADR 0003).
+read-only: a CalDAV login can also write, and the protocol has no read-only credential
+(docs/mailbox-org-calendar.md, docs/caldav.md), so what holds the line is the gate (ADR 0003).
 
 The calendar library is iCalendar with recurring-ical-events, which parse the events and
 expand the recurring ones. This module does the CalDAV exchange itself, so that its two
 requests are the only ones and every one is bounded: no redirect is followed, the server
 must stay on the origin of the source, the login goes only over TLS or to this host, and one
 read is cut off at a deadline. It hands the gate what `glovebox.calendars` defines: events
-with a start, an end, an all-day flag and a busy status. Titles, descriptions, locations,
-attendees, organizers, URLs, attachments, comments, categories and every other value are
-never read out of an event (ADR 0004); of the attendees, only the participation status of
-the one that is the operator is read, and a UID is read only for the handle registry.
+with a start, an end, an all-day flag and a busy status. The server sends each event whole,
+so the text reaches this process, but titles, descriptions, locations, attendees, organizers,
+URLs, attachments, comments, categories and every other value are never extracted from an
+event (ADR 0004); of the attendees, only the participation status of the one that is the
+operator is extracted, and a UID only for the handle registry.
 What the server says in an error never leaves this module: errors carry no detail.
 """
 
@@ -30,6 +31,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from typing import cast
 from urllib.parse import urljoin, urlsplit
 
 import icalendar
@@ -53,7 +55,6 @@ from glovebox.sources import (
     BLOCKED_HTTP_STATUSES,
     FETCH_TIMEOUT_SECONDS,
     HTTP_SCHEMES,
-    MAILBOX_ORG_CALENDAR_KIND,
     SourceBlocked,
     SourceError,
     SourceKind,
@@ -125,24 +126,26 @@ def login_problem(login: Login | None) -> str | None:
     """Why a credentials file cannot be a CalDAV login, in fixed text, or None."""
     if login is None or ":" in login.username:
         return (
-            "the credentials file holds the mailbox.org user name on its first line "
+            "the credentials file holds the CalDAV user name on its first line "
             "and the password on its second, and nothing else"
         )
     return None
 
 
-class MailboxOrgCalendarSource:
-    """The operator's mailbox.org calendars, read over CalDAV and never changed.
+class CalDavCalendarSource:
+    """The operator's calendars on one CalDAV server, read and never changed.
 
-    The source is `https://dav.mailbox.org`, or the address of one calendar or of the
-    calendar home if discovery from the root does not work; the credentials file holds the
-    login, the user name on the first line and the password on the second. Every event of the
-    look-ahead is read afresh at each fetch, and none is kept here.
+    One reader for every CalDAV server: `kind` is only the name the account goes by,
+    `mailbox_org_calendar` for mailbox.org and `caldav` for any other server (Synology,
+    Nextcloud, ...). The source is the server's root, e.g. `https://dav.mailbox.org`, or the
+    address of one calendar or of the calendar home if discovery from the root does not work;
+    the credentials file holds the login, the user name on the first line and the password on
+    the second. Every event of the look-ahead is read afresh at each fetch, and none is kept
+    here.
     """
 
-    kind: SourceKind = MAILBOX_ORG_CALENDAR_KIND
-
-    def __init__(self, source: str, credentials: Secret, deadline: timedelta) -> None:
+    def __init__(self, kind: str, source: str, credentials: Secret, deadline: timedelta) -> None:
+        self.kind = cast(SourceKind, kind)  # `open_calendar` passes one of CALDAV_KINDS
         self._source = source
         self._credentials = credentials
         self._deadline = deadline
