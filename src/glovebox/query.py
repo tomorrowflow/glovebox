@@ -3,8 +3,8 @@
 Inputs are the same closed kinds as outputs: enums, handles, an operator's label, minute
 timestamps, booleans, a bounded number and a cursor. There is no text or semantic query
 parameter, and a label filter is matched whole against the operator's own labels, so nothing
-an agent sends can be a search string. The input models are
-both the published input schemas and the rule every call is checked against.
+an agent sends can be a search string. The input models are both the published input
+schemas and the rule every call is checked against.
 
 A cursor is an offset plus a MAC over the caller, the query and that offset. It
 reveals only a position, it cannot be forged, and it is invalid for any other token

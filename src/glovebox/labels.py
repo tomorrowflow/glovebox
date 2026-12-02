@@ -20,8 +20,8 @@ MAX_IDENTITY_LENGTH = 254
 # A phone number as people write it: digits, with spaces, dots, dashes and brackets between.
 PHONE_NUMBER = re.compile(r"\+?[0-9 ().-]+")
 
-# What `items.contact_digest` holds for a sender whose identity cannot be spelled: it matches
-# no label, which is hex.
+# What `items.contact_digest` holds for a sender whose identity cannot be spelled: no label's
+# digest is empty, so it matches none.
 NO_DIGEST = ""
 
 
