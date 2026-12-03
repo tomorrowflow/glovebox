@@ -85,7 +85,12 @@ def build_parser() -> argparse.ArgumentParser:
     contact_remove = contact_commands.add_parser("remove", help="take a contact's label away")
     for contact_command in (contact_add, contact_remove):
         contact_command.add_argument(
-            "--contact", required=True, help="an email address, a phone number or a messenger ID"
+            "--contact",
+            required=True,
+            help=(
+                "an email address, a phone number, or the ID a messenger source uses for the "
+                "sender (for WhatsApp the whole ID, such as 4915...@s.whatsapp.net)"
+            ),
         )
     contact_add.add_argument(
         "--label", required=True, dest="text", help="1 to 40 letters, digits, ' .-_'"

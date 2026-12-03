@@ -5,11 +5,12 @@ organizer or agent can set one, and nothing a source says is ever turned into on
 is labeled only when its identity (an address, a number or a messenger ID) is the one the
 operator entered. The identity is compared in one canonical spelling on both sides, and a
 messenger ID is kept whole: it is never read as an address, so two IDs that an address parser
-would cut to the same text stay two contacts. A stored
-item keeps only a keyed digest of its sender's identity, never the sender's own key (ADR
-0004); the operator's own list of labeled contacts keeps the identities they typed, as
-configuration, so that it can be listed. A contact's label applies in every account, and a
-phone number matches only in the form given (the same digits with the same `+`).
+would cut to the same text stay two contacts. A stored item keeps only a keyed digest of its
+sender's identity, never the sender's own key (ADR 0004); the operator's own list of labeled
+contacts keeps the identities they typed, as configuration, so that it can be listed. A
+contact's label applies in every account. A phone number matches only in the form given (the
+same digits with the same `+`), and a messenger contact is typed as the ID the source uses
+(a WhatsApp ID is `4915…@s.whatsapp.net`, not the number).
 """
 
 import hashlib
@@ -43,7 +44,7 @@ def sender_identity(sender_key: str) -> str | None:
     header, found by the mail source. A phone number is its digits and a leading `+`, so
     `+49 170 1234567` and `+491701234567` are one.
     """
-    spelled = sender_key.strip().lower()
+    spelled = unicodedata.normalize("NFC", sender_key.strip().lower())
     if PHONE_NUMBER.fullmatch(spelled):
         digits = re.sub(r"[^0-9]", "", spelled)
         return f"+{digits}" if spelled.startswith("+") and digits else digits or None
