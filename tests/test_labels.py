@@ -16,6 +16,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from glovebox.fields import Label
 from glovebox.formats import LABEL_PATTERN, is_label
+from glovebox.labels import contact_identity, sender_identity
 from glovebox.output import GROUP_OUTPUTS
 from glovebox.query import GroupBy
 from tests import test_classifier as classifier
@@ -159,6 +160,52 @@ async def test_a_phone_number_is_a_contact_however_the_operator_spells_it(
         items = (await call(gate, LIST_TOOL, sort="received_asc"))["items"]
 
     assert [item["sender_label"] for item in items] == ["Ella", None]
+
+
+def chat_with(*senders: str) -> dict[str, object]:
+    """A messenger account with one conversation, one message from each of `senders`."""
+    messages = [
+        {"id": f"s{n}", "from": sender, "sent": f"2026-01-05T18:{n:02d}:00Z", "text": "Hi"}
+        for n, sender in enumerate(senders)
+    ]
+    chat = {"id": "dm", "group": False, "name": "x", "participants": ["+15550100"]}
+    return {"account": "+15550100", "conversations": [{**chat, "messages": messages}]}
+
+
+@pytest.mark.anyio
+async def test_a_messenger_id_is_one_whole_identity_never_an_address_in_it(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    # WhatsApp IDs: a device of a contact, the contact, and a different contact whose ID is
+    # what an address parser would cut out of the first.
+    device, contact, other = (
+        "4915123456789:12@s.whatsapp.net",
+        "4915123456789@s.whatsapp.net",
+        "12@s.whatsapp.net",
+    )
+    disguised = "Ella <ella@example.test>"  # a sender ID that holds an address, as text
+    source = tmp_path / "chat.json"
+    source.write_text(json.dumps(chat_with(device, contact, other, disguised)))
+    with start_gate(
+        accounts={"chat": source}, kinds={"chat": "fixture_messenger"}, tokens={"default": ["chat"]}
+    ) as gate:
+        for who, name in ((device, "Ella Phone"), (contact, "Ella"), (other, "Ben")):
+            labelled(gate.db, "label", "add", "--contact", who, "--label", name)
+        labelled(gate.db, "label", "add", "--contact", "ella@example.test", "--label", "Mail Ella")
+        listed = operator(gate.db, "label", "list").stdout.splitlines()
+        items = (await call(gate, LIST_TOOL, sort="received_asc"))["items"]
+
+    # Each ID is its own contact at entry and on readback, and a sender ID that merely holds
+    # an address is not that address.
+    assert sorted(listed) == sorted(
+        [
+            f"{device}\tElla Phone",
+            f"{contact}\tElla",
+            f"{other}\tBen",
+            "ella@example.test\tMail Ella",
+        ]
+    )
+    assert [item["sender_label"] for item in items] == ["Ella Phone", "Ella", "Ben", None]
 
 
 @pytest.mark.anyio
@@ -417,6 +464,22 @@ async def test_a_database_from_before_labels_keeps_its_classifications(
     assert {(item["account_label"], item["sender_label"]) for item in after} == {
         ("Work mail", "Bob")
     }
+
+
+def test_identities_are_kept_whole_and_spelled_one_way() -> None:
+    """Below the seam on purpose: the canonical spelling is what a label is matched by."""
+    ids = ["4915123456789:12@s.whatsapp.net", "4915123456789@s.whatsapp.net", "12@s.whatsapp.net"]
+    assert [sender_identity(sender) for sender in ids] == ids
+    assert len({contact_identity(sender) for sender in ids}) == 3
+    # The operator may type a mail address as a From header shows it; a sender ID is no header.
+    assert (
+        contact_identity("Ella <ELLA@x.test>") == "ella@x.test" == contact_identity("ella@x.test")
+    )
+    assert sender_identity("Ella <ella@x.test>") == "ella <ella@x.test>"
+    assert (
+        contact_identity("+49 170 1234567") == "+491701234567" == sender_identity("+491701234567")
+    )
+    assert contact_identity(" ") is None and sender_identity("") is None
 
 
 def test_every_grouping_has_its_own_key_check() -> None:

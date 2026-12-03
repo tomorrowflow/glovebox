@@ -36,7 +36,7 @@ from glovebox.formats import (
     WINDOW_DAYS,
     minute,
 )
-from glovebox.labels import contact_digest
+from glovebox.labels import contact_digest, sender_identity
 from glovebox.query import EventFilters, EventSortOrder, Filters, GroupBy, SortOrder
 from glovebox.sources import READ_ONLY_ENFORCEMENT, SourceItem, SourceMailbox, SyncStatus
 
@@ -228,7 +228,7 @@ class Store:
                         classification.status,
                         prepared_item.content_digest,
                         config_digest,
-                        contact_digest(key, item.sender_key),
+                        contact_digest(key, sender_identity(item.sender_key)),
                     ),
                 )
             status: SyncStatus = "incomplete" if prepared.skipped else "current"
