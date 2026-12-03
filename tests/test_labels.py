@@ -19,6 +19,7 @@ from glovebox.formats import LABEL_PATTERN, is_label
 from glovebox.labels import contact_identity, sender_identity
 from glovebox.output import GROUP_OUTPUTS
 from glovebox.query import GroupBy
+from glovebox.sources import mailbox_address_of, sender_key_of
 from tests import test_classifier as classifier
 from tests.client import (
     ACCOUNTS_TOOL,
@@ -486,6 +487,17 @@ async def test_a_database_from_before_labels_keeps_its_classifications(
     assert {(item["account_label"], item["sender_label"]) for item in after} == {
         ("Work mail", "Bob")
     }
+
+
+def test_only_a_from_with_a_mailbox_address_has_a_contact_key() -> None:
+    """Below the seam on purpose: every mail source passes its sender key through this."""
+    named = ["ella@x.test", "Ella <ella@x.test>", "<ELLA@x.test>", "a@b", "ella@x.test (Boss)"]
+    for sender in named:
+        key = sender_key_of(sender)
+        assert key is not None and mailbox_address_of(key) == key, sender
+    for sender in ["Ella", "Ella Example", '"Ella" <>', "Ella Doe ella@x.test", "@x", "a@"]:
+        key = sender_key_of(sender)
+        assert key is None or mailbox_address_of(key) is None, sender
 
 
 def test_identities_are_kept_whole_and_spelled_one_way() -> None:

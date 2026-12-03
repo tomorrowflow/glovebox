@@ -34,17 +34,16 @@ def normalized_label(text: str) -> str:
     return unicodedata.normalize("NFC", text)
 
 
-def sender_identity(sender_key: str) -> str | None:
-    """The canonical spelling of a sender's address, phone number or messenger ID, or None if
-    there is none.
+def sender_identity(contact_key: str) -> str | None:
+    """The canonical spelling of a contact key (`SourceItem.contact_key`: a messenger's sender
+    ID, or the mailbox address of a mail sender), or None if there is none.
 
     The key is kept whole, in lower case: a messenger ID is opaque (`4915…:12@s.whatsapp.net`
-    is a device of `4915…@s.whatsapp.net`, not of `12@s.whatsapp.net`), and a sender key that
-    holds an address as text is no address. Mail keys are already the address of the From
-    header, found by the mail source. A phone number is its digits and a leading `+`, so
-    `+49 170 1234567` and `+491701234567` are one.
+    is a device of `4915…@s.whatsapp.net`, not of `12@s.whatsapp.net`), and a sender ID that
+    holds an address as text is no address. A phone number is its digits and a leading `+`,
+    so `+49 170 1234567` and `+491701234567` are one.
     """
-    spelled = unicodedata.normalize("NFC", sender_key.strip().lower())
+    spelled = unicodedata.normalize("NFC", contact_key.strip().lower())
     if PHONE_NUMBER.fullmatch(spelled):
         digits = re.sub(r"[^0-9]", "", spelled)
         return f"+{digits}" if spelled.startswith("+") and digits else digits or None
