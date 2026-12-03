@@ -228,7 +228,7 @@ class Store:
                         classification.status,
                         prepared_item.content_digest,
                         config_digest,
-                        contact_digest(key, sender_identity(item.sender_key)),
+                        contact_digest(key, _contact_identity_of(item)),
                     ),
                 )
             status: SyncStatus = "incomplete" if prepared.skipped else "current"
@@ -586,6 +586,11 @@ def _where(accounts: Sequence[str], now: datetime, filters: Filters) -> tuple[st
             conditions.append(condition)
             parameters.append(value)
     return " and ".join(conditions), parameters
+
+
+def _contact_identity_of(item: SourceItem) -> str | None:
+    """The identity a contact label could name for this item's sender, if the source gave one."""
+    return None if item.contact_key is None else sender_identity(item.contact_key)
 
 
 def _content_digest(key: bytes, text: str) -> str:

@@ -43,6 +43,7 @@ from glovebox.sources import (
     SourceItem,
     SourceKind,
     SourceMailbox,
+    mailbox_address_of,
     parse_received,
     read_status_of,
     sender_key_of,
@@ -418,6 +419,7 @@ def parse_graph_message(message: object) -> SourceItem | None:
         received=received,
         read_status=read_status_of(message.get("isRead")),
         has_attachments=has_attachments,
+        contact_key=mailbox_address_of(sender),
         text=graph_text_of(message),
     )
 

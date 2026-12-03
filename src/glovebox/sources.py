@@ -12,6 +12,7 @@ memory for that, and never stored, logged or served.
 import http.client
 import ipaddress
 import json
+import re
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
@@ -79,6 +80,7 @@ IMAP_SCHEMES = ("imap", "imaps")
 MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
 FETCH_TIMEOUT_SECONDS = 10
 MAX_TEXT_CHARS = 16_000  # what the classifier is shown of one item; the rest is cut off
+MAILBOX_ADDRESS = re.compile(r"[^@\s]+@[^@\s]+")
 
 
 # HTTP statuses that mean access to the source is not granted, as opposed to it being down.
@@ -105,6 +107,11 @@ class SourceItem:
     received: datetime  # UTC, truncated to the minute
     read_status: ReadStatus
     has_attachments: bool
+    # What an operator's contact label may name: a messenger's sender ID, or the mailbox
+    # address of a mail sender. None for a sender that has no such identity (a From that holds
+    # a display name and no address), which no label can name; `sender_key` still tells such
+    # senders apart for the handle.
+    contact_key: str | None = None
     # The subject and body, for the classifier only. Kept out of repr so that an item that
     # ends up in a log line or a traceback does not carry it.
     text: str = field(default="", repr=False)
@@ -292,6 +299,7 @@ def store_item(
         received=received.replace(second=0, microsecond=0),
         read_status=read_status,
         has_attachments=has_attachments,
+        contact_key=sender_key,
         text=text[:MAX_TEXT_CHARS],
     )
 
@@ -486,6 +494,7 @@ class ImapMailSource:
                     received=message.received.replace(second=0, microsecond=0),
                     read_status="read" if message.read else "unread",
                     has_attachments=message.has_attachments,
+                    contact_key=mailbox_address_of(sender_key),
                     text=message.text[:MAX_TEXT_CHARS],
                 ),
             )
@@ -547,6 +556,7 @@ def parse_chat_message(
         read_status=read_status_of(message.get("read")),
         # Presence only: what the media is, and what it is called, is never read.
         has_attachments=isinstance(media, list) and len(media) > 0,
+        contact_key=sender_key,
         text=chat_text_of(message),
     )
 
@@ -608,6 +618,7 @@ def parse_message(message: object) -> SourceItem | None:
         received=received,
         read_status=read_status_of(read),
         has_attachments=isinstance(attachments, list) and len(attachments) > 0,
+        contact_key=mailbox_address_of(sender_key),
         text=text_of(message),
     )
 
@@ -634,6 +645,16 @@ def sender_key_of(sender: object) -> str | None:
     address = parseaddr(sender)[1] or sender
     key = address.strip().lower()
     return key or None
+
+
+def mailbox_address_of(sender_key: str) -> str | None:
+    """The sender key of a mail item if it is a mailbox address (`local@domain`), else None.
+
+    `sender_key_of` falls back to the text of a From that holds no address, and the address
+    parser takes a bare display name for one, so the key alone does not say whether the mail
+    named a mailbox: a contact label may name only one that does.
+    """
+    return sender_key if MAILBOX_ADDRESS.fullmatch(sender_key) else None
 
 
 def parse_received(value: object) -> datetime | None:

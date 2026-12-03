@@ -162,6 +162,28 @@ async def test_a_phone_number_is_a_contact_however_the_operator_spells_it(
     assert [item["sender_label"] for item in items] == ["Ella", None]
 
 
+@pytest.mark.anyio
+async def test_mail_with_no_address_in_its_from_is_never_labeled_by_a_display_name(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    fixture = write_fixture(
+        tmp_path / "mail.json",
+        mailbox(
+            message("m1", "Ella"),
+            message("m2", "Ella Example", "2026-01-05T10:00:00Z"),
+            message("m3", "ella@example.test", "2026-01-05T11:00:00Z"),
+        ),
+    )
+    with start_gate(mail_fixture=fixture) as gate:
+        # Names, typed as a contact, are the operator's doing; still, no mail sender is named
+        # by a display name alone, and an address is.
+        for contact in ("ella", "ella example", "ella@example.test"):
+            labelled(gate.db, "label", "add", "--contact", contact, "--label", "Ella")
+        items = (await call(gate, LIST_TOOL, sort="received_asc"))["items"]
+
+    assert [item["sender_label"] for item in items] == [None, None, "Ella"]
+
+
 def chat_with(*senders: str) -> dict[str, object]:
     """A messenger account with one conversation, one message from each of `senders`."""
     messages = [
