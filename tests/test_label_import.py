@@ -379,6 +379,8 @@ def test_a_malformed_address_is_reported_and_never_labeled(tmp_path: Path) -> No
         "ella@[2001:db8::1]",
         "ella@[]",
         "ella@[IPv6:]",
+        "ella@[IPv6:1:2:3:4:5:6:7:8:9]",
+        "ella@[192.0.2.01]",
         "ella@[x]",
         "ella@[tag:content]",
         "ella@[192.0.2.1",
@@ -414,6 +416,10 @@ def test_a_valid_address_keeps_the_key_that_label_add_gives_it(tmp_path: Path) -
         "EMAIL:o'neil@example.test",
         "EMAIL:ella@[192.0.2.1]",
         "EMAIL:ella@[IPv6:2001:db8::1]",
+        "EMAIL:ella@[IPV6:2001:DB8::2]",
+        "EMAIL:ella@[IPv6:::ffff:192.0.2.1]",
+        "EMAIL:ella@[IPv6:1:2:3:4:5:6:7:8]",
+        'EMAIL:"a b"@[192.0.2.1]',
         "EMAIL:mailto:mailto@example.test?subject=Hi%20there&cc=x@example.test",
         "END:VCARD",
     )
@@ -428,11 +434,15 @@ def test_a_valid_address_keeps_the_key_that_label_add_gives_it(tmp_path: Path) -
         "o'neil@example.test",
         "ella@[192.0.2.1]",
         "ella@[IPv6:2001:db8::1]",
+        "ella@[IPV6:2001:DB8::2]",
+        "ella@[IPv6:::ffff:192.0.2.1]",
+        "ella@[IPv6:1:2:3:4:5:6:7:8]",
+        '"a b"@[192.0.2.1]',
         "mailto@example.test",
     ):
         labelled(db, "label", "add", "--contact", typed, "--label", "Ella")
 
-    assert len(imported) == 8
+    assert len(imported) == 12
     assert operator(db, "label", "list").stdout.splitlines() == imported
 
 

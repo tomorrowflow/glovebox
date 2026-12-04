@@ -33,7 +33,7 @@ PLAIN_LOCAL_PART = re.compile(rf"{ATOM}(?:\.{ATOM})*")
 # an `@` or a character that closes or separates an address. The other kind of domain is an
 # address literal in brackets, `[192.0.2.1]` or `[IPv6:2001:db8::1]` (the text is in lower case).
 DOMAIN_PART = r"[^\s@.,;:<>\"()\[\]\\]+"
-DOMAIN = re.compile(rf"{DOMAIN_PART}(?:\.{DOMAIN_PART})*")
+DOMAIN_NAME = re.compile(rf"{DOMAIN_PART}(?:\.{DOMAIN_PART})*")
 ADDRESS_LITERAL = re.compile(r"\[(ipv6:)?([^\[\]]+)\]")
 # A phone number as people write it: digits, with spaces, dots, dashes and brackets between.
 PHONE_NUMBER = re.compile(r"\+?[0-9 ().-]+")
@@ -82,11 +82,12 @@ def _canonical_mailbox_spelling(identity: str) -> str:
 
 
 def is_mailbox(identity: str) -> bool:
-    """Whether a canonical identity (`sender_identity`) is a mailbox: a local part (a dot-atom
-    or a quoted string, neither empty) and a domain of non-empty parts or an address literal.
-    `sender_identity` spells an identity one way and does not check it, so an opaque ID or a
-    half address passes it; the operator's own `label add` takes it as typed, and a bulk
-    import uses this check to leave out what is plainly no address."""
+    """Whether a canonical identity (`sender_identity`, so in lower case) is a mailbox: a local
+    part (a dot-atom or a quoted string, neither empty) and a domain name of non-empty parts, or
+    a bracketed address literal that holds a real IP address. `sender_identity` spells an
+    identity one way and does not check it, so an opaque ID or a half address passes it; the
+    operator's own `label add` takes it as typed, and a bulk import uses this check to leave out
+    what is plainly no address."""
     quoted = QUOTED_LOCAL_PART.fullmatch(identity)
     if quoted is not None:
         local_part, domain = quoted.groups()
@@ -100,7 +101,7 @@ def _is_domain(domain: str) -> bool:
     after `IPv6:`."""
     literal = ADDRESS_LITERAL.fullmatch(domain)
     if literal is None:
-        return DOMAIN.fullmatch(domain) is not None
+        return DOMAIN_NAME.fullmatch(domain) is not None
     tag, text = literal.groups()
     parse = ipaddress.IPv6Address if tag else ipaddress.IPv4Address
     try:
