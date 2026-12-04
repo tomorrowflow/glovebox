@@ -44,6 +44,9 @@ class HybridClassifier:
 
     def classify(self, text: str, topics: Sequence[Topic]) -> str:
         proposal: dict[str, object] = dict(self._decision.decide(text, topics))
+        if not proposal:
+            # Nothing was decided: no value to extract, and no field for validation to accept.
+            return json.dumps(proposal)
         wanted = values_wanted(proposal)
         if "deadline" not in wanted:
             proposal["deadline"] = UNKNOWN  # nobody was asked for one: none is stated

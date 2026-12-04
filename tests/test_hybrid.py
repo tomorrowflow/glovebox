@@ -254,6 +254,20 @@ def test_a_decision_that_is_not_a_listed_option_is_unknown_and_the_status_partia
     assert asked_keys(chat) == [["urgency", "deadline"]]
 
 
+def test_a_decision_model_none_of_whose_answers_is_a_listed_option_gives_an_invalid_item(
+    tmp_path: Path,
+) -> None:
+    decided = {key: "weather" for key in ASKING}
+    with hybrid(tmp_path, decided) as (classifier, _, chat):
+        result = classify(classifier)
+
+    # Nothing was decided, so there is nothing to extract from and no partial result to serve.
+    assert result == Classification(
+        "unknown", "unknown", "unknown", None, "unknown", "unknown", None, None, None, "invalid"
+    )
+    assert chat.seen == []
+
+
 def test_without_a_chat_model_the_values_it_would_extract_are_unknown(tmp_path: Path) -> None:
     decided = {**INVOICE, "reply_needed": "yes"}
     with hybrid(tmp_path, decided, with_chat=False) as (classifier, _, chat):

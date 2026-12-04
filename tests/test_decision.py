@@ -161,6 +161,7 @@ DECISION_FAILURES = {
     },
     "no answers": {"body": json.dumps({"model": "tev1:4b", "echo": hostile_text()}).encode()},
     "answers not an object": {"body": json.dumps({"answers": [hostile_text()]}).encode()},
+    "empty answers": {"body": json.dumps({"model": "tev1:4b", "answers": {}}).encode()},
 }
 
 

@@ -115,6 +115,24 @@ async def test_a_decision_model_that_is_down_leaves_the_item_unavailable_and_the
 
 
 @pytest.mark.anyio
+async def test_a_decision_reply_with_no_answers_leaves_the_item_unavailable_and_asks_no_chat_model(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    chat_state = seed_state(tmp_path / "state", json.dumps(GOOD), json.dumps(GOOD))
+    with deciding({}) as decision, standin("inference-local", chat_state) as chat:
+        operator = Operator(tmp_path)
+        operator.inference = {"decision": decision_section(decision.url), "local": {}}
+        operator.local = chat.url
+
+        fields, log = await serve_one(start_gate, tmp_path, operator)
+
+    assert len(decision.seen) == 1
+    assert fields == {**UNKNOWN_FIELDS, "status": "unavailable"}
+    assert chat.seen == []
+    assert BODY not in log
+
+
+@pytest.mark.anyio
 async def test_a_chat_model_that_is_down_leaves_the_decision_and_the_status_partial(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
