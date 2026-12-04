@@ -101,7 +101,7 @@ class DecisionClassifier(JsonPoster):
         data = self._post(body, {"Content-Type": "application/json"})
         answers = json.loads(data)["answers"]
         if not isinstance(answers, dict):
-            raise TypeError("reply has no answers")
+            raise TypeError("answers is not an object")
         accepted: dict[str, str] = {}
         for key, question in asked.items():
             option = _option_of(answers.get(key))
