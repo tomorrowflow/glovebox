@@ -102,8 +102,9 @@ def _is_domain(domain: str) -> bool:
     if literal is None:
         return DOMAIN.fullmatch(domain) is not None
     tag, text = literal.groups()
+    parse = ipaddress.IPv6Address if tag else ipaddress.IPv4Address
     try:
-        ipaddress.IPv6Address(text) if tag else ipaddress.IPv4Address(text)
+        parse(text)
     except ValueError:
         return False
     return "%" not in text  # a zone ID names an interface on one host, not a mail domain
