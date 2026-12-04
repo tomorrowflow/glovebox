@@ -103,13 +103,13 @@ class DecisionClassifier(JsonPoster):
             raise TypeError("reply has no answers")
         accepted: dict[str, str] = {}
         for key, question in asked.items():
-            choice = _choice_of(answers.get(key))
-            if choice in question["criteria"]:
-                accepted[key] = choice
+            option = _option_of(answers.get(key))
+            if option is not None and option in question["criteria"]:
+                accepted[key] = option
         return accepted
 
 
-def _choice_of(answer: object) -> str | None:
+def _option_of(answer: object) -> str | None:
     """The option a `choice` answer names, or None for an answer of any other shape."""
     if not isinstance(answer, dict) or answer.get("type") != "choice":
         return None
