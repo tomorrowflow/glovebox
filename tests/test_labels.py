@@ -39,10 +39,9 @@ def text_of(*code_points: int) -> str:
     return "".join(chr(code_point) for code_point in code_points)
 
 
-BACKSLASH = chr(92)
-
 # Letters of other scripts, and the characters that are not letters, spelled out by code point
 # so that each can be seen and none is lost to an editor.
+BACKSLASH = text_of(0x5C)
 ZOE = "Zo" + text_of(0xEB)  # a Latin letter with a diaeresis, in normal form C
 ZOE_NFD = "Zoe" + text_of(0x308)  # the same name, typed as `e` and a combining mark
 DEVANAGARI = text_of(0x928, 0x92E, 0x938, 0x94D, 0x924, 0x947)  # letters with combining marks
@@ -614,6 +613,7 @@ def test_identities_are_kept_whole_and_spelled_one_way() -> None:
     assert sender_identity(f'"a{BACKSLASH}"b"@x.test') == f'"a{BACKSLASH}"b"@x.test'
     assert sender_identity('"a b"@x.test') != sender_identity("ab@x.test")
     assert sender_identity("a'b@x.test") == "a'b@x.test"
+    assert sender_identity(f'"{ZOE}"@x.test') == f"{ZOE}@x.test".lower()  # a letter is an atom
 
 
 def test_every_grouping_has_its_own_key_check() -> None:
