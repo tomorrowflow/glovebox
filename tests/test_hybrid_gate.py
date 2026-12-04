@@ -133,6 +133,25 @@ async def test_a_decision_reply_with_no_answers_leaves_the_item_unavailable_and_
 
 
 @pytest.mark.anyio
+async def test_a_decision_model_none_of_whose_answers_is_an_option_leaves_the_item_invalid(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    chat_state = seed_state(tmp_path / "state", json.dumps(GOOD), json.dumps(GOOD))
+    with (
+        deciding(dict.fromkeys(QUIET, "weather")) as decision,
+        standin("inference-local", chat_state) as chat,
+    ):
+        operator = Operator(tmp_path)
+        operator.inference = {"decision": decision_section(decision.url), "local": {}}
+        operator.local = chat.url
+
+        fields, _ = await serve_one(start_gate, tmp_path, operator)
+
+    assert fields == {**UNKNOWN_FIELDS, "status": "invalid"}
+    assert chat.seen == []
+
+
+@pytest.mark.anyio
 async def test_a_chat_model_that_is_down_leaves_the_decision_and_the_status_partial(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
