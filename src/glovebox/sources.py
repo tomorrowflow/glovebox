@@ -12,7 +12,6 @@ memory for that, and never stored, logged or served.
 import http.client
 import ipaddress
 import json
-import re
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
@@ -80,8 +79,6 @@ IMAP_SCHEMES = ("imap", "imaps")
 MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
 FETCH_TIMEOUT_SECONDS = 10
 MAX_TEXT_CHARS = 16_000  # what the classifier is shown of one item; the rest is cut off
-MAILBOX_ADDRESS = re.compile(r"[^@\s]+@[^@\s]+")
-
 
 # HTTP statuses that mean access to the source is not granted, as opposed to it being down.
 BLOCKED_HTTP_STATUSES = frozenset({401, 403})
@@ -648,13 +645,20 @@ def sender_key_of(sender: object) -> str | None:
 
 
 def mailbox_address_of(sender_key: str) -> str | None:
-    """The sender key of a mail item if it is a mailbox address (`local@domain`), else None.
+    """The mailbox address the parser reads in a mail sender key, else None.
 
     `sender_key_of` falls back to the text of a From that holds no address, and the address
     parser takes a bare display name for one, so the key alone does not say whether the mail
-    named a mailbox: a contact label may name only one that does.
+    named a mailbox: a contact label may name only one that does. A mailbox is a local part
+    and a domain; the local part is a quoted string (which may hold spaces, as in
+    `"a b"@x.test`) or has no space or quote of its own.
     """
-    return sender_key if MAILBOX_ADDRESS.fullmatch(sender_key) else None
+    address = parseaddr(sender_key)[1].strip()
+    local, at, domain = address.rpartition("@")
+    quoted = len(local) > 2 and local.startswith('"') and local.endswith('"')
+    plain = bool(local) and not any(c.isspace() or c == '"' for c in local)
+    named = bool(at and domain) and not any(c.isspace() for c in domain)
+    return address if named and (quoted or plain) else None
 
 
 def parse_received(value: object) -> datetime | None:

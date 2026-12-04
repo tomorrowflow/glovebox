@@ -164,6 +164,28 @@ async def test_a_phone_number_is_a_contact_however_the_operator_spells_it(
 
 
 @pytest.mark.anyio
+async def test_a_mailbox_with_a_quoted_local_part_can_be_labeled_and_read_back(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    quoted = '"a b"@example.test'
+    fixture = write_fixture(
+        tmp_path / "mail.json",
+        mailbox(
+            message("m1", quoted),
+            message("m2", f"Joe <{quoted.upper()}>", "2026-01-05T10:00:00Z"),
+            message("m3", "a@example.test", "2026-01-05T11:00:00Z"),
+        ),
+    )
+    with start_gate(mail_fixture=fixture) as gate:
+        labelled(gate.db, "label", "add", "--contact", quoted, "--label", "Spaced")
+        listed = operator(gate.db, "label", "list").stdout.splitlines()
+        items = (await call(gate, LIST_TOOL, sort="received_asc"))["items"]
+
+    assert listed == [f"{quoted}\tSpaced"]
+    assert [item["sender_label"] for item in items] == ["Spaced", "Spaced", None]
+
+
+@pytest.mark.anyio
 async def test_mail_with_no_address_in_its_from_is_never_labeled_by_a_display_name(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
@@ -492,10 +514,21 @@ async def test_a_database_from_before_labels_keeps_its_classifications(
 def test_only_a_from_with_a_mailbox_address_has_a_contact_key() -> None:
     """Below the seam on purpose: every mail source passes its sender key through this."""
     named = ["ella@x.test", "Ella <ella@x.test>", "<ELLA@x.test>", "a@b", "ella@x.test (Boss)"]
+    named += ['"a b"@x.test', 'Joe <"A B"@x.test>', '"a@b"@x.test']  # quoted local parts
     for sender in named:
         key = sender_key_of(sender)
         assert key is not None and mailbox_address_of(key) == key, sender
-    for sender in ["Ella", "Ella Example", '"Ella" <>', "Ella Doe ella@x.test", "@x", "a@"]:
+    unnamed = [
+        "Ella",
+        "Ella Example",
+        '"Ella" <>',
+        "Ella Doe ella@x.test",
+        "@x",
+        "a@",
+        "a b@x.test",
+    ]
+    unnamed += ['""@x.test', '"a b@x.test', "a@b@c"]
+    for sender in unnamed:
         key = sender_key_of(sender)
         assert key is None or mailbox_address_of(key) is None, sender
 
