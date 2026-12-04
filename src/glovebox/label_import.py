@@ -79,28 +79,23 @@ def plan_import(cards: Sequence[Card], existing: Mapping[str, str]) -> Plan:
             skipped.append(Skipped(where, reason))
             continue
         label = normalized_label(card.name or "")
-        found = False
-        for text in card.emails:
-            identity = _address_identity(text)
-            found = True
-            if identity is None:
-                skipped.append(Skipped(where, f"{NOT_AN_ADDRESS}: {_shown(text)}"))
-            else:
-                claims.setdefault(identity, {}).setdefault(label, []).append(where)
-        for text in card.numbers:
-            identity, problem = _number_identity(text)
-            found = True
+        if not card.emails and not card.numbers:
+            skipped.append(Skipped(where, NOTHING_USABLE))
+        values = [(text, *_address_identity(text)) for text in card.emails]
+        values += [(text, *_number_identity(text)) for text in card.numbers]
+        for text, identity, problem in values:
             if identity is None:
                 skipped.append(Skipped(where, f"{problem}: {_shown(text)}"))
-            else:
-                claims.setdefault(identity, {}).setdefault(label, []).append(where)
-        if not found:
-            skipped.append(Skipped(where, NOTHING_USABLE))
+            elif where not in (named := claims.setdefault(identity, {}).setdefault(label, [])):
+                named.append(where)
     entries = []
     for identity, labels in sorted(claims.items()):
         if len(labels) > 1:
-            for where in (where for named in labels.values() for where in named):
-                skipped.append(Skipped(where, f"{identity} is also in a card with another name"))
+            for named in labels.values():
+                skipped += [
+                    Skipped(where, f"{identity} is also in a card with another name")
+                    for where in named
+                ]
             continue
         (label,) = labels
         entries.append(Entry(identity, label, existing.get(identity)))
@@ -115,10 +110,12 @@ def _card_problem(card: Card) -> str | None:
     return None if is_label(normalized_label(card.name)) else NOT_A_LABEL
 
 
-def _address_identity(text: str) -> str | None:
-    """The canonical mailbox key `label add` would use for this address, if it is one."""
+def _address_identity(text: str) -> tuple[str | None, str]:
+    """The canonical mailbox key `label add` would use for this address, or None and why not."""
     identity = contact_identity(MAIL_URI.sub("", text.strip(), count=1))
-    return identity if identity is not None and "@" in identity else None
+    if identity is None or "@" not in identity:
+        return None, NOT_AN_ADDRESS
+    return identity, ""
 
 
 def _number_identity(text: str) -> tuple[str | None, str]:

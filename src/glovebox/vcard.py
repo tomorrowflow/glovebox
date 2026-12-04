@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass
 
 READ_VERSIONS = ("3.0", "4.0")
+WRONG_VERSION = "the vCard version is not 3.0 or 4.0"
+NO_END = "the card has no END:VCARD line"
 LINE_BREAK = re.compile(r"\r\n|\n|\r")
 ESCAPE = re.compile(r"\\(.)", re.DOTALL)
 # One component of a structured value (`N`): up to the next `;` that is not escaped.
@@ -36,7 +38,7 @@ def parse_cards(text: str) -> list[Card]:
         name, value = parsed
         if name == "BEGIN" and value.strip().upper() == "VCARD":
             if open_card is not None:
-                cards.append(Card(problem="the card has no END:VCARD line"))
+                cards.append(Card(problem=NO_END))
             open_card = []
         elif name == "END" and value.strip().upper() == "VCARD" and open_card is not None:
             cards.append(_card(open_card))
@@ -44,7 +46,7 @@ def parse_cards(text: str) -> list[Card]:
         elif open_card is not None and name in ("VERSION", "FN", "N", "EMAIL", "TEL"):
             open_card.append((name, value))
     if open_card is not None:
-        cards.append(Card(problem="the card has no END:VCARD line"))
+        cards.append(Card(problem=NO_END))
     return cards
 
 
@@ -73,27 +75,28 @@ def _property(line: str) -> tuple[str, str] | None:
 
 
 def _card(properties: list[tuple[str, str]]) -> Card:
-    if next((value for name, value in properties if name == "VERSION"), "").strip() not in (
-        READ_VERSIONS
-    ):
-        return Card(problem="the vCard version is not 3.0 or 4.0")
-    formatted = next(
-        (_unescaped(value) for name, value in properties if name == "FN" and value.strip()), ""
-    )
-    structured = next((value for name, value in properties if name == "N"), "")
+    def values(wanted: str) -> list[str]:
+        return [value for name, value in properties if name == wanted]
+
+    if (values("VERSION") or [""])[0].strip() not in READ_VERSIONS:
+        return Card(problem=WRONG_VERSION)
     return Card(
-        name=_name(formatted, structured),
-        emails=tuple(_unescaped(value) for name, value in properties if name == "EMAIL"),
-        numbers=tuple(_unescaped(value) for name, value in properties if name == "TEL"),
+        name=_name(values("FN"), values("N")),
+        emails=tuple(_unescaped(value) for value in values("EMAIL")),
+        numbers=tuple(_unescaped(value) for value in values("TEL")),
     )
 
 
-def _name(formatted: str, structured: str) -> str | None:
-    """The formatted name, else the given name and the family name of `N` as given."""
-    if " ".join(formatted.split()):
-        return " ".join(formatted.split())
-    family, given = (_unescaped(part) for part in [*COMPONENT.findall(structured), "", ""][:2])
-    return " ".join(f"{given} {family}".split()) or None
+def _name(formatted: list[str], structured: list[str]) -> str | None:
+    """The first non-empty formatted name, else the given name and the family name of `N` as
+    given."""
+    for value in formatted:
+        if name := " ".join(_unescaped(value).split()):
+            return name
+    if not structured:
+        return None
+    family, given, *_ = [*COMPONENT.findall(structured[0]), "", ""]
+    return " ".join(f"{_unescaped(given)} {_unescaped(family)}".split()) or None
 
 
 def _unescaped(value: str) -> str:
