@@ -110,6 +110,16 @@ class PreparedItem:
 
 
 @dataclass(frozen=True)
+class WaitingItem:
+    """A stored item that waits for a classification, with the digest of the text it was
+    stored for: the text to classify is the one with this digest."""
+
+    item_handle: str
+    received: str
+    content_digest: str
+
+
+@dataclass(frozen=True)
 class PreparedMailbox:
     account: str
     items: list[PreparedItem]
@@ -250,18 +260,18 @@ class Store:
             )
         return waiting
 
-    def waiting_items(self, account: str, config_digest: str) -> list[str]:
-        """The handles of the account's stored items that have no answer under the current
-        classifier configuration: not asked yet, not answered, or answered under another
-        configuration. Newest first, the order they are worth classifying in."""
+    def waiting_items(self, account: str, config_digest: str) -> list[WaitingItem]:
+        """The account's stored items that have no answer under the current classifier
+        configuration: not asked yet, not answered, or answered under another configuration.
+        Newest first, the order they are worth classifying in."""
         with self._reader() as database:
             rows = database.execute(
-                "select item_handle from items where account_handle = ?"
+                "select item_handle, received, content_digest from items where account_handle = ?"
                 " and (classification_status in ('pending', 'unavailable') or config_digest != ?)"
                 " order by received desc, item_handle",
                 (account, config_digest),
             ).fetchall()
-        return [row[0] for row in rows]
+        return [WaitingItem(*row) for row in rows]
 
     def store_classification(
         self,

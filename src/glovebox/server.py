@@ -148,7 +148,6 @@ def create_app(settings: Settings | None = None) -> Starlette:
         settings.imessage_max_silence,
         settings.mailbox_read_deadline,
         settings.whatsapp_max_silence,
-        settings.classify_retry,
     )
     app = create_server(tool).streamable_http_app(
         transport_security=transport_security(settings.allowed_hosts)

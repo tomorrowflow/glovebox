@@ -2,16 +2,17 @@
 
 A read answers from what is stored and never waits for a model (ADR 0002). An item with no
 classification under the current configuration is stored as `pending`, and this worker, one
-thread in the gate process, classifies it: newest first, one item at a time, each result
-committed as soon as it is made, so that a restart loses at most the item in flight. The
-text of an item is not kept (ADR 0004): the worker reads the account's source again, holds the
-text of the items it still has to classify while it does, and drops each as it is done.
+thread in the gate process, classifies it: the newest waiting item of all accounts first, one
+item at a time, each result committed as soon as it is made, so that a restart loses at most
+the item in flight. The text of an item is not kept (ADR 0004): the worker reads the account's
+source again, holds the text of the items that wait while it does, and drops each as it is
+done.
 """
 
 import logging
 import threading
-from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from glovebox.access import Access, Account
@@ -19,9 +20,22 @@ from glovebox.classification import QuarantinedClassifier
 from glovebox.classifier_config import ClassifierConfig
 from glovebox.credentials import CredentialsError
 from glovebox.sources import CALENDAR_KINDS, SourceError, SourceMailbox
-from glovebox.store import PreparedItem, Store
+from glovebox.store import PreparedItem, Store, WaitingItem
 
 logger = logging.getLogger(__name__)
+
+# How long the worker waits before it asks again about items the classifier could not answer.
+RETRY_AFTER = timedelta(seconds=60)
+
+
+@dataclass(frozen=True)
+class _Next:
+    """The waiting item to classify next, and what classifies it."""
+
+    account: Account
+    config_digest: str
+    classifier: QuarantinedClassifier
+    waiting: WaitingItem
 
 
 class BackgroundClassifier:
@@ -34,7 +48,7 @@ class BackgroundClassifier:
         config: ClassifierConfig,
         fetch: Callable[[Account, datetime], SourceMailbox],
         sync: threading.Lock,
-        retry: timedelta,
+        retry: timedelta = RETRY_AFTER,
     ) -> None:
         """`fetch` reads an account's source; it is called with `sync` held, the lock that
         also serializes the reads, which release it before the model is asked anything."""
@@ -77,55 +91,77 @@ class BackgroundClassifier:
             self._wake.wait(self._retry.total_seconds() if retry else None)
 
     def _classify_waiting(self) -> bool:
-        """One pass over the accounts: classify what waits. True if something could not be
-        answered and is worth another try later."""
+        """One pass: classify what waits, always the newest item of all the accounts, until
+        nothing is left that this pass has not asked about. What is waiting is looked up again
+        after every item, so an item a read has left meanwhile, new or with a new text, is
+        taken in its turn. True if something could not be answered or read and is worth another
+        try later."""
+        accounts = [a for a in self._access.accounts() if a.kind not in CALENDAR_KINDS]
+        texts: dict[str, dict[str, PreparedItem]] = {}  # by account handle, then item handle
+        tried: set[tuple[str, str]] = set()  # item handle and text digest asked about
+        unreadable: set[str] = set()  # accounts whose source could not be read in this pass
         retry = False
-        for account in self._access.accounts():
-            if self._stopped.is_set():
+        while not self._stopped.is_set():
+            chosen = self._newest_waiting(accounts, tried, unreadable)
+            if chosen is None:
                 break
-            if account.kind in CALENDAR_KINDS:
-                continue
+            tried.add((chosen.waiting.item_handle, chosen.waiting.content_digest))
             try:
-                retry |= self._classify_account(account)
+                retry |= self._classify(chosen, texts, unreadable)
             except Exception as error:
-                # One account's trouble does not stop the others. Only the type is logged: an
+                # One item's trouble does not stop the others. Only the type is logged: an
                 # exception message may hold an item's text.
                 logger.error("background classification failed: %s", type(error).__name__)
                 retry = True
         return retry
 
-    def _classify_account(self, account: Account) -> bool:
-        config_digest = self._config.digest(account.name)
-        classifier = self._classifier_for(account.name)
-        if not classifier.answers or not self._store.waiting_items(account.handle, config_digest):
-            return False
-        waiting = self._queue(account, config_digest)
-        if waiting is None:
-            return True
-        queue, known = waiting
-        retry = False
-        while queue and not self._stopped.is_set():
-            item = queue.popleft()
-            classification = classifier.classify(item.item.text, self._clock())
-            self._store.store_classification(item, config_digest, classification)
-            retry |= classification.status == "unavailable"
-            if self._wake.is_set() and not known.issuperset(
-                self._store.waiting_items(account.handle, config_digest)
-            ):
-                # A read has left items this queue does not know: the newest go first.
-                waiting = self._queue(account, config_digest)
-                if waiting is None:
-                    return True
-                queue, known = waiting
-        return retry
+    def _newest_waiting(
+        self,
+        accounts: Collection[Account],
+        tried: Collection[tuple[str, str]],
+        unreadable: set[str],
+    ) -> _Next | None:
+        """The newest item that waits in any account whose classifier answers and whose source
+        was readable, and that this pass has not asked about."""
+        newest: _Next | None = None
+        for account in accounts:
+            classifier = self._classifier_for(account.name)
+            if account.handle in unreadable or not classifier.answers:
+                continue
+            config_digest = self._config.digest(account.name)
+            for waiting in self._store.waiting_items(account.handle, config_digest):
+                if (waiting.item_handle, waiting.content_digest) in tried:
+                    continue
+                if newest is None or waiting.received > newest.waiting.received:
+                    newest = _Next(account, config_digest, classifier, waiting)
+                break
+        return newest
 
-    def _queue(
-        self, account: Account, config_digest: str
-    ) -> tuple["deque[PreparedItem]", set[str]] | None:
-        """The items of the account that wait, newest first, with their text as the source holds
-        it now, and the handles of everything that waited; None if the source cannot be read.
-        An item the source no longer holds, or that a read has not stored yet, is not in the
-        queue."""
+    def _classify(
+        self, chosen: _Next, texts: dict[str, dict[str, PreparedItem]], unreadable: set[str]
+    ) -> bool:
+        """Classify one item and store the result. True if the classifier could not answer or
+        the source could not be read."""
+        account, waiting = chosen.account, chosen.waiting
+        held = texts.get(account.handle, {}).get(waiting.item_handle)
+        if held is None or held.content_digest != waiting.content_digest:
+            # Not read yet, or a read has stored another text since: read the source again.
+            snapshot = self._snapshot(account, chosen.config_digest)
+            if snapshot is None:
+                unreadable.add(account.handle)
+                return True
+            texts[account.handle] = snapshot
+            held = snapshot.get(waiting.item_handle)
+            if held is None or held.content_digest != waiting.content_digest:
+                return False  # gone from the source, or changed again since the read
+        del texts[account.handle][waiting.item_handle]
+        classification = chosen.classifier.classify(held.item.text, self._clock())
+        self._store.store_classification(held, chosen.config_digest, classification)
+        return classification.status == "unavailable"
+
+    def _snapshot(self, account: Account, config_digest: str) -> dict[str, PreparedItem] | None:
+        """The items of the account that wait, by handle, with their text as the source holds
+        it now; None if the source cannot be read."""
         with self._sync:
             now = self._clock()
             try:
@@ -133,9 +169,6 @@ class BackgroundClassifier:
             except (CredentialsError, SourceError):
                 logger.warning("account %s background fetch failed", account.name)
                 return None
-        prepared = {
-            item.item_handle: item
-            for item in self._store.prepare_mailbox(account.handle, mailbox, now).items
-        }
-        waiting = self._store.waiting_items(account.handle, config_digest)
-        return deque(prepared[handle] for handle in waiting if handle in prepared), set(waiting)
+        waiting = {w.item_handle for w in self._store.waiting_items(account.handle, config_digest)}
+        prepared = self._store.prepare_mailbox(account.handle, mailbox, now)
+        return {item.item_handle: item for item in prepared.items if item.item_handle in waiting}

@@ -29,7 +29,6 @@ from glovebox.background import BackgroundClassifier
 from glovebox.calendars import open_calendar
 from glovebox.classification import PENDING, UNAVAILABLE, QuarantinedClassifier
 from glovebox.classifier_config import ClassifierConfig
-from glovebox.config import DEFAULT_CLASSIFY_RETRY
 from glovebox.credentials import CredentialsError
 from glovebox.formats import LOOK_AHEAD_DAYS
 from glovebox.imapmail import DEFAULT_READ_DEADLINE
@@ -262,7 +261,6 @@ class ReadTool:
         imessage_max_silence: timedelta | None = None,
         mailbox_read_deadline: timedelta = DEFAULT_READ_DEADLINE,
         whatsapp_max_silence: timedelta | None = None,
-        classify_retry: timedelta = DEFAULT_CLASSIFY_RETRY,
     ) -> None:
         self._imessage_max_silence = imessage_max_silence
         self._whatsapp_max_silence = whatsapp_max_silence
@@ -282,7 +280,6 @@ class ReadTool:
             config,
             self._fetch_mailbox,
             self._sync,
-            classify_retry,
         )
 
     def start_background(self) -> None:
