@@ -24,14 +24,14 @@
     {"from": "tool", "to": "validator", "label": "validated fields only"}
   ],
   "evidence": [
-    {"id": "config", "file": "src/glovebox/classifier_config.py", "line": 55, "note": "Read once at startup from the operator's JSON file; topic names and descriptions stay here and are never served."},
+    {"id": "config", "file": "src/glovebox/classifier_config.py", "line": 66, "note": "Read once at startup from the operator's JSON file; topic names and descriptions stay here and are never served."},
     {"id": "tool", "file": "src/glovebox/tool.py", "line": 253, "note": "A read answers from the store and never waits for a model: an item with no classification for its text and configuration is stored as pending (unavailable when the classifier is off) and the background classifier is woken."},
     {"id": "worker", "file": "src/glovebox/background.py", "line": 42, "note": "One thread in the gate process: reads the account's source again for the text, classifies the newest waiting item of all accounts, one at a time, and commits each result as it is made; asks again about unavailable items after a retry wait."},
-    {"id": "store", "file": "src/glovebox/store.py", "line": 661, "note": "A stored classification is kept only for the same text digest and configuration digest; any other item is pending until the worker stores its result."},
+    {"id": "store", "file": "src/glovebox/store.py", "line": 671, "note": "A stored classification is kept only for the same text digest and configuration digest; any other item is pending until the worker stores its result."},
     {"id": "quarantine", "file": "src/glovebox/classification.py", "line": 120, "note": "The only code that reads the classifier's output: parses it and checks each semantic field against its closed vocabulary or bounds; failures become unknown."},
     {"id": "stub", "file": "src/glovebox/stub.py", "line": 44, "note": "Deterministic stand-in for a model; real inference is a later ticket."},
     {"id": "validator", "file": "src/glovebox/output.py", "line": 183, "note": "The one exit; its schema has no free string, so nothing of the raw output can leave."},
-    {"id": "config>quarantine", "file": "src/glovebox/server.py", "line": 32},
+    {"id": "config>quarantine", "file": "src/glovebox/server.py", "line": 51},
     {"id": "tool>store", "file": "src/glovebox/tool.py", "line": 393},
     {"id": "tool>worker", "file": "src/glovebox/tool.py", "line": 399},
     {"id": "worker>quarantine", "file": "src/glovebox/background.py", "line": 168, "note": "Holds no lock while the model answers."},
