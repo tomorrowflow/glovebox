@@ -39,6 +39,8 @@ def text_of(*code_points: int) -> str:
     return "".join(chr(code_point) for code_point in code_points)
 
 
+BACKSLASH = chr(92)
+
 # Letters of other scripts, and the characters that are not letters, spelled out by code point
 # so that each can be seen and none is lost to an editor.
 ZOE = "Zo" + text_of(0xEB)  # a Latin letter with a diaeresis, in normal form C
@@ -183,6 +185,62 @@ async def test_a_mailbox_with_a_quoted_local_part_can_be_labeled_and_read_back(
 
     assert listed == [f"{quoted}\tSpaced"]
     assert [item["sender_label"] for item in items] == ["Spaced", "Spaced", None]
+
+
+@pytest.mark.anyio
+async def test_equivalent_spellings_of_a_mailbox_are_one_contact_and_distinct_ones_are_not(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    # `"a"@x` is `a@x` (quotes around a plain local part are optional), and `"a\ b"@x` is
+    # `"a b"@x` (a backslash before a character that needs none is no difference).
+    senders = [
+        "a@example.test",
+        '"a"@example.test',
+        'Ann <"A"@Example.test>',
+        '"a.b"@example.test',
+        "a.b@example.test",
+        '"a b"@example.test',
+        f'"a{BACKSLASH} b"@example.test',
+        '"a  b"@example.test',
+        "b@example.test",
+    ]
+    fixture = write_fixture(
+        tmp_path / "mail.json",
+        mailbox(
+            *(
+                message(f"m{n}", sender, f"2026-01-05T09:{n:02d}:00Z")
+                for n, sender in enumerate(senders)
+            )
+        ),
+    )
+    with start_gate(mail_fixture=fixture) as gate:
+        # Entered in any spelling, a contact is the one mailbox.
+        labelled(gate.db, "label", "add", "--contact", '"a"@example.test', "--label", "A")
+        labelled(gate.db, "label", "add", "--contact", "a.b@example.test", "--label", "AB")
+        escaped = f'"a{BACKSLASH} b"@example.test'
+        labelled(gate.db, "label", "add", "--contact", escaped, "--label", "Spaced")
+        listed = operator(gate.db, "label", "list").stdout.splitlines()
+        items = (await call(gate, LIST_TOOL, sort="received_asc"))["items"]
+
+    assert [item["sender_label"] for item in items] == [
+        "A",
+        "A",
+        "A",
+        "AB",
+        "AB",
+        "Spaced",
+        "Spaced",
+        None,
+        None,
+    ]
+    # Readback shows one entry per mailbox, in its canonical spelling.
+    assert sorted(listed) == sorted(
+        [
+            "a@example.test\tA",
+            "a.b@example.test\tAB",
+            '"a b"@example.test\tSpaced',
+        ]
+    )
 
 
 @pytest.mark.anyio
@@ -547,6 +605,15 @@ def test_identities_are_kept_whole_and_spelled_one_way() -> None:
         contact_identity("+49 170 1234567") == "+491701234567" == sender_identity("+491701234567")
     )
     assert contact_identity(" ") is None and sender_identity("") is None
+    # Optional quoting is no difference; the quoting a local part needs is kept, one way; an
+    # ID that is not quoted is never touched.
+    assert sender_identity('"A"@X.test') == "a@x.test" == contact_identity('Ann <"a"@x.test>')
+    assert sender_identity('"a.b"@x.test') == "a.b@x.test"
+    assert sender_identity('"a..b"@x.test') == '"a..b"@x.test'  # not a dot-atom: quotes needed
+    assert sender_identity(f'"a{BACKSLASH} b"@x.test') == '"a b"@x.test'
+    assert sender_identity(f'"a{BACKSLASH}"b"@x.test') == f'"a{BACKSLASH}"b"@x.test'
+    assert sender_identity('"a b"@x.test') != sender_identity("ab@x.test")
+    assert sender_identity("a'b@x.test") == "a'b@x.test"
 
 
 def test_every_grouping_has_its_own_key_check() -> None:

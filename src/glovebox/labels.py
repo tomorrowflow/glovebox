@@ -21,6 +21,10 @@ import unicodedata
 MAX_IDENTITY_LENGTH = 254
 # What a mail client shows for a sender, `Name <address>`: the operator may type it so.
 NAME_AND_ADDRESS = re.compile(r"[^<>]*<([^<>]+)>")
+# A mailbox whose local part is a quoted string, and a local part that needs no quotes (a
+# dot-atom: runs of atom characters between single dots); the text is already in lower case.
+QUOTED_LOCAL_PART = re.compile(r'"((?:[^"\\]|\\.)*)"@(.+)', re.DOTALL)
+PLAIN_LOCAL_PART = re.compile(r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*")
 # A phone number as people write it: digits, with spaces, dots, dashes and brackets between.
 PHONE_NUMBER = re.compile(r"\+?[0-9 ().-]+")
 
@@ -49,7 +53,22 @@ def sender_identity(contact_key: str) -> str | None:
         return f"+{digits}" if spelled.startswith("+") and digits else digits or None
     if not spelled or len(spelled) > MAX_IDENTITY_LENGTH or not spelled.isprintable():
         return None
-    return spelled
+    return _unquoted_where_optional(spelled)
+
+
+def _unquoted_where_optional(identity: str) -> str:
+    """The same mailbox in one spelling: the quotes of a local part that does not need them
+    are dropped (`"a"@x.test` is `a@x.test`), and a quoted one is written with an escape only
+    before a quote or a backslash (`"a\\ b"@x.test` is `"a b"@x.test`). An identity whose local
+    part is not quoted is returned as it is, so a messenger ID is never changed."""
+    quoted = QUOTED_LOCAL_PART.fullmatch(identity)
+    if quoted is None:
+        return identity
+    local = re.sub(r"\\(.)", r"\1", quoted.group(1))
+    if PLAIN_LOCAL_PART.fullmatch(local):
+        return f"{local}@{quoted.group(2)}"
+    escaped = re.sub(r'(["\\])', r"\\\1", local)
+    return f'"{escaped}"@{quoted.group(2)}'
 
 
 def contact_identity(text: str) -> str | None:
