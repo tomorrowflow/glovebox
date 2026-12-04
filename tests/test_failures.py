@@ -38,6 +38,7 @@ FIRST_SYNC = "2026-01-10T12:00:00Z"
 LATER_SYNC = "2026-01-10T12:30:00Z"
 SYNC_FIELDS = {
     "account_handle",
+    "account_label",
     "source_kind",
     "read_only_enforcement",
     "status",

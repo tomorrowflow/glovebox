@@ -38,7 +38,15 @@ from tests.test_standins import CAST, run_seed, serve
 
 HANDLE = re.compile(r"^[a-z2-7]{24}$")
 CALENDAR = "fixture_calendar"
-EVENT_FIELDS = {"event_handle", "account_handle", "start", "end", "all_day", "busy_status"}
+EVENT_FIELDS = {
+    "event_handle",
+    "account_handle",
+    "account_label",
+    "start",
+    "end",
+    "all_day",
+    "busy_status",
+}
 BUSY_STATUSES = {"busy", "tentative", "free", "unknown"}
 LOOK_AHEAD_END = "2026-04-10T12:00Z"
 UTC_FORMAT = "%Y-%m-%dT%H:%M:00Z"

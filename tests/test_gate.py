@@ -46,8 +46,10 @@ MINUTE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$")
 ITEM_FIELDS = {
     "item_handle",
     "account_handle",
+    "account_label",
     "source_kind",
     "sender_handle",
+    "sender_label",
     "thread_handle",
     "received",
     "read_status",
@@ -110,6 +112,7 @@ def without_unsynced_account(structured: dict[str, Any] | None) -> dict[str, Any
     (entry,) = structured["accounts"]
     assert HANDLE.match(entry.pop("account_handle"))
     assert entry == {
+        "account_label": None,
         "source_kind": "fixture_mail",
         "read_only_enforcement": "gateway",
         "status": "stale",
@@ -305,6 +308,7 @@ async def test_the_read_tool_returns_only_structured_permitted_fields(
     (sync,) = structured["accounts"]
     assert set(sync) == {
         "account_handle",
+        "account_label",
         "source_kind",
         "read_only_enforcement",
         "status",

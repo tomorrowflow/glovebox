@@ -2,17 +2,18 @@
 
 Each output model is both the published output schema of a tool and the rule every
 response of that tool is checked against, so what the tool declares is what it can
-release. No field is a free string: each is an enum, a bool, a handle, a count, a
-cursor or a minute-precision timestamp, and every object is closed. `release` checks
+release. No field is a free string: each is an enum, a bool, a handle, an operator label
+(a short string of a fixed pattern that only the operator writes), a count, a cursor or a
+minute-precision timestamp, and every object is closed. `release` checks
 the entire response and, if anything is off, returns the fixed error instead; nothing
 of the failed response survives.
 """
 
 from collections.abc import Mapping, Sequence
-from typing import Literal
+from typing import Any, Literal
 
 from mcp import types
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, model_validator
 
 from glovebox.fields import (
     Amount,
@@ -24,6 +25,7 @@ from glovebox.fields import (
     Deadline,
     Handle,
     ItemKind,
+    Label,
     Minute,
     ProposedTimes,
     SkippedCount,
@@ -44,10 +46,11 @@ ErrorCode = Literal[
     "internal_error",
 ]
 
-# What a group is keyed by: a handle, a value of one of the enum fields, a topic ID or a
-# deadline.
+# What a group is keyed by: a handle, an operator's label, a value of one of the enum fields,
+# a topic ID or a deadline.
 GroupKey = (
     Handle
+    | Label
     | ReadStatus
     | SourceKind
     | TopicId
@@ -65,14 +68,30 @@ class Output(BaseModel):
     error: ErrorCode
 
 
+# Operator-authored, so permitted (ADR 0001, addendum): written on the gate host by whoever runs
+# the gate, never taken from a source or a message.
+ACCOUNT_LABEL_TEXT = (
+    "Operator-written label of the account, such as `Work mail`; null if it has none. Set on "
+    "the gate host, never taken from a source."
+)
+SENDER_LABEL_TEXT = (
+    "Operator-written label of the sender, such as `Ella`; null if this sender has none. Set "
+    "on the gate host, never taken from the message."
+)
+
+
 class MailItem(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     item_handle: Handle
     account_handle: Handle
+    account_label: Label | None = Field(description=ACCOUNT_LABEL_TEXT)
     source_kind: SourceKind
     sender_handle: Handle
-    thread_handle: Handle
+    sender_label: Label | None = Field(description=SENDER_LABEL_TEXT)
+    thread_handle: Handle = Field(
+        description="Thread handle; for a messenger item the conversation handle, direct or group."
+    )
     received: Minute
     read_status: ReadStatus
     has_attachments: bool
@@ -130,6 +149,7 @@ class AccountEntry(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     account_handle: Handle
+    account_label: Label | None = Field(description=ACCOUNT_LABEL_TEXT)
     source_kind: SourceKind
     read_only_enforcement: ReadOnlyEnforcement
     status: SyncStatus
@@ -157,16 +177,62 @@ class CountOutput(ReadOutput):
     count: Count = "0"
 
 
+KEY_TEXT = (
+    "The value the group shares; null, grouped by sender_label, for the senders that have no label."
+)
+
+
 class Group(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    key: GroupKey
+    key: GroupKey | None = Field(description=KEY_TEXT)
     count: Count
 
 
 class GroupOutput(ReadOutput):
     groups: list[Group] = Field(default=[], max_length=MAX_ITEMS)
     next_cursor: Cursor | None = None
+
+
+# What the keys of a grouping are, by the field that is grouped by. The published schema allows
+# any of them; a response is checked against the one of the grouping that was asked for, so
+# a stored value that is valid as another field's key (a minute as a deadline, a label as a
+# read status) is never released under this one.
+GROUP_KEY_TYPES: dict[str, Any] = {
+    "sender_handle": Handle,
+    "sender_label": Label | None,
+    "thread_handle": Handle,
+    "read_status": ReadStatus,
+    "source_kind": SourceKind,
+    "topic": TopicId,
+    "reply_needed": YesNoUnknown,
+    "action_requested": YesNoUnknown,
+    "deadline": Deadline,
+    "item_kind": ItemKind,
+    "urgency": Urgency,
+    "classification_status": ClassificationStatus,
+}
+
+
+def _output_for_key_type(key_type: Any) -> type[GroupOutput]:
+    group = create_model("Group", __base__=Group, key=(key_type, Field(description=KEY_TEXT)))
+    return create_model(
+        "GroupOutput",
+        __base__=GroupOutput,
+        groups=(list[group], Field(default=[], max_length=MAX_ITEMS)),  # type: ignore[valid-type]
+    )
+
+
+GROUP_OUTPUTS: dict[str, type[GroupOutput]] = {
+    group_by: _output_for_key_type(key_type) for group_by, key_type in GROUP_KEY_TYPES.items()
+}
+
+
+def grouped_output(arguments: Mapping[str, Any] | None) -> type[GroupOutput]:
+    """The model a response of `group_items` is checked against: that of the grouping the call
+    asks for, or the general one if the call names none that exists."""
+    group_by = (arguments or {}).get("group_by")
+    return GROUP_OUTPUTS.get(group_by, GroupOutput) if isinstance(group_by, str) else GroupOutput
 
 
 class CalendarEvent(BaseModel):
@@ -177,6 +243,7 @@ class CalendarEvent(BaseModel):
 
     event_handle: Handle
     account_handle: Handle
+    account_label: Label | None = Field(description=ACCOUNT_LABEL_TEXT)
     start: Minute
     end: Minute
     all_day: bool

@@ -18,6 +18,14 @@ The tagline "prompt injection out by construction" is the goal, never a proven b
 
 (d) The client/model adapter must be verified to preserve the boundary.
 
+## Addendum: operator labels (GLB-1.41)
+
+The guarantee forbids strings authored by a message sender, event organizer or chat participant. A string the operator wrote is not that, so one kind of it is a permitted field: the **operator label**, 1 to 40 letters (of any script), digits, spaces and `-_.'`, that the operator gives a contact (`glovebox label add --contact ... --label ...`, served as `sender_label` next to `sender_handle`) or an account (`glovebox account label NAME LABEL`, served as `account_label`).
+
+**Why it is permitted.** No attacker authors it. A label is typed on the gate host through the operator's command line, validated there against a closed rule (letters with the combining marks that follow them, decimal digits, space and `-_.'` only, in Unicode normal form C, so no control, format, symbol or look-alike space character), stored in the gate's database and read from it at every call. It is never taken from a source: a contact is matched to a sender only by the identity the operator entered (an address, a phone number or a messenger ID, compared in one canonical spelling, a messenger ID being kept whole and never read as an address), never by a display name or anything else a sender wrote (mail is matched by the mailbox address the parser reads in its From, quoted local parts included, where `"a"@x.test` and `a@x.test` are one contact, and a From that holds only a name has none), so a sender who calls themselves by a label stays unlabeled. No MCP tool, resource or prompt can set, change or read back a label other than as served; the output validator checks it against the same rule as every other field (the published schema carries a portable superset pattern, because Unicode character classes are not read alike by every client), the label filter is matched whole against the operator's labels. The keys of a grouping are checked against the field that was grouped by, so a value that is valid for another field is never released as a label, and a label is never released as the key of another grouping.
+
+**Non-claim.** A label tells the agent whom the operator decided to name, and that those senders and accounts matter to them. The gate does not hide this: an unlabeled sender is `null`, so the labeled ones are told apart. Nor does a label vouch for a message: it says who the sender's address is, not that the text is true or safe, and a sender's account can be taken over. The operator chooses what to name; a label is not a secret from any agent whose token covers the account. A contact's label applies in every account, and two contacts the operator gives one label are one name to the agent (grouping by `sender_label` merges them).
+
 ## Considered Options
 
 - **Claim blanket prompt-injection immunity.** Rejected: no reviewed source establishes it, and schema typing alone cannot prove it.
@@ -25,6 +33,6 @@ The tagline "prompt injection out by construction" is the goal, never a proven b
 
 ## Consequences
 
-- Sender names, addresses, subjects, filenames, upstream IDs and upstream error text never cross the gate, which limits what an agent can tell the operator about an item. The agent refers to items by handle; showing the text is someone else's job.
+- Sender names, addresses, subjects, filenames, upstream IDs and upstream error text never cross the gate, which limits what an agent can tell the operator about an item. The agent refers to items by handle, and by the operator's label where the operator gave one (addendum above); showing the text is someone else's job.
 - Output limits bound the side channels: at most 50 items per response with opaque pagination, fixed sorting choices with no classifier-generated ranking, counts capped at `1000+`, timestamps at minute precision, no arbitrary semantic queries.
 - Every response is validated as a whole before release; a response that fails validation is replaced by a fixed error enum, never released in part.

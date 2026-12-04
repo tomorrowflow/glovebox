@@ -355,6 +355,7 @@ async def test_the_accounts_tool_gives_only_handle_source_kind_and_sync_status(
     for entry in structured["accounts"]:
         assert set(entry) == {
             "account_handle",
+            "account_label",
             "source_kind",
             "read_only_enforcement",
             "status",

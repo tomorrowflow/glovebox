@@ -695,6 +695,7 @@ async def test_inputs_are_closed_and_there_is_no_text_or_semantic_query(
                 "received_to",
                 "has_attachments",
                 "sender_handle",
+                "sender_label",
                 "thread_handle",
                 "account_handle",
                 # The semantic fields are closed vocabularies too: filtering on one is not

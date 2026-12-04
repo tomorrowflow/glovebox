@@ -140,15 +140,16 @@ Do not weaken this contract silently and do not claim more than it, in code, doc
   - **Output validator.** The single exit: checks an entire response against the permitted-field rules before release.
   - **Query layer.** Listing, filtering, grouping, counting and sorting over persisted permitted fields.
   - **MCP tool surface.** Static tool definitions over the query layer.
-  - **Operator configuration.** Accounts, credentials files, topic list, inference settings, agent tokens. A local command-line interface on the gateway host; never reachable through MCP.
+  - **Operator configuration.** Accounts, credentials files, topic list, inference settings, agent tokens, contact and account labels. A local command-line interface on the gateway host; never reachable through MCP.
 - Device-dependent bridges (for example iMessage) may run as separate processes where the source requires it. Connector libraries and bridges are existing maintained ones; each source ticket checks what exists before building anything.
 
 ### Permitted fields
 
-- Every value in every response is one of: an enum from a closed vocabulary fixed in code or in operator configuration; a number within stated bounds; a timestamp normalized to minute precision; a boolean; a handle.
+- Every value in every response is one of: an enum from a closed vocabulary fixed in code or in operator configuration; a number within stated bounds; a timestamp normalized to minute precision; a boolean; a handle; an operator label.
 - No field has an unconstrained string type. Response objects are closed (no additional properties). Enumerations that mirror an upstream vocabulary with extension tokens (MIME types, participation status) are mapped to a local closed vocabulary; anything unmapped becomes `unknown`.
 - Never exposed, in any form: sender or participant names and addresses, subjects, bodies, previews, filenames, MIME strings, event titles, descriptions, locations, URLs, group or room names, reaction strings, upstream IDs (including Message-ID, UID, Graph or bridge IDs), raw header or timestamp strings, upstream error text.
 - Topic IDs are operator-chosen identifiers restricted to a short fixed character pattern. They are operator-authored, not attacker-authored. Topic names and descriptions used to brief the classifier stay in operator configuration and are not served.
+- Operator labels (ADR 0001, addendum) name a contact or an account for the agent: 1 to 40 letters (of any script), digits, spaces and `-_.'`, not starting or ending with a space, stored in Unicode normal form C. The operator writes them on the gate host (`glovebox label add --contact ADDRESS_OR_NUMBER --label TEXT`, `glovebox account label NAME TEXT`); they are stored in the gate database, never taken from any source, and not settable over MCP. A contact is matched to a sender by its identity, never its display name; a sender with no label has `sender_label` null, never a derived name. A label change takes effect at the next read.
 
 ### Handles
 
@@ -163,15 +164,15 @@ Do not weaken this contract silently and do not claim more than it, in code, doc
 - All tools are read-only. There is no tool, resource, prompt or other MCP capability that writes upstream or returns text.
 - Tool names, descriptions and schemas are static constants. They never include account names, topic names or anything derived from source data.
 - Each tool declares an output schema and returns structured content with an empty content array. This is a considered exception to the MCP recommendation to also return a serialized text copy (`docs/research/01-mcp-structured-output.md`); if a target client needs the copy, it may contain only the same validated permitted fields.
-- Inputs are constrained the same way as outputs: enums, handles, timestamps, booleans, bounded numbers and opaque page cursors. There is no free-text query parameter and no arbitrary semantic query.
+- Inputs are constrained the same way as outputs: enums, handles, operator labels (the `sender_label` filter, matched whole against the operator's labels), timestamps, booleans, bounded numbers and opaque page cursors. There is no free-text query parameter and no arbitrary semantic query.
 - Capabilities the surface covers:
-  - accounts the token may read, each with source kind, sync status, last successful sync time and read-only enforcement kind;
+  - accounts the token may read, each with account label, source kind, sync status, last successful sync time and read-only enforcement kind;
   - the configured topic IDs;
   - listing mail and messenger items with filters, fixed sort orders and pagination;
-  - counting and grouping items by a permitted field;
+  - counting and grouping items by a permitted field, and filtering and grouping by sender label as by sender handle;
   - calendar busy and free windows for a time range, overlapping events, and upcoming events with start and end times.
-- Item fields: item handle, account handle, source kind, sender handle, thread or conversation handle, received time, read status, attachment presence, topic, reply-needed, action-requested, deadline, item kind, urgency, amount and currency (invoices only; otherwise null), proposed times (appointment requests only; otherwise null), classification status.
-- Event fields: event handle, account handle, start, end, all-day, busy status. Calendar events carry no semantic fields in the MVP: the settled calendar scope is availability, overlaps and event times.
+- Item fields: item handle, account handle, account label (or null), source kind, sender handle, sender label (or null), thread or conversation handle, received time, read status, attachment presence, topic, reply-needed, action-requested, deadline, item kind, urgency, amount and currency (invoices only; otherwise null), proposed times (appointment requests only; otherwise null), classification status.
+- Event fields: event handle, account handle, account label (or null), start, end, all-day, busy status. Calendar events carry no semantic fields in the MVP: the settled calendar scope is availability, overlaps and event times.
 - Messenger items use the same fields as mail and the same 30-day window. Where a source has no read status, the field is `unknown`.
 
 ### Limits

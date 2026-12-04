@@ -20,7 +20,8 @@ from pathlib import Path
 
 from glovebox import db
 from glovebox.db import MINT_ATTEMPTS, new_handle
-from glovebox.formats import MAX_ACCOUNTS, MINUTE_FORMAT
+from glovebox.formats import MAX_ACCOUNTS, MINUTE_FORMAT, is_label
+from glovebox.labels import contact_digest, contact_identity, normalized_label
 from glovebox.sources import CREDENTIALS_REQUIRED, SOURCE_KINDS
 
 LIST_ACCOUNTS_OPERATION = "list_accounts"
@@ -62,6 +63,7 @@ class Account:
     kind: str
     source: str
     credentials: Path | None
+    label: str | None = None  # what the operator calls it; served to agents as `account_label`
 
 
 @dataclass(frozen=True)
@@ -115,7 +117,9 @@ class Access:
                 handle = new_handle()
                 try:
                     database.execute(
-                        "insert into accounts values (?, ?, ?, ?, ?)",
+                        "insert into accounts"
+                        " (handle, name, source_kind, source, credentials_file)"
+                        " values (?, ?, ?, ?, ?)",
                         (handle, name, kind, source, None if stored is None else str(stored)),
                     )
                 except sqlite3.IntegrityError:
@@ -128,10 +132,52 @@ class Access:
     def accounts(self) -> list[Account]:
         with db.reader(self._path) as database:
             rows = database.execute(
-                "select name, handle, source_kind, source, credentials_file from accounts"
+                "select name, handle, source_kind, source, credentials_file, label from accounts"
                 " order by name"
             ).fetchall()
         return [_account(row) for row in rows]
+
+    # --- labels (operator) -------------------------------------------------------------
+
+    def set_account_label(self, name: str, label: str | None) -> None:
+        """Give an account the label agents see for it, or with None take it away. A label
+        is read at every call, so the change is served from the next read on."""
+        stored = None if label is None else _checked_label(label)
+        with db.transaction(self._path) as database:
+            if _account_named(database, name) is None:
+                raise AccessError(f"no account named {name}")
+            database.execute("update accounts set label = ? where name = ?", (stored, name))
+
+    def set_contact_label(self, contact: str, label: str) -> None:
+        """Label the contact with this address, number or messenger ID, or change its label.
+
+        The gate matches the contact to a sender by the identity in its canonical spelling
+        (`labels.contact_identity`), and never by anything the sender wrote about themselves.
+        """
+        stored = _checked_label(label)
+        identity = _checked_contact(contact)
+        with db.transaction(self._path) as database:
+            digest = contact_digest(db.meta_key(database, "handle_key"), identity)
+            database.execute(
+                "insert into contact_labels (identity, digest, label) values (?, ?, ?)"
+                " on conflict (identity) do update set label = excluded.label",
+                (identity, digest, stored),
+            )
+
+    def remove_contact_label(self, contact: str) -> bool:
+        """Take a contact's label away; True if it had one."""
+        identity = _checked_contact(contact)
+        with db.transaction(self._path) as database:
+            removed = database.execute("delete from contact_labels where identity = ?", (identity,))
+        return removed.rowcount > 0
+
+    def contact_labels(self) -> list[tuple[str, str]]:
+        """Every labeled contact, as its canonical identity and its label, by identity."""
+        with db.reader(self._path) as database:
+            rows = database.execute(
+                "select identity, label from contact_labels order by identity"
+            ).fetchall()
+        return [(str(identity), str(label)) for identity, label in rows]
 
     def set_source(self, name: str, source: str) -> None:
         """Point an existing account at another source; its handle and tokens stay.
@@ -335,7 +381,7 @@ class Access:
             )
             rows = database.execute(
                 "select accounts.name, accounts.handle, accounts.source_kind, accounts.source,"
-                " accounts.credentials_file from token_accounts join accounts"
+                " accounts.credentials_file, accounts.label from token_accounts join accounts"
                 " on accounts.handle = token_accounts.account_handle"
                 " where token_id = ? order by accounts.name",
                 (token_id,),
@@ -344,19 +390,39 @@ class Access:
 
 
 def _account(row: Sequence[object]) -> Account:
-    name, handle, kind, source, credentials = row
+    name, handle, kind, source, credentials, label = row
     return Account(
         str(name),
         str(handle),
         str(kind),
         str(source),
         None if credentials is None else Path(str(credentials)),
+        None if label is None else str(label),
     )
 
 
 def _account_named(database: sqlite3.Connection, name: str) -> Account | None:
     row = database.execute(
-        "select name, handle, source_kind, source, credentials_file from accounts where name = ?",
+        "select name, handle, source_kind, source, credentials_file, label from accounts"
+        " where name = ?",
         (name,),
     ).fetchone()
     return None if row is None else _account(row)
+
+
+def _checked_label(text: str) -> str:
+    """The label as it is stored: in normal form C, after the check."""
+    label = normalized_label(text)
+    if not is_label(label):
+        raise AccessError(
+            "a label is 1 to 40 letters, digits, spaces, '.', '_', '-' or \"'\", "
+            "and does not start or end with a space"
+        )
+    return label
+
+
+def _checked_contact(contact: str) -> str:
+    identity = contact_identity(contact)
+    if identity is None:
+        raise AccessError("a contact is an email address, a phone number or a messenger ID")
+    return identity

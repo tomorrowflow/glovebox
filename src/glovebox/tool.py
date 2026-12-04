@@ -41,6 +41,7 @@ from glovebox.output import (
     Output,
     TopicsOutput,
     error_result,
+    grouped_output,
     release,
     success_result,
 )
@@ -136,7 +137,8 @@ SPECS: dict[str, ToolSpec] = {
     ACCOUNTS_TOOL: ToolSpec(
         _definition(
             ACCOUNTS_TOOL,
-            "Lists the accounts this token covers: account handle and source kind for each. "
+            "Lists the accounts this token covers: account handle, its operator-written label "
+            "(null if none) and source kind for each. "
             f"{SYNC_FIELDS_TEXT} The status is as of the last read; this call reads no "
             "source. Accounts the token does not cover are not listed and cannot be told "
             "apart from accounts that do not exist.",
@@ -149,9 +151,10 @@ SPECS: dict[str, ToolSpec] = {
     LIST_TOOL: ToolSpec(
         _definition(
             LIST_TOOL,
-            "Lists mail and messenger items of the last 30 days, across every account the "
-            "token covers, with permitted fields only: item handle, account handle, source "
-            "kind, sender handle, thread handle (a conversation handle for a messenger item), "
+            "Lists mail and messenger items of the last 30 days, across the token's accounts, "
+            "with permitted fields only: item handle, account handle and label, source "
+            "kind, sender handle and label (operator-written), "
+            "thread handle, "
             "received time at minute precision, read status, attachment presence and the "
             f"semantic fields. {FILTERS_TEXT} Fixed sort orders only. {PAGED_TEXT} "
             f"{SYNC_TEXT} No message text is returned.",
@@ -178,9 +181,9 @@ SPECS: dict[str, ToolSpec] = {
             GROUP_TOOL,
             "Counts the mail and messenger items of the last 30 days that match the filters, "
             "grouped by "
-            "sender handle, thread handle, read status, source kind, topic, reply needed, "
-            "action requested, deadline, item kind, urgency or classification status. "
-            "Largest groups first. "
+            "sender handle, sender label, thread handle, read status, source kind, topic, "
+            "reply needed, action requested, deadline, item kind, urgency or classification "
+            "status. Largest groups first. "
             f"{FILTERS_TEXT} A count above 1000 is reported as 1000+. {PAGED_TEXT} {SYNC_TEXT}",
             GroupInput,
             GroupOutput,
@@ -219,10 +222,10 @@ SPECS: dict[str, ToolSpec] = {
         _definition(
             EVENTS_TOOL,
             "Lists upcoming calendar events with permitted fields only: event handle, "
-            "account handle, start, end, all-day flag and busy status (busy, tentative, free "
-            "or unknown; a status the source gave that the gate does not know is unknown). "
-            "Optional filters, combined with AND, are in the input schema. Fixed sort orders "
-            f"only. {CALENDAR_TEXT}",
+            "account handle and label, start, end, all-day flag and busy status (busy, "
+            "tentative, free or unknown; a status the source gave that the gate does not know "
+            "is unknown). Optional filters, combined with AND, are in the input schema. Fixed "
+            f"sort orders only. {CALENDAR_TEXT}",
             EventsInput,
             EventsOutput,
         ),
@@ -295,6 +298,8 @@ class ReadTool:
             spec = None if grant is None else _permitted_spec(name, grant.operations)
             if spec is not None:
                 output = spec.output
+                if issubclass(output, GroupOutput):
+                    output = grouped_output(arguments)
             if grant is None or spec is None:
                 # A tool outside the token's operations is answered as one that does not exist.
                 response = error_result("unknown_tool" if grant else "internal_error")

@@ -1,6 +1,7 @@
 """The shapes of the values that cross the gate, shared by the store that mints them and
 the output validator that checks them."""
 
+import unicodedata
 from datetime import datetime
 
 HANDLE_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"  # a-z and 2-7
@@ -25,6 +26,36 @@ TOPIC_OTHER = "other"
 TOPIC_UNKNOWN = "unknown"
 RESERVED_TOPICS = (TOPIC_OTHER, TOPIC_UNKNOWN)
 MAX_TOPICS = 32
+
+# An operator-written label for a contact or an account (ADR 0001, addendum): 1 to 40
+# characters, each a letter of any script (with the combining marks its script puts after a
+# letter), a decimal digit, a space or one of `-_.'`, never starting or ending with a space, in
+# Unicode normal form C. `is_label` is the rule. The published schema carries `LABEL_PATTERN`
+# beside it, a superset every client's regex dialect reads alike (Unicode classes such as
+# `\p{L}` are not portable, and a client that cannot read a pattern fails the call; the length
+# is bounded by the schema's own limits, which count characters, not by the pattern); the
+# output validator and the input check apply `is_label` as well.
+LABEL_MAX_LENGTH = 40
+LABEL_PATTERN = r"^\S(.*\S)?$"
+LABEL_PUNCTUATION = " '._-"
+
+
+def is_label(text: str) -> bool:
+    if not 0 < len(text) <= LABEL_MAX_LENGTH or not unicodedata.is_normalized("NFC", text):
+        return False
+    on_a_letter = False  # whether a combining mark here would sit on a letter
+    for character in text:
+        if unicodedata.category(character).startswith("M"):
+            if not on_a_letter:
+                return False
+        elif character.isalpha():
+            on_a_letter = True
+        elif character.isdecimal() or character in LABEL_PUNCTUATION:
+            on_a_letter = False
+        else:
+            return False
+    return text[-1] != " " and text[0] != " "
+
 
 # An invoice amount: 0.00 to 1000000.00, two places, no sign and no leading zeros.
 AMOUNT_MAX = 1_000_000
