@@ -39,6 +39,8 @@ ITEM_KINDS = {
     "personal": "a message from a person to the recipient",
     "other": "none of the others fits",
 }
+# Reconstructed from the two phrases the operator quoted of the benchmarked wording, not copied
+# from it (docs/classification-quality.md).
 URGENCIES = {
     "high": "needs attention within about three days of when it was received",
     "normal": "needs attention, but not within the next three days",
