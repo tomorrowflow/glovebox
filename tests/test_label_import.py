@@ -115,10 +115,10 @@ def test_a_multi_card_address_book_is_planned_card_by_card_and_written_on_confir
         '  card 3 "Meyer, Anna": the name is not a valid label (a label is 1 to 40 letters, '
         "digits, spaces, '.', '_', '-' or \"'\", and does not start or end with a space); "
         "label the contact with `label add`",
-        '  card 4 "Tom Berg": the number has no country code (+...), and none is guessed: '
-        "0170 5551234",
-        '  card 5 "Nina Kurz": the number has no country code (+...), and none is guessed: '
-        "030 123456",
+        '  card 4 "Tom Berg": the number does not start with + and a country code, '
+        "and none is guessed: 0170 5551234",
+        '  card 5 "Nina Kurz": the number does not start with + and a country code, '
+        "and none is guessed: 030 123456",
         '  card 6 "Otto Quiet": no usable address or number',
         "write 6 label(s)? [y/N] wrote 6 label(s)",
     ]
@@ -307,3 +307,38 @@ def test_a_batch_with_one_refused_label_writes_none_of_it(tmp_path: Path) -> Non
 
     with sqlite3.connect(db) as database:
         assert database.execute("select count(*) from contact_labels").fetchone() == (0,)
+
+
+def test_a_name_is_trimmed_at_its_ends_and_never_rewritten_inside(tmp_path: Path) -> None:
+    db = tmp_path / "glovebox.db"
+    contacts = card_file(
+        tmp_path,
+        "BEGIN:VCARD", "VERSION:3.0", "FN:  Ella  Fitz ", "EMAIL:double@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", "FN:Ella\\nFitz", "EMAIL:newline@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", "N:Fitz;  Ella ;;;", "EMAIL:parts@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", "N:Fitz;;;;", "EMAIL:family@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", "N:;;;;", "FN: ", "EMAIL:nameless@example.test", "END:VCARD",
+    )  # fmt: skip
+
+    result = operator(db, "label", "import", str(contacts), "--yes")
+
+    assert operator(db, "label", "list").stdout.splitlines() == [
+        "double@example.test\tElla  Fitz",
+        "family@example.test\tFitz",
+        "parts@example.test\tElla Fitz",
+    ]
+    assert '  card 2 "Ella\\nFitz": the name is not a valid label' in result.stdout
+    assert "  card 5: the card has no name" in result.stdout
+
+
+def test_a_number_written_with_00_is_skipped_not_converted(tmp_path: Path) -> None:
+    db = tmp_path / "glovebox.db"
+    contacts = card_file(
+        tmp_path,
+        "BEGIN:VCARD", "VERSION:3.0", "FN:Ella", "TEL:0049 170 1234567", "END:VCARD",
+    )  # fmt: skip
+
+    result = operator(db, "label", "import", str(contacts), "--yes")
+
+    assert '  card 1 "Ella": the number does not start with + and a country code' in result.stdout
+    assert operator(db, "label", "list").stdout == ""
