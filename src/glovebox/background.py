@@ -12,6 +12,7 @@ done.
 import logging
 import threading
 from collections.abc import Callable, Collection
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -47,11 +48,12 @@ class BackgroundClassifier:
         classifier_for: Callable[[str], QuarantinedClassifier],
         config: ClassifierConfig,
         fetch: Callable[[Account, datetime], SourceMailbox],
-        sync: threading.Lock,
+        sync: AbstractContextManager[bool],
         retry: timedelta = RETRY_AFTER,
     ) -> None:
-        """`fetch` reads an account's source; it is called with `sync` held, the lock that
-        also serializes the reads, which release it before the model is asked anything."""
+        """`sync` is the lock that serializes the reads, each of which stores all its accounts
+        under it. The worker holds it to read a source and to choose its next item, never
+        while the model answers. `fetch` reads an account's source and is called with it held."""
         self._store = store
         self._access = access
         self._clock = clock
@@ -102,7 +104,10 @@ class BackgroundClassifier:
         unreadable: set[str] = set()  # accounts whose source could not be read in this pass
         retry = False
         while not self._stopped.is_set():
-            chosen = self._newest_waiting(accounts, tried, unreadable)
+            # A read stores all its accounts while it holds `sync`, so between reads what waits
+            # is what the read left whole. The lock is not held while the model answers.
+            with self._sync:
+                chosen = self._newest_waiting(accounts, tried, unreadable)
             if chosen is None:
                 break
             tried.add((chosen.waiting.item_handle, chosen.waiting.content_digest))

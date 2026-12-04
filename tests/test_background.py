@@ -11,6 +11,7 @@ import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import TracebackType
 
 import anyio
 import pytest
@@ -381,3 +382,103 @@ async def test_an_item_edited_while_it_is_classified_is_asked_again_with_its_new
         digest(text_of("m1", "body-one")),
     ]
     assert [served(item) for item in items] == [{**GOOD_SERVED, "status": "classified"}] * 3
+
+
+class Held:
+    """A model that keeps an item whose text starts with `hold` until it is let go, and
+    records every text it is asked about."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+        self.inside = threading.Event()  # the model has the held item
+        self.let_go = threading.Event()
+
+    def classify(self, text: str, topics: Sequence[Topic]) -> str:
+        self.asked.append(text)
+        if text.startswith("hold"):
+            self.inside.set()
+            self.let_go.wait(15)
+        return json.dumps(GOOD)
+
+
+class CountedLock:
+    """The lock the reads and the worker share, counting how often it is asked for with `with`
+    (the test itself takes the lock under the name of `lock`)."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.entered = 0
+
+    def __enter__(self) -> bool:
+        self.entered += 1
+        return self.lock.__enter__()
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.lock.__exit__(kind, error, traceback)
+
+
+def test_the_worker_never_chooses_the_next_item_from_a_read_that_is_only_half_stored(
+    tmp_path: Path,
+) -> None:
+    """A read stores each of its accounts while it holds the lock the reads share. The worker
+    comes back from the model between the two accounts of one read and must not pick the older
+    item of the first before the second has stored a newer one. In process, to release the
+    model at exactly that point."""
+    now = datetime(2026, 1, 10, 12, tzinfo=UTC)
+    database = tmp_path / "glovebox.db"
+    store, access = Store(database), Access(database)
+    config = parse_classifier_config({"topics": TOPICS, "inference": {"backend": "stub"}})
+    held = Held()
+    classifier = QuarantinedClassifier(held, config.topics, config.deadline_range)
+    accounts = [access.add_account(name, "fixture_mail", "unused") for name in ("a", "b")]
+    sources = {account.handle: SourceMailbox(account.name, []) for account in accounts}
+
+    def item(upstream_id: str, hour: int, text: str) -> SourceItem:
+        received = datetime(2026, 1, 5, hour, tzinfo=UTC)
+        return SourceItem(upstream_id, "bob", "t", received, "unread", False, text=text)
+
+    def store_read(account_index: int, *items: SourceItem) -> None:
+        """What a read does for one account: fetch, store what has no classification as pending."""
+        account = accounts[account_index]
+        sources[account.handle] = SourceMailbox(
+            account.name, [*sources[account.handle].items, *items]
+        )
+        prepared = store.prepare_mailbox(account.handle, sources[account.handle], now)
+        store.commit_mailbox("fixture_mail", prepared, config.digest(account.name), now, PENDING)
+
+    shared = CountedLock()
+    worker = BackgroundClassifier(
+        store,
+        access,
+        lambda: now,
+        lambda _name: classifier,
+        config,
+        lambda account, _now: sources[account.handle],
+        shared,
+    )
+    store_read(0, item("first", 1, "hold-first"))
+    worker.start()
+    try:
+        assert held.inside.wait(15)  # the model has the only item there is
+        with shared.lock:  # a read of both accounts begins
+            store_read(0, item("older", 2, "older"))
+            entered = shared.entered
+            held.let_go.set()  # the model is back with the worker, between the two commits
+            deadline = time.monotonic() + 15
+            while shared.entered == entered:
+                assert time.monotonic() < deadline, "the worker did not look for its next item"
+                time.sleep(0.01)
+            store_read(1, item("newer", 3, "newer"))
+        deadline = time.monotonic() + 15
+        while len(held.asked) < 3:
+            assert time.monotonic() < deadline, "the items were not classified"
+            time.sleep(0.02)
+    finally:
+        worker.stop()
+
+    assert held.asked == ["hold-first", "newer", "older"]
