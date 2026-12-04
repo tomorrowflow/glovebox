@@ -7,7 +7,7 @@
   "nodes": [
     {"id": "config", "label": "Classifier config", "sub": "classifier_config.py, topics, range, inference", "kind": "external", "row": 0, "col": 0},
     {"id": "tool", "label": "ReadTool", "sub": "tool.py, a read never classifies", "row": 1, "col": 1},
-    {"id": "worker", "label": "BackgroundClassifier", "sub": "background.py, newest first across accounts, one item at a time", "row": 0, "col": 1},
+    {"id": "worker", "label": "BackgroundClassifier", "sub": "background.py, newest first, one at a time", "row": 0, "col": 1},
     {"id": "store", "label": "SQLite store", "sub": "cache: keyed text digest + config digest", "row": 2, "col": 1},
     {"id": "quarantine", "label": "QuarantinedClassifier", "sub": "classification.py, validate()", "focal": true, "row": 1, "col": 2},
     {"id": "stub", "label": "Stub classifier", "sub": "stub.py, no tools, no credentials", "row": 0, "col": 3},
