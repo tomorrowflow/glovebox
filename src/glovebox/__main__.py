@@ -13,7 +13,7 @@ def main() -> None:
     argv = sys.argv[1:]
     if argv[:1] in ([], ["serve"]):
         sys.exit(serve(argv or ["serve"], os.environ))
-    sys.exit(run(argv, os.environ, sys.stdout, sys.stderr))
+    sys.exit(run(argv, os.environ, sys.stdout, sys.stderr, sys.stdin))
 
 
 if __name__ == "__main__":

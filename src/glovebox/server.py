@@ -25,6 +25,7 @@ from glovebox.classification import Classifier, QuarantinedClassifier
 from glovebox.classifier_config import ClassifierConfig, load_classifier_config
 from glovebox.config import ConfigError, Settings
 from glovebox.credentials import CredentialsError, read_credentials
+from glovebox.hybrid import local_classifier
 from glovebox.inference import InferenceClassifier
 from glovebox.store import Store
 from glovebox.stub import StubClassifier
@@ -62,7 +63,7 @@ def build_classifiers(
         if route == "stub":
             backend = StubClassifier.from_files(settings.stub_script, settings.stub_probe)
         elif route == "local":
-            backend = InferenceClassifier(config.local, route)
+            backend = local_classifier(config)
         elif route == "external" and config.external is not None:
             backend = InferenceClassifier(config.external, route)
         return QuarantinedClassifier(backend, config.topics, config.deadline_range)

@@ -18,6 +18,7 @@ from glovebox import davcalendar, imapmail
 from glovebox.access import OPERATIONS, Access, AccessError
 from glovebox.config import ConfigError, Settings
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
+from glovebox.label_import import plan_import
 from glovebox.sources import (
     BEARER_KINDS,
     CALDAV_KINDS,
@@ -27,6 +28,7 @@ from glovebox.sources import (
     SOURCE_KINDS,
     bridge_problem,
 )
+from glovebox.vcard import parse_cards
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -97,6 +99,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--label", required=True, dest="text", help="1 to 40 letters, digits, ' .-_'"
     )
     contact_commands.add_parser("list", help="list labeled contacts")
+    contact_import = contact_commands.add_parser(
+        "import",
+        help="label contacts from an exported vCard file; shows the plan, writes on confirmation",
+    )
+    contact_import.add_argument("file", type=Path, help="the .vcf file (vCard 3.0 or 4.0)")
+    contact_import.add_argument(
+        "--yes", action="store_true", help="write without asking after showing the plan"
+    )
 
     login = commands.add_parser(
         "o365-login",
@@ -145,7 +155,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) -> int:
+def run(
+    argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO, stdin: TextIO
+) -> int:
     """Run one operator command; the exit status. `serve` is not run here."""
     args = build_parser().parse_args(argv)
     try:
@@ -155,7 +167,7 @@ def run(argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO) -
         if args.command == "account":
             return _account(args, access, out)
         if args.command == "label":
-            return _contact_labels(args, access, out)
+            return _contact_labels(args, access, out, stdin)
         return _token(args, access, out, err)
     except (AccessError, CredentialsError, ConfigError) as error:
         print(f"glovebox: {error}", file=err)
@@ -226,16 +238,48 @@ def _account(args: argparse.Namespace, access: Access, out: TextIO) -> int:
     return 0
 
 
-def _contact_labels(args: argparse.Namespace, access: Access, out: TextIO) -> int:
+def _contact_labels(args: argparse.Namespace, access: Access, out: TextIO, stdin: TextIO) -> int:
     if args.action == "add":
         access.set_contact_label(args.contact, args.text)
         print("labeled it", file=out)
     elif args.action == "remove":
         removed = access.remove_contact_label(args.contact)
         print("took its label away" if removed else "it had no label", file=out)
+    elif args.action == "import":
+        return _import_contact_labels(args, access, out, stdin)
     else:
         for identity, text in access.contact_labels():
             print(f"{identity}\t{text}", file=out)
+    return 0
+
+
+def _import_contact_labels(
+    args: argparse.Namespace, access: Access, out: TextIO, stdin: TextIO
+) -> int:
+    """Show what a vCard file would label and write it only once the operator confirms: the
+    labels are the operator's because the operator chose the file and confirmed the plan."""
+    try:
+        text = args.file.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as error:
+        raise AccessError(f"cannot read {args.file} as a UTF-8 text file: {error}") from None
+    cards = parse_cards(text)
+    if not cards:
+        raise AccessError(f"{args.file} holds no vCard")
+    plan = plan_import(cards, dict(access.contact_labels()))
+    for line in plan.lines():
+        print(line, file=out)
+    changes = plan.changes()
+    if not changes:
+        print("nothing to write", file=out)
+        return 0
+    if not args.yes:
+        out.write(f"write {len(changes)} label(s)? [y/N] ")
+        out.flush()
+        if stdin.readline().strip().lower() not in ("y", "yes"):
+            print("nothing written", file=out)
+            return 1
+    access.set_contact_labels(changes)
+    print(f"wrote {len(changes)} label(s)", file=out)
     return 0
 
 

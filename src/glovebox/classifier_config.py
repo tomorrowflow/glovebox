@@ -38,18 +38,24 @@ MAX_FILE_BYTES = 256 * 1024
 # gateway host and a small instruct model. The operator pulls the model (docs/inference.md).
 DEFAULT_LOCAL_URL = "http://127.0.0.1:11434"
 DEFAULT_LOCAL_MODEL = "llama3.1:8b"
+# The decision model of `inference.decision` when the file names none: the one measured in
+# docs/classification-quality.md, on the same Ollama.
+DEFAULT_DECISION_MODEL = "tev1:4b"
 
 # Bumped when what the gate does with a proposal changes, so old classifications go stale.
 VALIDATION_VERSION = 4
 # Bumped when the prompt or the request sent to a model changes, for the same reason.
 INFERENCE_VERSION = 3
+# The same for the decision model's questions and for the chat model's narrower request after it.
+DECISION_VERSION = 1
 
 
 @dataclass(frozen=True)
 class Endpoint:
-    """An OpenAI-compatible chat completions server: its base URL and the model it is asked
-    for. `key_file` holds the bearer token, for a server that needs one: an external
-    provider, or a local runtime such as oMLX that refuses unauthenticated inference."""
+    """A model server: its base URL and the model it is asked for. For the chat completions
+    of an OpenAI-compatible server, `key_file` holds the bearer token, for a server that needs
+    one: an external provider, or a local runtime such as oMLX that refuses unauthenticated
+    inference. The decision API of Ollama takes none."""
 
     url: str | None
     model: str
@@ -65,7 +71,10 @@ class ClassifierConfig:
     # is unavailable and no model is asked.
     backend: str | None = DEFAULT_BACKEND
     profile: str = ""
-    local: Endpoint = Endpoint(DEFAULT_LOCAL_URL, DEFAULT_LOCAL_MODEL)
+    # The `local` route has a chat model (`local`), a decision model (`decision`) or both. With
+    # both, the decision model decides every item and the chat model only writes out values.
+    local: Endpoint | None = Endpoint(DEFAULT_LOCAL_URL, DEFAULT_LOCAL_MODEL)
+    decision: Endpoint | None = None
     external: Endpoint | None = None
     # The accounts whose text goes to `external`. Every other account stays on `local`.
     external_accounts: frozenset[str] = frozenset()
@@ -88,6 +97,8 @@ class ClassifierConfig:
             # `key_file` is left out on purpose: the key only lets the gate in. The backend's
             # identity is its address and model, and a new key does not change either.
             inference += [INFERENCE_VERSION, endpoint.url, endpoint.model]
+        if route == "local" and self.decision is not None:
+            inference += ["decision", DECISION_VERSION, self.decision.url, self.decision.model]
         document = {
             "version": VALIDATION_VERSION,
             "topics": [[topic.id, topic.name, topic.description] for topic in self.topics],
@@ -109,7 +120,7 @@ class ClassifierConfig:
         in the file, and an address that is held to no rule must not receive it.
         """
         config = self
-        if local_url:
+        if local_url and config.local is not None:
             config = replace(
                 config, local=replace(config.local, url=_base(local_url), key_file=None)
             )
@@ -139,7 +150,9 @@ def parse_classifier_config(document: object) -> ClassifierConfig:
     topics = _topics(section.get("topics", []))
     range_ = _deadline_range(section.get("deadline_range", {}))
     inference = _object(
-        section.get("inference", {}), {"backend", "profile", "local", "external"}, "inference"
+        section.get("inference", {}),
+        {"backend", "profile", "local", "decision", "external"},
+        "inference",
     )
     # Left out means local inference; an explicit null has always meant no classifier.
     backend = inference.get("backend", DEFAULT_BACKEND)
@@ -148,22 +161,51 @@ def parse_classifier_config(document: object) -> ClassifierConfig:
     profile = inference.get("profile", "")
     if not isinstance(profile, str) or (profile and not PROFILE_PATTERN.fullmatch(profile)):
         raise ConfigError("inference.profile must be 1 to 32 of a-z, 0-9, dot, dash, underscore")
-    local = _local(inference.get("local", {}))
+    decision = _decision(inference["decision"]) if "decision" in inference else None
+    local = _chat(inference, decision)
+    if local is None and decision is None:
+        raise ConfigError("inference.local cannot be null without inference.decision")
     external, accounts = _external(inference.get("external"))
-    if backend != "local" and (external is not None or "local" in inference):
-        raise ConfigError("inference.local and inference.external need the local backend")
-    return ClassifierConfig(topics, range_, backend, profile, local, external, accounts)
+    if backend != "local" and (
+        external is not None or decision is not None or "local" in inference
+    ):
+        raise ConfigError(
+            "inference.local, inference.decision and inference.external need the local backend"
+        )
+    return ClassifierConfig(topics, range_, backend, profile, local, decision, external, accounts)
+
+
+def _chat(inference: dict[str, Any], decision: Endpoint | None) -> Endpoint | None:
+    """The chat model of the `local` route, or None when the operator left it out: with a
+    decision model and no `local` section, or with `"local": null`. With neither section it is
+    the default local runtime."""
+    if "local" not in inference:
+        return None if decision is not None else _local({})
+    return None if inference["local"] is None else _local(inference["local"])
+
+
+def _decision(value: object) -> Endpoint:
+    fields = _object(value, {"url", "model"}, "inference.decision")
+    url = _url(fields.get("url", DEFAULT_LOCAL_URL), "inference.decision.url", external=False)
+    model = _local_model(fields.get("model", DEFAULT_DECISION_MODEL), "inference.decision.model")
+    return Endpoint(url, model)
 
 
 def _local(value: object) -> Endpoint:
     fields = _object(value, {"url", "model", "api_key_file"}, "inference.local")
     url = _url(fields.get("url", DEFAULT_LOCAL_URL), "inference.local.url", external=False)
-    model = _model(fields.get("model", DEFAULT_LOCAL_MODEL), "inference.local.model")
+    model = _local_model(fields.get("model", DEFAULT_LOCAL_MODEL), "inference.local.model")
+    return Endpoint(url, model, _key_file(fields, "inference.local"))
+
+
+def _local_model(value: object, what: str) -> str:
+    """A model name for a runtime on this host."""
+    model = _model(value, what)
     if model.lower().endswith("cloud"):
         # A loopback address is not proof of local execution: Ollama forwards a cloud-tagged
         # model (`name:cloud`, `name-cloud`) to its own servers.
-        raise ConfigError("inference.local.model names a cloud model, which does not run here")
-    return Endpoint(url, model, _key_file(fields, "inference.local"))
+        raise ConfigError(f"{what} names a cloud model, which does not run here")
+    return model
 
 
 def _external(value: object) -> tuple[Endpoint | None, frozenset[str]]:

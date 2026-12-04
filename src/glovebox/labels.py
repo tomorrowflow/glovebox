@@ -15,6 +15,7 @@ same digits with the same `+`), and a messenger contact is typed as the ID the s
 
 import hashlib
 import hmac
+import ipaddress
 import re
 import unicodedata
 
@@ -28,6 +29,12 @@ NAME_AND_ADDRESS = re.compile(r"[^<>]*<([^<>]+)>")
 QUOTED_LOCAL_PART = re.compile(r'"((?:[^"\\]|\\.)*)"@(.+)', re.DOTALL)
 ATOM = r"[a-z0-9!#$%&'*+/=?^_`{|}~\x80-\U0010ffff-]+"
 PLAIN_LOCAL_PART = re.compile(rf"{ATOM}(?:\.{ATOM})*")
+# A mail domain name: parts of one or more characters between single dots, none of them a space,
+# an `@` or a character that closes or separates an address. The other kind of domain is an
+# address literal in brackets, `[192.0.2.1]` or `[IPv6:2001:db8::1]` (the text is in lower case).
+DOMAIN_PART = r"[^\s@.,;:<>\"()\[\]\\]+"
+DOMAIN_NAME = re.compile(rf"{DOMAIN_PART}(?:\.{DOMAIN_PART})*")
+ADDRESS_LITERAL = re.compile(r"\[(ipv6:)?([^\[\]]+)\]")
 # A phone number as people write it: digits, with spaces, dots, dashes and brackets between.
 PHONE_NUMBER = re.compile(r"\+?[0-9 ().-]+")
 
@@ -72,6 +79,36 @@ def _canonical_mailbox_spelling(identity: str) -> str:
         return f"{local}@{quoted.group(2)}"
     escaped = re.sub(r'(["\\])', r"\\\1", local)
     return f'"{escaped}"@{quoted.group(2)}'
+
+
+def is_mailbox(identity: str) -> bool:
+    """Whether a canonical identity (`sender_identity`, so in lower case) is a mailbox: a local
+    part (a dot-atom or a quoted string, neither empty) and a domain name of non-empty parts, or
+    a bracketed address literal that holds a real IP address. `sender_identity` spells an
+    identity one way and does not check it, so an opaque ID or a half address passes it; the
+    operator's own `label add` takes it as typed, and a bulk import uses this check to leave out
+    what is plainly no address."""
+    quoted = QUOTED_LOCAL_PART.fullmatch(identity)
+    if quoted is not None:
+        local_part, domain = quoted.groups()
+        return bool(local_part) and _is_domain(domain)
+    local_part, _, domain = identity.rpartition("@")
+    return PLAIN_LOCAL_PART.fullmatch(local_part) is not None and _is_domain(domain)
+
+
+def _is_domain(domain: str) -> bool:
+    """A domain name, or an address literal that holds a real IPv4 address, or an IPv6 address
+    after `IPv6:`."""
+    literal = ADDRESS_LITERAL.fullmatch(domain)
+    if literal is None:
+        return DOMAIN_NAME.fullmatch(domain) is not None
+    tag, text = literal.groups()
+    parse = ipaddress.IPv6Address if tag else ipaddress.IPv4Address
+    try:
+        parse(text)
+    except ValueError:
+        return False
+    return "%" not in text  # a zone ID names an interface on one host, not a mail domain
 
 
 def contact_identity(text: str) -> str | None:
