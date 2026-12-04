@@ -20,7 +20,7 @@ from pathlib import Path
 
 from glovebox import db
 from glovebox.db import MINT_ATTEMPTS, new_handle
-from glovebox.formats import MAX_ACCOUNTS, MINUTE_FORMAT, is_label
+from glovebox.formats import LABEL_RULE, MAX_ACCOUNTS, MINUTE_FORMAT, is_label
 from glovebox.labels import contact_digest, contact_identity, normalized_label
 from glovebox.sources import CREDENTIALS_REQUIRED, SOURCE_KINDS
 
@@ -154,15 +154,20 @@ class Access:
         The gate matches the contact to a sender by the identity in its canonical spelling
         (`labels.contact_identity`), and never by anything the sender wrote about themselves.
         """
-        stored = _checked_label(label)
-        identity = _checked_contact(contact)
+        self.set_contact_labels([(contact, label)])
+
+    def set_contact_labels(self, labels: Sequence[tuple[str, str]]) -> None:
+        """Label each (contact, label) pair as `set_contact_label` does, in one transaction:
+        a pair that is refused leaves every other one unwritten."""
+        checked = [(_checked_contact(contact), _checked_label(label)) for contact, label in labels]
         with db.transaction(self._path) as database:
-            digest = contact_digest(db.meta_key(database, "handle_key"), identity)
-            database.execute(
-                "insert into contact_labels (identity, digest, label) values (?, ?, ?)"
-                " on conflict (identity) do update set label = excluded.label",
-                (identity, digest, stored),
-            )
+            key = db.meta_key(database, "handle_key")
+            for identity, stored in checked:
+                database.execute(
+                    "insert into contact_labels (identity, digest, label) values (?, ?, ?)"
+                    " on conflict (identity) do update set label = excluded.label",
+                    (identity, contact_digest(key, identity), stored),
+                )
 
     def remove_contact_label(self, contact: str) -> bool:
         """Take a contact's label away; True if it had one."""
@@ -414,10 +419,7 @@ def _checked_label(text: str) -> str:
     """The label as it is stored: in normal form C, after the check."""
     label = normalized_label(text)
     if not is_label(label):
-        raise AccessError(
-            "a label is 1 to 40 letters, digits, spaces, '.', '_', '-' or \"'\", "
-            "and does not start or end with a space"
-        )
+        raise AccessError(LABEL_RULE)
     return label
 
 

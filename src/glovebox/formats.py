@@ -38,6 +38,10 @@ MAX_TOPICS = 32
 LABEL_MAX_LENGTH = 40
 LABEL_PATTERN = r"^\S(.*\S)?$"
 LABEL_PUNCTUATION = " '._-"
+LABEL_RULE = (
+    "a label is 1 to 40 letters, digits, spaces, '.', '_', '-' or \"'\", "
+    "and does not start or end with a space"
+)
 
 
 def is_label(text: str) -> bool:

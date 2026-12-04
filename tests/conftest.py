@@ -67,11 +67,14 @@ def clean_environment(db: Path, **extra: str) -> dict[str, str]:
     return env
 
 
-def operator(db: Path, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
-    """Run the operator's command line against `db`, as the operator would."""
+def operator(
+    db: Path, *args: str, stdin: str | None = None, **extra: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the operator's command line against `db`, as the operator would, typing `stdin`."""
     return subprocess.run(
         [sys.executable, "-m", "glovebox", *args],
         env=clean_environment(db, **extra),
+        input=stdin,
         capture_output=True,
         text=True,
         timeout=60,

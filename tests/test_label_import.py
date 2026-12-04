@@ -1,0 +1,309 @@
+"""Importing contact labels from an exported vCard address book (GLB-1.47).
+
+The operator runs `glovebox label import FILE.vcf` on the gate host: the command shows what it
+would write, and writes only when the operator confirms. These tests drive the command line as
+the operator does and read the result back with `label list`. All names, addresses and numbers
+are fictional.
+"""
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from glovebox.access import Access, AccessError
+from tests.conftest import operator
+from tests.test_labels import JURGEN, labelled
+
+# A fictional address book as iCloud's "Export vCard" writes it: one file, both versions, lines
+# folded at 75 octets, commas escaped, groups on properties, a photo that is read past.
+ADDRESS_BOOK = [
+    "BEGIN:VCARD",
+    "VERSION:3.0",
+    "N:Aaltonen;Ella;;;",
+    "FN:Ella Aal",
+    " tonen",
+    "EMAIL;type=INTERNET;type=HOME;type=pref:Ella@Example.test",
+    "EMAIL;type=INTERNET;type=WORK:ella.work@example.test",
+    "TEL;type=CELL;type=VOICE;type=pref:+49 170 1234567",
+    "TEL;type=HOME:+49 (0) 30 1234567",
+    "PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQ",
+    " AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "VERSION:4.0",
+    f"FN:{JURGEN} Müller",
+    "item1.EMAIL;TYPE=work:juergen@example.test",
+    "TEL;VALUE=uri;TYPE=cell:tel:+49-170-7654321;ext=12",
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "VERSION:3.0",
+    "FN:Meyer\\, Anna",
+    "EMAIL:anna@example.test",
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "VERSION:4.0",
+    "N:Berg;Tom;;;",
+    "EMAIL:tom@example.test",
+    "TEL:0170 5551234",
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "VERSION:3.0",
+    "FN:Nina Kurz",
+    "TEL:030 123456",
+    "END:VCARD",
+    "BEGIN:VCARD",
+    "VERSION:3.0",
+    "FN:Otto Quiet",
+    "NOTE:no way to reach him",
+    "END:VCARD",
+]
+
+
+def card_file(tmp_path: Path, *lines: str) -> Path:
+    path = tmp_path / "contacts.vcf"
+    path.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    return path
+
+
+def test_the_plan_is_shown_first_and_nothing_is_written_until_the_operator_confirms(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "glovebox.db"
+    contacts = card_file(
+        tmp_path,
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        "FN:Ella Aaltonen",
+        "EMAIL:Ella@Example.test",
+        "END:VCARD",
+    )
+
+    declined = operator(db, "label", "import", str(contacts), stdin="n\n")
+    assert declined.returncode == 1
+    assert declined.stdout.splitlines()[0] == "ella@example.test\tElla Aaltonen\tnew"
+    assert operator(db, "label", "list").stdout == ""
+
+    confirmed = operator(db, "label", "import", str(contacts), stdin="y\n")
+    assert confirmed.returncode == 0, confirmed.stderr
+    assert confirmed.stdout.splitlines()[0] == "ella@example.test\tElla Aaltonen\tnew"
+    assert operator(db, "label", "list").stdout == "ella@example.test\tElla Aaltonen\n"
+
+
+def test_a_multi_card_address_book_is_planned_card_by_card_and_written_on_confirmation(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "glovebox.db"
+    labelled(db, "label", "add", "--contact", "ella.work@example.test", "--label", "Boss")
+    labelled(db, "label", "add", "--contact", "juergen@example.test", "--label", f"{JURGEN} Müller")
+    labelled(db, "label", "add", "--contact", "someone@example.test", "--label", "Someone")
+    contacts = card_file(tmp_path, *ADDRESS_BOOK)
+
+    shown = operator(db, "label", "import", str(contacts), stdin="y\n")
+
+    assert shown.returncode == 0, shown.stderr
+    assert shown.stdout.splitlines() == [
+        "+491701234567\tElla Aaltonen\tnew",
+        "+491707654321\tJürgen Müller\tnew",
+        "+49301234567\tElla Aaltonen\tnew",
+        "ella.work@example.test\tElla Aaltonen\trelabel (Boss → Ella Aaltonen)",
+        "ella@example.test\tElla Aaltonen\tnew",
+        f"juergen@example.test\t{JURGEN} Müller\tsame",
+        "tom@example.test\tTom Berg\tnew",
+        "",
+        "skipped:",
+        '  card 3 "Meyer, Anna": the name is not a valid label (a label is 1 to 40 letters, '
+        "digits, spaces, '.', '_', '-' or \"'\", and does not start or end with a space); "
+        "label the contact with `label add`",
+        '  card 4 "Tom Berg": the number has no country code (+...), and none is guessed: '
+        "0170 5551234",
+        '  card 5 "Nina Kurz": the number has no country code (+...), and none is guessed: '
+        "030 123456",
+        '  card 6 "Otto Quiet": no usable address or number',
+        "write 6 label(s)? [y/N] wrote 6 label(s)",
+    ]
+    assert operator(db, "label", "list").stdout.splitlines() == [
+        "+491701234567\tElla Aaltonen",
+        "+491707654321\tJürgen Müller",
+        "+49301234567\tElla Aaltonen",
+        "ella.work@example.test\tElla Aaltonen",
+        "ella@example.test\tElla Aaltonen",
+        f"juergen@example.test\t{JURGEN} Müller",
+        "someone@example.test\tSomeone",  # a label the file does not mention is never removed
+        "tom@example.test\tTom Berg",
+    ]
+
+
+def test_yes_writes_without_asking_and_no_answer_writes_nothing(tmp_path: Path) -> None:
+    db = tmp_path / "glovebox.db"
+    contacts = card_file(
+        tmp_path, "BEGIN:VCARD", "VERSION:4.0", "FN:Ella", "EMAIL:ella@example.test", "END:VCARD"
+    )
+
+    for typed in ("", "\n", "no\n", "yes please\n"):
+        refused = operator(db, "label", "import", str(contacts), stdin=typed)
+        assert refused.returncode == 1, typed
+        assert refused.stdout.endswith("write 1 label(s)? [y/N] nothing written\n"), typed
+    assert operator(db, "label", "list").stdout == ""
+
+    assert operator(db, "label", "import", str(contacts), "--yes").stdout.splitlines() == [
+        "ella@example.test\tElla\tnew",
+        "wrote 1 label(s)",
+    ]
+    assert operator(db, "label", "list").stdout == "ella@example.test\tElla\n"
+    again = operator(db, "label", "import", str(contacts), "--yes")
+    assert again.returncode == 0
+    assert again.stdout.splitlines() == ["ella@example.test\tElla\tsame", "nothing to write"]
+
+
+def test_a_card_that_cannot_be_read_with_confidence_is_skipped_and_the_rest_is_read(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "glovebox.db"
+    contacts = card_file(
+        tmp_path,
+        "BEGIN:VCARD",
+        "VERSION:2.1",
+        "FN:Old Format",
+        "EMAIL:old@example.test",
+        "END:VCARD",
+        "BEGIN:VCARD",
+        "FN:No Version",
+        "EMAIL:none@example.test",
+        "END:VCARD",
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        "FN:Cut Off",
+        "EMAIL:cut@example.te",  # the file ends here: this may be half an address
+    )
+
+    result = operator(db, "label", "import", str(contacts), stdin="")
+
+    assert result.stdout.splitlines() == [
+        "",
+        "skipped:",
+        "  card 1: the vCard version is not 3.0 or 4.0",
+        "  card 2: the vCard version is not 3.0 or 4.0",
+        "  card 3: the card has no END:VCARD line",
+        "nothing to write",
+    ]
+    assert operator(db, "label", "list").stdout == ""
+
+
+def test_an_address_or_number_in_cards_with_different_names_is_labeled_for_none_of_them(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "glovebox.db"
+    contacts = card_file(
+        tmp_path,
+        "BEGIN:VCARD", "VERSION:3.0", "FN:Mom", "TEL:+49 30 1234567", "EMAIL:home@example.test",
+        "EMAIL:mom@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", "FN:Dad", "TEL:+49301234567", "EMAIL:home@example.test",
+        "EMAIL:dad@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", "FN:Mom", "EMAIL:MOM@example.test", "END:VCARD",
+    )  # fmt: skip
+
+    result = operator(db, "label", "import", str(contacts), "--yes")
+
+    assert result.stdout.splitlines() == [
+        "dad@example.test\tDad\tnew",
+        "mom@example.test\tMom\tnew",
+        "",
+        "skipped:",
+        '  card 1 "Mom": +49301234567 is also in a card with another name',
+        '  card 2 "Dad": +49301234567 is also in a card with another name',
+        '  card 1 "Mom": home@example.test is also in a card with another name',
+        '  card 2 "Dad": home@example.test is also in a card with another name',
+        "wrote 2 label(s)",
+    ]
+
+
+def test_values_that_are_no_address_or_number_are_skipped_with_the_value_shown_safely(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "glovebox.db"
+    contacts = card_file(
+        tmp_path,
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        "FN:Ella",
+        "EMAIL:not an address",
+        "EMAIL:mailto:ella@example.test",
+        "TEL:call me\x1b[31m",
+        "TEL:+12",
+        "TEL:+0049301234567",
+        "END:VCARD",
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        "FN:Evil\x1b[2J",
+        "EMAIL:evil@example.test",
+        "END:VCARD",
+    )
+
+    result = operator(db, "label", "import", str(contacts), "--yes")
+
+    assert "\x1b" not in result.stdout
+    assert result.stdout.splitlines()[:2] == ["ella@example.test\tElla\tnew", ""]
+    skipped = result.stdout.splitlines()[3:-1]
+    assert skipped == [
+        '  card 1 "Ella": not a usable email address: not an address',
+        '  card 1 "Ella": not a usable phone number: call me\\x1b[31m',
+        '  card 1 "Ella": not a usable phone number: +12',
+        '  card 1 "Ella": not a usable phone number: +0049301234567',
+        '  card 2 "Evil\\x1b[2J": the name is not a valid label (a label is 1 to 40 letters, '
+        "digits, spaces, '.', '_', '-' or \"'\", and does not start or end with a space); "
+        "label the contact with `label add`",
+    ]
+
+
+def test_a_name_longer_than_a_label_is_skipped_and_forty_characters_are_kept(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "glovebox.db"
+    contacts = card_file(
+        tmp_path,
+        "BEGIN:VCARD", "VERSION:3.0", f"FN:{'a' * 41}", "EMAIL:long@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", f"FN:{'b' * 40}", "EMAIL:fits@example.test", "END:VCARD",
+    )  # fmt: skip
+
+    operator(db, "label", "import", str(contacts), "--yes")
+
+    assert operator(db, "label", "list").stdout == f"fits@example.test\t{'b' * 40}\n"
+
+
+def test_a_file_that_is_no_address_book_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
+    db = tmp_path / "glovebox.db"
+    text = tmp_path / "notes.txt"
+    text.write_text("FN:Ella\nEMAIL:ella@example.test\n", encoding="utf-8")
+    binary = tmp_path / "photo.jpg"
+    binary.write_bytes(b"\xff\xd8\xff\xe0")
+
+    for path in (text, binary, tmp_path / "missing.vcf"):
+        result = operator(db, "label", "import", str(path), "--yes")
+        assert result.returncode == 1, path
+        assert result.stdout == "", path
+        assert result.stderr.startswith("glovebox: "), path
+    assert operator(db, "label", "list").stdout == ""
+
+
+def test_a_byte_order_mark_and_old_line_endings_do_not_hide_a_card(tmp_path: Path) -> None:
+    db = tmp_path / "glovebox.db"
+    contacts = tmp_path / "contacts.vcf"
+    contacts.write_bytes(
+        b"\xef\xbb\xbfBEGIN:VCARD\rVERSION:3.0\rFN:Ella\rEMAIL:ella@example.test\rEND:VCARD\r"
+    )
+
+    operator(db, "label", "import", str(contacts), "--yes")
+
+    assert operator(db, "label", "list").stdout == "ella@example.test\tElla\n"
+
+
+def test_a_batch_with_one_refused_label_writes_none_of_it(tmp_path: Path) -> None:
+    db = tmp_path / "glovebox.db"
+    access = Access(db)
+
+    with pytest.raises(AccessError):
+        access.set_contact_labels([("ella@example.test", "Ella"), ("tom@example.test", "")])
+
+    with sqlite3.connect(db) as database:
+        assert database.execute("select count(*) from contact_labels").fetchone() == (0,)
