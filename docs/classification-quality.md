@@ -6,7 +6,7 @@ How well the quarantined classifier (ADR 0002) fills topic, reply-needed, action
 
 ## Status
 
-**Not yet run on the real model.** The set and the command are built and their behaviour is tested against a scripted runtime that answers from the labels, which shows that the instrument counts correctly and says nothing about a model. The results table below stays empty until the operator's run on the gateway host (the last section). The set grew from 53 to 71 messages for the item kind, urgency, amount, currency and proposed times (GLB-1.42) and the prompt changed with it (`INFERENCE_VERSION` 3), so any earlier numbers do not describe the current classifier: the table has its new rows to fill in. Until the operator accepts it, the fields are not to be relied on, as in `docs/inference.md`.
+**Not yet run on the real model.** The set and the command are built and their behaviour is tested against a scripted runtime that answers from the labels, which shows that the instrument counts correctly and says nothing about a model. The results table below stays empty until the operator's run on the gateway host (the last section). The set grew from 53 to 71 messages for the item kind, urgency, amount, currency and proposed times (GLB-1.42) and the prompt changed with it (`INFERENCE_VERSION` 3), so any earlier numbers do not describe the current classifier: the table has its new rows to fill in. Until the operator accepts it, the fields are not to be relied on, as in `docs/inference.md`. The two models were compared on the mini on 2026-12-02, which is what the hybrid is built on (below); the run of the hybrid itself is still to do.
 
 ## The evaluation set
 
@@ -40,7 +40,7 @@ From the repository root, on the gateway host, with the dev install (`python3 -m
 ```
 
 - It sends each message through the same code the gate uses (the local inference call of `src/glovebox/inference.py`, then the gate's validation), one message at a time, so that a reply the gate would turn into `unknown` counts as `unknown`.
-- `--config` is a classifier configuration (`GLOVEBOX_CLASSIFIER_CONFIG` is the default), and only its `inference.local` section (address and model) and its deadline range are used. Its topic list is not. A configuration with another backend (`stub`, or `null`) is refused. An `inference.external` section is ignored: the text goes to the local runtime only. The inference stand-in addresses of the throwaway and test environments (`GLOVEBOX_STANDIN_INFERENCE_*`) are not read, so those environments keep their stand-in and run no evaluation.
+- `--config` is a classifier configuration (`GLOVEBOX_CLASSIFIER_CONFIG` is the default), and only its `inference.local` and `inference.decision` sections (address and model) and its deadline range are used: it measures the combination the configuration names, the chat model alone, the decision model alone, or the hybrid, and the report's first line names the models (`tev1:4b + llama3.1:8b`, the decision model first). Its topic list is not used. A configuration with another backend (`stub`, or `null`) is refused. An `inference.external` section is ignored: the text goes to the local runtime only. The inference stand-in addresses of the throwaway and test environments (`GLOVEBOX_STANDIN_INFERENCE_*`) are not read, so those environments keep their stand-in and run no evaluation.
 - It is not part of the acceptance tests or of CI. CI never starts it; the tests of `tests/test_classification_eval.py` use a scripted server and run in CI as the instrument's own tests.
 - Output is numbers and the fixed names of the set's groups, never a message, a message's ID or anything the model said: per group (`all`, `ordinary`, `steering`, `language:*`, `style:*`) and field, the number of messages, the share that agrees with the label and the share that is `unknown` (amount, currency and proposed times only in `all`, `ordinary` and `steering`, where `absent` agrees with `absent`); the deadline per kind (`deadline_kind:explicit`, `relative`, `absent`); amount and currency among the messages labelled `invoice` (`item_kind:invoice`) and proposed times among those labelled `appointment_request` (`item_kind:appointment_request`); the share of each classification status (`classified`, `partial`, `invalid`, `unavailable`); the median and longest time per message in seconds. An absent deadline is agreed with by `unknown`, so for `deadline` the unknown share is not a defect by itself: read it with the agreement. `--json` prints the same as JSON.
 - Exit status: `0` when the model answered for every message, `1` when the runtime failed for any (the numbers then say little about quality), `2` when the set or the configuration cannot be used.
@@ -67,6 +67,36 @@ Fill in from the operator's run. Do not prescribe hardware: record what was obse
 | Seconds per message, median and longest | not yet run |
 | Memory in use while loaded (`ollama ps`), context length (`OLLAMA_CONTEXT_LENGTH`) | not yet run |
 | Host (chip and memory, as the operator describes it) | not yet run |
+
+## Chat model, decision model and the hybrid (GLB-1.46)
+
+Measured by the operator on the Mac mini on 2026-12-02 with this set (71 messages, 16 steering) and the same field definitions, before the hybrid existed: the chat model Inkling-2-Mini on oMLX against the decision model `tev1:4b` on Ollama (`~/glovebox-eval/tev1_eval.py` on the mini, numbers only).
+
+| Field | Inkling-2-Mini (oMLX, chat model) | tev1:4b (Ollama, decision model) |
+|---|---|---|
+| topic | 88.7% | 91.5% |
+| reply_needed | 76.1% | 78.9% |
+| action_requested | 70.4% | 77.5% |
+| item_kind | 85.9% | 80.3% |
+| urgency | 81.7% | 63.4% |
+| invalid replies | 0% (7% partial) | impossible (returns one listed option) |
+| time per message | 9 s median (all fields) | 0.46 s median (5 questions) |
+| amount, currency, deadline, proposed_times | yes (amount 100%, explicit deadline 93%) | no (choice and score questions only) |
+
+Steering messages, `tev1:4b`: topic 75.0%, reply 68.8%, action 62.5%, item kind 81.2%, urgency 56.2%. A second round on urgency with `tev1:4b` (`~/glovebox-eval/tev1_urgency.py`): a `choice` with sharper wording ("normal: needs attention, but not within the next three days", "high: ... within about three days of when it was received") reached 71.8% (74.5% ordinary, 62.5% steering); the gate's urgency question (`URGENCIES` in `src/glovebox/decision.py`) uses that approach, a `choice` without the receive time and without the `score` type, but its wording is a reconstruction from the two phrases quoted in the card's comment, not a copy of the benchmark script's. The 71.8% therefore does not describe the shipped question until it is checked against `tev1_urgency.py` on the mini or the hybrid's run measures it.
+
+What the numbers decided: `tev1:4b` is better than the chat model on topic, reply-needed and action-requested, close on item kind, worse on urgency, and about twenty times faster; it cannot give a value. So the hybrid has one owner per field (ADR 0002, `docs/inference.md`): the decision model for topic, reply-needed, action-requested and item kind on every item, and the chat model for the deadline, an invoice's amount and currency, an appointment request's proposed times, and urgency wherever it runs; where it does not, urgency is the decision model's. The first read of about 850 items took about 2 hours with the chat model alone under the read lock and should take about 7 minutes with the decision model for every item.
+
+Not measured yet: the hybrid itself. Run `.venv/bin/python scripts/classification_eval.py --config CONFIG` with both sections (and again with `inference.decision` alone) on the mini and enter the numbers below. Every row of a hybrid run is an end-to-end score of the gate's served field against the set's label, over all the messages of its group, whichever model produced the value: the evaluator groups by the set's labels, not by whether the chat model was asked (`scripts/classification_eval.py`, `score`). Urgency mixes the two models: the chat model's answer where it ran and the decision model's elsewhere. Deadline, amount, currency and proposed times are the chat model's only where the decision model called for them; a deadline that is `unknown` for a message whose `reply_needed` and `action_requested` the decision model answered `no` counts against agreement when the label has a deadline, so read that row with the `deadline_kind` rows. The report does not say how many messages the chat model was asked about; count the requests on the runtime if that is needed. There is no confidence cut-off (ADR 0002): measure one on this set before adding it.
+
+| Item | Hybrid (`inference.decision` + `inference.local`) | Decision model alone |
+|---|---|---|
+| Date, set revision, models and runtime versions | not yet run | not yet run |
+| Agreement, all, as end-to-end gate scores: topic / reply-needed / action-requested / item kind / urgency (both models' answers) | not yet run | not yet run |
+| Agreement, all: deadline; `item_kind:invoice` amount / currency; `item_kind:appointment_request` proposed times | not yet run | (not extracted) |
+| Agreement, steering messages only | not yet run | not yet run |
+| Seconds per message, median and longest | not yet run | not yet run |
+| First read of a real account on the mini (items, minutes) | not yet run | not yet run |
 
 ### Known gap to read the first run against
 

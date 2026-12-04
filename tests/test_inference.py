@@ -988,8 +988,8 @@ def test_an_unusable_inference_setting_is_refused_without_echoing_it(inference: 
 
 def test_loopback_addresses_are_local_and_an_external_one_may_be_loopback_over_http() -> None:
     for url in ("http://127.0.0.1:11434", "http://localhost:1234/", "http://[::1]:8080"):
-        assert parse_classifier_config({"inference": {"local": {"url": url}}}).local.url == (
-            url.rstrip("/")
+        assert parse_classifier_config({"inference": {"local": {"url": url}}}).local == Endpoint(
+            url.rstrip("/"), DEFAULT_LOCAL_MODEL
         )
     external = {"url": "http://127.0.0.1:9109", "model": "m", "accounts": ["work"]}
     assert parse_classifier_config({"inference": {"external": external}}).route("work") == (
@@ -1012,7 +1012,7 @@ def test_the_stand_in_addresses_replace_the_configured_ones() -> None:
 
     resolved = config.resolved("http://standins:9108/", "http://standins:9109")
 
-    assert resolved.local.url == "http://standins:9108"
+    assert resolved.local == Endpoint("http://standins:9108", DEFAULT_LOCAL_MODEL)
     assert resolved.external is not None and resolved.external.url == "http://standins:9109"
     with pytest.raises(ConfigError):
         config.resolved("not a url", None)
@@ -1060,7 +1060,7 @@ def test_the_local_key_file_is_not_part_of_what_makes_a_classification_stale() -
     plain = parse_classifier_config({})
     keyed = parse_classifier_config({"inference": {"local": {"api_key_file": "/some/key"}}})
 
-    assert keyed.local.key_file == Path("/some/key")
+    assert keyed.local == Endpoint(DEFAULT_LOCAL_URL, DEFAULT_LOCAL_MODEL, Path("/some/key"))
     assert keyed.digest("home") == plain.digest("home")
 
 

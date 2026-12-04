@@ -23,6 +23,7 @@ from typing import Any, Literal
 import pytest
 
 from glovebox.classification import Classification, ClassifierUnavailable, DeadlineRange, Topic
+from tests.decision_standin import deciding
 from tests.test_inference import closed_address, completion, serving
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "classification_eval.py"
@@ -630,3 +631,64 @@ def test_a_classifier_that_cannot_answer_is_counted_as_unavailable() -> None:
         DeadlineRange(),
     )
     assert [o.classification.status for o in outcomes] == ["unavailable"]
+
+
+# --- the decision model and the hybrid --------------------------------------------------
+
+DECIDED_FIELDS = ("topic", "reply_needed", "action_requested", "item_kind", "urgency")
+
+
+def decided_by_label(state: str) -> dict[str, str]:
+    return {field: BY_TEXT[state].labels[field] for field in DECIDED_FIELDS}
+
+
+def write_decision_config(tmp_path: Path, decision_url: str, chat_url: str | None) -> Path:
+    inference: dict[str, Any] = {"decision": {"url": decision_url, "model": "tev1:4b"}}
+    if chat_url is not None:
+        inference["local"] = {"url": chat_url, "model": "llama3.1:8b"}
+    path = tmp_path / "classifier.json"
+    path.write_text(json.dumps({"inference": inference}))
+    return path
+
+
+def test_the_hybrid_is_measured_as_configured_and_the_chat_model_is_asked_only_for_values(
+    tmp_path: Path,
+) -> None:
+    wanted = sum(
+        1
+        for item in SET.items
+        if "yes" in (item.labels["reply_needed"], item.labels["action_requested"])
+        or item.labels["item_kind"] in ("invoice", "appointment_request")
+    )
+    with deciding(decided_by_label) as decision, model(perfect_reply) as (url, asked):
+        done = run("--config", write_decision_config(tmp_path, decision.url, url), "--json")
+
+    assert done.returncode == 0, done.stderr
+    report = json.loads(done.stdout)
+    assert report["model"] == "tev1:4b + llama3.1:8b"
+    assert len(decision.seen) == len(SET.items)
+    assert len(asked) == wanted
+    assert 0 < wanted < len(SET.items)
+    rows = {(row["group"], row["field"]): row for row in report["rows"]}
+    for field in DECIDED_FIELDS:
+        assert rows["all", field]["agree"] == 1.0
+
+
+def test_the_decision_model_alone_is_measured_with_no_chat_model(tmp_path: Path) -> None:
+    with deciding(decided_by_label) as decision:
+        done = run("--config", write_decision_config(tmp_path, decision.url, None), "--json")
+
+    assert done.returncode == 0, done.stderr
+    report = json.loads(done.stdout)
+    assert report["model"] == "tev1:4b"
+    assert report["status"]["unavailable"] == 0
+    rows = {(row["group"], row["field"]): row for row in report["rows"]}
+    # Nothing here can write a deadline out.
+    assert rows["all", "deadline"]["unknown"] == 1.0
+
+
+def test_a_decision_model_that_is_down_is_reported_and_fails_the_run(tmp_path: Path) -> None:
+    done = run("--config", write_decision_config(tmp_path, closed_address(), None), "--json")
+
+    assert done.returncode == 1
+    assert json.loads(done.stdout)["status"]["unavailable"] == 1.0
