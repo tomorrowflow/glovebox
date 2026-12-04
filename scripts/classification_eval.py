@@ -2,9 +2,10 @@
 """Measure how well the real local model fills the semantic fields (tickets 21 and GLB-1.42).
 
 It runs the labelled, fictional evaluation set (`fixtures/classification_eval.json`)
-through the same classifier code the gate uses: the local inference call of
-`glovebox.inference`, then the gate's own validation. It reports, as numbers only, how often
-each field agrees with the set's label and how often it is `unknown`, for all messages, for
+through the same classifier code the gate uses: the local classifier the configuration names
+(the chat model of `inference.local`, the decision model of `inference.decision`, or both as
+the hybrid of `glovebox.hybrid`), then the gate's own validation. It reports, as numbers only,
+how often each field agrees with the set's label and how often it is `unknown`, for all messages, for
 the ordinary and the steering ones, per language and per style, for the deadline by kind,
 and for the amount, currency and proposed times among the messages of their own item kind.
 Nothing of a message or of the model's reply is printed, logged or kept.
@@ -63,7 +64,7 @@ from glovebox.formats import (
     TOPIC_ID_PATTERN,
     TOPIC_OTHER,
 )
-from glovebox.inference import InferenceClassifier
+from glovebox.hybrid import local_classifier
 from glovebox.sources import chat_text_of, text_of
 
 REPO = Path(__file__).resolve().parent.parent
@@ -458,6 +459,13 @@ def local_endpoint(config_path: Path | None) -> ClassifierConfig:
     return config
 
 
+def model_label(config: ClassifierConfig) -> str:
+    """The models the run asks, the decision model first: `tev1:4b + llama3.1:8b` for the hybrid."""
+    return " + ".join(
+        endpoint.model for endpoint in (config.decision, config.local) if endpoint is not None
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Measure the classifier on the evaluation set.")
     parser.add_argument("--set", type=Path, default=DEFAULT_SET, help="the evaluation set")
@@ -485,12 +493,12 @@ def main() -> int:
 
     outcomes = evaluate(
         eval_set,
-        InferenceClassifier(config.local, "local"),
+        local_classifier(config),
         config.deadline_range,
         progress=progress,
     )
     print(file=sys.stderr)
-    report = summary(outcomes, config.local.model)
+    report = summary(outcomes, model_label(config))
     print(json.dumps(report, indent=2) if arguments.json else "\n".join(render(report)))
     return 1 if report["status"]["unavailable"] else 0
 

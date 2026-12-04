@@ -7,7 +7,7 @@ says nothing about a real decision model's quality.
 
 import json
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -34,20 +34,25 @@ def reply(answers: Mapping[str, object], model: str = "tev1:4b") -> bytes:
     ).encode()
 
 
-class DecisionStandin(ThreadingHTTPServer):
-    """Answers every request with `answers`, and keeps what it was sent in `seen`."""
+Answers = Mapping[str, object] | Callable[[str], Mapping[str, object]]
 
-    def __init__(self, answers: Mapping[str, object]) -> None:
+
+class DecisionStandin(ThreadingHTTPServer):
+    """Answers every request with `answers` (or, for a function, with what it returns for the
+    request's `state`), and keeps what it was sent in `seen`."""
+
+    def __init__(self, answers: Answers) -> None:
         self.seen: list[dict[str, Any]] = []
         self.headers_seen: list[Mapping[str, str]] = []
         seen, headers_seen = self.seen, self.headers_seen
-        body = reply(answers)
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
                 request = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                seen.append({"path": self.path, "body": json.loads(request)})
+                document = json.loads(request)
+                seen.append({"path": self.path, "body": document})
                 headers_seen.append(dict(self.headers.items()))
+                body = reply(answers(document["state"]) if callable(answers) else answers)
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -68,7 +73,7 @@ class DecisionStandin(ThreadingHTTPServer):
 
 
 @contextmanager
-def deciding(answers: Mapping[str, object]) -> Iterator[DecisionStandin]:
+def deciding(answers: Answers) -> Iterator[DecisionStandin]:
     server = DecisionStandin(answers)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
