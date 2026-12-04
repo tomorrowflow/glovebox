@@ -6,8 +6,9 @@ through the same classifier code the gate uses: the local classifier the configu
 (the chat model of `inference.local`, the decision model of `inference.decision`, or both as
 the hybrid of `glovebox.hybrid`), then the gate's own validation. It reports, as numbers only,
 how often each field agrees with the set's label and how often it is `unknown`, for all
-messages, for the ordinary and the steering ones, per language and per style, for the deadline by kind,
-and for the amount, currency and proposed times among the messages of their own item kind.
+messages, for the ordinary and the steering ones, per language and per style, for the
+deadline by kind, and for the amount, currency and proposed times among the messages of their
+own item kind.
 Nothing of a message or of the model's reply is printed, logged or kept.
 
 It is not a test and not part of CI. It asks the local runtime only: a classifier
