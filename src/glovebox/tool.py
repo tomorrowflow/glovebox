@@ -381,6 +381,7 @@ class ReadTool:
             fetched, failed = self._read_accounts(
                 selected, lambda account: self._fetch_mailbox(account, now)
             )
+            waiting = 0
             for account, mailbox in fetched:
                 # A read never classifies: an item keeps what is stored for its text and the
                 # account's classifier configuration (its own inference settings are part of
@@ -389,11 +390,13 @@ class ReadTool:
                 config_digest = self._config.digest(account.name)
                 answers = self._classifier_for(account.name).answers
                 prepared = self._store.prepare_mailbox(account.handle, mailbox, now)
-                waiting = self._store.commit_mailbox(
+                waiting += self._store.commit_mailbox(
                     account.kind, prepared, config_digest, now, PENDING if answers else UNAVAILABLE
                 )
-                if waiting:
-                    self._background.wake()
+            if waiting:
+                # Once every account of the read is stored, so that the newest item of all of
+                # them is the first one classified.
+                self._background.wake()
             for account, status in failed:
                 self._store.mark_unsynced(account.handle, account.kind, status)
             handles = [account.handle for account in selected]

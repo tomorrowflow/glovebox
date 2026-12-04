@@ -129,12 +129,17 @@ class BackgroundClassifier:
             if account.handle in unreadable or not classifier.answers:
                 continue
             config_digest = self._config.digest(account.name)
-            for waiting in self._store.waiting_items(account.handle, config_digest):
-                if (waiting.item_handle, waiting.content_digest) in tried:
-                    continue
-                if newest is None or waiting.received > newest.waiting.received:
-                    newest = _Next(account, config_digest, classifier, waiting)
-                break
+            # The account's items come newest first: its candidate is the first one not tried.
+            candidate = next(
+                (
+                    waiting
+                    for waiting in self._store.waiting_items(account.handle, config_digest)
+                    if (waiting.item_handle, waiting.content_digest) not in tried
+                ),
+                None,
+            )
+            if candidate and (newest is None or candidate.received > newest.waiting.received):
+                newest = _Next(account, config_digest, classifier, candidate)
         return newest
 
     def _classify(

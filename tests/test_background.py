@@ -198,9 +198,9 @@ def test_items_the_classifier_could_not_answer_are_asked_again_after_the_retry_w
         store,
         access,
         lambda: now,
-        lambda name: classifier,
+        lambda _name: classifier,
         config,
-        lambda account, now: source,
+        lambda _account, _now: source,
         threading.Lock(),
         retry=timedelta(seconds=0.05),
     )
@@ -343,6 +343,41 @@ async def test_an_item_edited_while_another_is_classified_is_classified_with_its
     assert [recorded["text_sha256"] for recorded in setup.calls()] == [
         digest(text_of("m3", "body-three")),
         digest(text_of("m2", "body-two-edited")),
+        digest(text_of("m1", "body-one")),
+    ]
+    assert [served(item) for item in items] == [{**GOOD_SERVED, "status": "classified"}] * 3
+
+
+@pytest.mark.anyio
+async def test_an_item_edited_while_it_is_classified_is_asked_again_with_its_new_text(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    setup.rule("body", GOOD, delay=1.0)
+    fixture = three_items(tmp_path)
+
+    with start_gate(mail_fixture=fixture, extra_env=setup.env()) as gate:
+        async with agent_client(gate) as client:
+            await list_now(client)
+            while not setup.calls():
+                await anyio.sleep(0.05)
+            # m3 is the item in flight: its answer is for a text that is no longer there.
+            write_fixture(
+                fixture,
+                mailbox(
+                    message("m1", "body-one", 1),
+                    message("m2", "body-two", 2),
+                    message("m3", "body-three-edited", 3),
+                ),
+            )
+            await list_now(client)
+            await until_classified(client)
+            items = await list_now(client)
+
+    assert [recorded["text_sha256"] for recorded in setup.calls()] == [
+        digest(text_of("m3", "body-three")),
+        digest(text_of("m3", "body-three-edited")),
+        digest(text_of("m2", "body-two")),
         digest(text_of("m1", "body-one")),
     ]
     assert [served(item) for item in items] == [{**GOOD_SERVED, "status": "classified"}] * 3
