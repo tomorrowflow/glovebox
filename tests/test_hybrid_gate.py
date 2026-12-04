@@ -133,7 +133,7 @@ async def test_a_decision_reply_with_no_answers_leaves_the_item_unavailable_and_
 
 
 @pytest.mark.anyio
-async def test_a_decision_model_none_of_whose_answers_is_an_option_leaves_the_item_invalid(
+async def test_a_decision_model_none_of_whose_answers_is_an_option_leaves_the_item_unavailable(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
     chat_state = seed_state(tmp_path / "state", json.dumps(GOOD), json.dumps(GOOD))
@@ -147,7 +147,8 @@ async def test_a_decision_model_none_of_whose_answers_is_an_option_leaves_the_it
 
         fields, _ = await serve_one(start_gate, tmp_path, operator)
 
-    assert fields == {**UNKNOWN_FIELDS, "status": "invalid"}
+    assert len(decision.seen) == 1
+    assert fields == {**UNKNOWN_FIELDS, "status": "unavailable"}
     assert chat.seen == []
 
 

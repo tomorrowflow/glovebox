@@ -91,7 +91,8 @@ class DecisionClassifier(JsonPoster):
         """The accepted answer for each question the model answered with a listed option.
 
         A question it answered with anything else is left out. Raises ClassifierUnavailable
-        when the call fails or the reply holds no answers at all.
+        when the call fails or none of the answers is a listed option (an empty reply included),
+        so the result is never empty.
         """
         return self._guarded(lambda: self._ask(text, questions(topics)))
 
@@ -99,13 +100,16 @@ class DecisionClassifier(JsonPoster):
         body = json.dumps({"model": self._model, "state": text, "questions": asked}).encode()
         data = self._post(body, {"Content-Type": "application/json"})
         answers = json.loads(data)["answers"]
-        if not isinstance(answers, dict) or not answers:
+        if not isinstance(answers, dict):
             raise TypeError("reply has no answers")
         accepted: dict[str, str] = {}
         for key, question in asked.items():
             option = _option_of(answers.get(key))
             if option is not None and option in question["criteria"]:
                 accepted[key] = option
+        if not accepted:
+            # An empty reply, or one with no listed option: nothing was decided.
+            raise ValueError("no answer is a listed option")
         return accepted
 
 

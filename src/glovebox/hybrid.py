@@ -15,10 +15,10 @@ in the same text form (JSON) as a chat model alone would.
 A field nobody could fill is left out of the proposal, which validation reads as not valid:
 it is `unknown` and the status `partial`. That is what a chat model that is down, or whose
 reply is not what was asked for, costs: the decision model's fields stand, urgency included. A
-decision model that is down, or whose reply holds no answers, leaves nothing to decide from, so
-the item is `unavailable` and the chat model is not asked; one whose answers are all refused
-(none is a listed option) gives an empty proposal, which validation reads as `invalid`, and the
-chat model is not asked either. With no chat model configured the values only it could give are
+decision model that is down, or none of whose answers is a listed option (an empty reply
+included), leaves nothing to decide from, so the item is `unavailable` and the chat model is
+not asked; one that answers some questions with a listed option leaves the rest `unknown` and
+the status `partial`. With no chat model configured the values only it could give are
 `unknown`, which is not a failure and leaves the status `classified`.
 """
 
@@ -46,10 +46,6 @@ class HybridClassifier:
 
     def classify(self, text: str, topics: Sequence[Topic]) -> str:
         proposal: dict[str, object] = dict(self._decision.decide(text, topics))
-        if not proposal:
-            # Every answer was refused: nothing to extract from, and an empty proposal for
-            # validation to read as `invalid`.
-            return "{}"
         wanted = values_wanted(proposal)
         if "deadline" not in wanted:
             proposal["deadline"] = UNKNOWN  # nobody was asked for one: none is stated

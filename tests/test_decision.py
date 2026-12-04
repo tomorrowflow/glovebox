@@ -88,6 +88,19 @@ def test_an_answer_that_is_not_a_listed_option_is_refused_and_the_rest_stand() -
     assert decided == {"reply_needed": "yes", "action_requested": "no"}
 
 
+def test_a_reply_none_of_whose_answers_is_a_listed_option_is_unavailable(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    answers = dict.fromkeys(ANSWERS, hostile_text())
+    with deciding(answers) as server:
+        with pytest.raises(ClassifierUnavailable):
+            decision(server.url).decide("t", TOPIC_LIST)
+
+    assert "decision inference failed" in caplog.text
+    assert_no_corpus({"log": caplog.text})
+
+
 @pytest.mark.parametrize(
     "answer",
     [
