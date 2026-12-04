@@ -182,21 +182,25 @@ def parse_classifier_config(document: object) -> ClassifierConfig:
 def _decision(value: object) -> Endpoint:
     fields = _object(value, {"url", "model"}, "inference.decision")
     url = _url(fields.get("url", DEFAULT_LOCAL_URL), "inference.decision.url", external=False)
-    model = _model(fields.get("model", DEFAULT_DECISION_MODEL), "inference.decision.model")
-    if model.lower().endswith("cloud"):
-        raise ConfigError("inference.decision.model names a cloud model, which does not run here")
+    model = _local_model(fields.get("model", DEFAULT_DECISION_MODEL), "inference.decision.model")
     return Endpoint(url, model)
 
 
 def _local(value: object) -> Endpoint:
     fields = _object(value, {"url", "model", "api_key_file"}, "inference.local")
     url = _url(fields.get("url", DEFAULT_LOCAL_URL), "inference.local.url", external=False)
-    model = _model(fields.get("model", DEFAULT_LOCAL_MODEL), "inference.local.model")
+    model = _local_model(fields.get("model", DEFAULT_LOCAL_MODEL), "inference.local.model")
+    return Endpoint(url, model, _key_file(fields, "inference.local"))
+
+
+def _local_model(value: object, what: str) -> str:
+    """A model name for a runtime on this host."""
+    model = _model(value, what)
     if model.lower().endswith("cloud"):
         # A loopback address is not proof of local execution: Ollama forwards a cloud-tagged
         # model (`name:cloud`, `name-cloud`) to its own servers.
-        raise ConfigError("inference.local.model names a cloud model, which does not run here")
-    return Endpoint(url, model, _key_file(fields, "inference.local"))
+        raise ConfigError(f"{what} names a cloud model, which does not run here")
+    return model
 
 
 def _external(value: object) -> tuple[Endpoint | None, frozenset[str]]:
