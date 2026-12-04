@@ -42,6 +42,10 @@ _Avoid_: Summarizer, extractor, inner agent
 A permitted field whose value is a judgment of the quarantined classifier: topic, reply-needed, action-requested, deadline, item kind, urgency and, for an invoice, amount and currency, for an appointment request, proposed times. Always untrusted, never an authorization for an action.
 _Avoid_: Label, tag, insight
 
+**Pending**:
+The classification status of an item the background classifier has not reached yet: its semantic fields are `unknown`, and a read never waits for it to change. Not `unavailable`, which says the classifier was asked and could not answer.
+_Avoid_: Queued, processing, loading
+
 **Topic**:
 One entry of the operator-configured topic list, crossing the gate as its topic ID, or `other` / `unknown`.
 _Avoid_: Category, label, folder

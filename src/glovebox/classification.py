@@ -99,6 +99,7 @@ def _without_answer(status: ClassificationStatus) -> Classification:
 
 
 UNAVAILABLE = _without_answer("unavailable")
+PENDING = _without_answer("pending")
 INVALID = _without_answer("invalid")
 
 
@@ -132,6 +133,12 @@ class QuarantinedClassifier:
         self._backend = backend
         self._topics = tuple(topics)
         self._range = deadline_range
+
+    @property
+    def answers(self) -> bool:
+        """Whether there is a backend to ask. Without one every item is `unavailable`, and
+        no one needs to be asked to know it."""
+        return self._backend is not None
 
     def classify(self, text: str, now: datetime) -> Classification:
         if self._backend is None:

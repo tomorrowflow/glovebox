@@ -15,6 +15,11 @@ MAX_SILENCE_DIGITS = 6  # up to 999999 hours, far beyond any window
 DEFAULT_MAX_SILENCE = timedelta(hours=72)
 READ_DEADLINE_VAR = "GLOVEBOX_MAILBOX_READ_DEADLINE_SECONDS"
 MAX_READ_DEADLINE_SECONDS = 3600
+# How long the background classifier waits before it asks again about items the classifier
+# could not answer.
+CLASSIFY_RETRY_VAR = "GLOVEBOX_CLASSIFY_RETRY_SECONDS"
+DEFAULT_CLASSIFY_RETRY = timedelta(seconds=60)
+MAX_CLASSIFY_RETRY_SECONDS = 86400
 # One Host header value, spelled out: a DNS name or an IPv4 address, or a bracketed IPv6
 # address, then optionally a port. No wildcard is expressible.
 HOST_PATTERN = re.compile(
@@ -54,6 +59,8 @@ class Settings:
     # How long one read of the mailbox.org inbox may take, from start to logout: a read that
     # is not done by then is an outage. The whole window is read, so a large inbox needs more.
     mailbox_read_deadline: timedelta = DEFAULT_READ_DEADLINE
+    # The wait before the background classifier tries again what the classifier could not answer.
+    classify_retry: timedelta = DEFAULT_CLASSIFY_RETRY
 
     def clock(self) -> Callable[[], datetime]:
         fixed = self.fixed_now
@@ -75,21 +82,34 @@ class Settings:
                 env.get(WHATSAPP_MAX_SILENCE_VAR), WHATSAPP_MAX_SILENCE_VAR
             ),
             mailbox_read_deadline=parse_read_deadline(env.get(READ_DEADLINE_VAR)),
+            classify_retry=parse_classify_retry(env.get(CLASSIFY_RETRY_VAR)),
         )
 
 
 def parse_read_deadline(value: str | None) -> timedelta:
     """The time limit of one mailbox read in whole seconds; unset is the default."""
+    return _whole_seconds(
+        value, READ_DEADLINE_VAR, DEFAULT_READ_DEADLINE, MAX_READ_DEADLINE_SECONDS
+    )
+
+
+def parse_classify_retry(value: str | None) -> timedelta:
+    """The wait before unanswered items are tried again, in whole seconds; unset is the default."""
+    return _whole_seconds(
+        value, CLASSIFY_RETRY_VAR, DEFAULT_CLASSIFY_RETRY, MAX_CLASSIFY_RETRY_SECONDS
+    )
+
+
+def _whole_seconds(value: str | None, var: str, default: timedelta, maximum: int) -> timedelta:
+    """`value` as a number of whole seconds from 1 to `maximum`; unset is `default`. `var` names
+    the setting in the error."""
     if value is None or not value.strip():
-        return DEFAULT_READ_DEADLINE
+        return default
     text = value.strip()
-    digits = len(str(MAX_READ_DEADLINE_SECONDS))
+    digits = len(str(maximum))
     seconds = int(text) if text.isascii() and text.isdigit() and len(text) <= digits else 0
-    if not 1 <= seconds <= MAX_READ_DEADLINE_SECONDS:
-        raise ConfigError(
-            f"{READ_DEADLINE_VAR} must be a whole number of seconds, "
-            f"1 to {MAX_READ_DEADLINE_SECONDS}"
-        )
+    if not 1 <= seconds <= maximum:
+        raise ConfigError(f"{var} must be a whole number of seconds, 1 to {maximum}")
     return timedelta(seconds=seconds)
 
 

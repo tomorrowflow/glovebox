@@ -3,14 +3,16 @@
 Without a script it answers by simple keyword rules. A script (JSON, `{"rules": [...]}`)
 overrides that: the first rule whose `match` text occurs in an item's text decides, and
 it either returns its `output` verbatim (a string, or an object sent as JSON) or fails
-the way the rule says (`unavailable`, or `crash` for an unexpected error). That lets a
-test make the stub return prose, extra fields or hostile strings. The probe, when set,
+the way the rule says (`unavailable`, or `crash` for an unexpected error), after the
+rule's `delay` in seconds, if it has one. That lets a test make the stub return prose,
+extra fields or hostile strings, or answer as slowly as a model. The probe, when set,
 records each call as a digest of the text and the topic IDs it received, never the text.
 """
 
 import hashlib
 import json
 import re
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +38,7 @@ class Rule:
     output: str | None
     unavailable: bool
     crash: bool
+    delay: float  # seconds the stub takes to answer, as a slow model does
 
 
 class StubClassifier:
@@ -51,6 +54,7 @@ class StubClassifier:
         self._record(text, topics)
         for rule in self._rules:
             if rule.match in text:
+                time.sleep(rule.delay)
                 if rule.unavailable:
                     raise ClassifierUnavailable
                 if rule.crash:
@@ -109,4 +113,5 @@ def _rule(entry: dict[str, Any]) -> Rule:
         output=output,
         unavailable=bool(entry.get("unavailable")),
         crash=bool(entry.get("crash")),
+        delay=float(entry.get("delay", 0)),
     )

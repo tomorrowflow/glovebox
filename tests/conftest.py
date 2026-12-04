@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 import subprocess
@@ -200,6 +201,16 @@ def start_gate(tmp_path: Path) -> GateStarter:
         )
 
     return start
+
+
+@pytest.fixture
+def classifier_off(tmp_path: Path) -> dict[str, str]:
+    """The `extra_env` that turns the classifier off, for a test that counts what a source is
+    asked. With a classifier to ask, the background classifier reads the source again after a
+    read, and a read then costs more requests than the one the test is about."""
+    config = tmp_path / "classifier-off.json"
+    config.write_text(json.dumps({"inference": {"backend": None}}))
+    return {"GLOVEBOX_CLASSIFIER_CONFIG": str(config)}
 
 
 @pytest.fixture

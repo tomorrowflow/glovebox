@@ -63,8 +63,9 @@ TopicId = Annotated[
     str, StringConstraints(pattern=TOPIC_ID_PATTERN, min_length=1, max_length=TOPIC_ID_MAX_LENGTH)
 ]
 YesNoUnknown = Literal["yes", "no", "unknown"]
-# How far a classification got: every field valid, some valid, none valid, or no answer.
-ClassificationStatus = Literal["classified", "partial", "invalid", "unavailable"]
+# How far a classification got: every field valid, some valid, none valid, no answer, or not
+# yet asked (the background classifier has not reached the item).
+ClassificationStatus = Literal["classified", "partial", "invalid", "unavailable", "pending"]
 ItemKind = Literal[
     "invoice", "appointment_request", "newsletter", "notification", "personal", "other", "unknown"
 ]

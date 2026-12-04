@@ -143,7 +143,8 @@ class Filters(BaseModel):
     classification_status: ClassificationStatus | None = Field(
         default=None,
         description="How far the classification of the item got: every semantic field valid "
-        "(classified), some (partial), none (invalid), or no answer (unavailable).",
+        "(classified), some (partial), none (invalid), no answer (unavailable) or not asked yet "
+        "(pending).",
     )
 
     def only_filters(self) -> "Filters":
