@@ -655,10 +655,10 @@ def mailbox_address_of(sender_key: str) -> str | None:
     """
     address = parseaddr(sender_key)[1].strip()
     local, at, domain = address.rpartition("@")
-    quoted = len(local) > 2 and local.startswith('"') and local.endswith('"')
-    plain = bool(local) and not any(c.isspace() or c == '"' for c in local)
-    named = bool(at and domain) and not any(c.isspace() for c in domain)
-    return address if named and (quoted or plain) else None
+    quoted_local = len(local) > 2 and local.startswith('"') and local.endswith('"')
+    plain_local = bool(local) and not any(c.isspace() or c == '"' for c in local)
+    has_domain = bool(at and domain) and not any(c.isspace() for c in domain)
+    return address if has_domain and (quoted_local or plain_local) else None
 
 
 def parse_received(value: object) -> datetime | None:
