@@ -12,11 +12,22 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from glovebox.formats import LABEL_RULE, is_label
-from glovebox.labels import PHONE_NUMBER, contact_identity, normalized_label, sender_identity
+from glovebox.labels import (
+    PHONE_NUMBER,
+    PLAIN_LOCAL_PART,
+    QUOTED_LOCAL_PART,
+    contact_identity,
+    normalized_label,
+    sender_identity,
+)
 from glovebox.vcard import Card
 
 # E.164: a plus sign, a country code that does not start with 0, at most 15 digits in all.
 E164 = re.compile(r"\+[1-9][0-9]{6,14}")
+# A mail domain: labels of one or more characters between single dots, none of them a space, an
+# `@` or a character that closes or separates an address.
+DOMAIN_LABEL = r"[^\s@.,;:<>\"()\\]+"
+DOMAIN = re.compile(rf"{DOMAIN_LABEL}(?:\.{DOMAIN_LABEL})*")
 SHOWN_NAME_LENGTH = 60
 
 NO_NAME = "the card has no name"
@@ -113,9 +124,23 @@ def _card_problem(card: Card) -> str | None:
 def _address_identity(text: str) -> tuple[str | None, str]:
     """The canonical mailbox key `label add` would use for this address, or None and why not."""
     identity = contact_identity(_without_scheme(text, "mailto:"))
-    if identity is None or "@" not in identity:
+    if identity is None or not _is_mailbox(identity):
         return None, NOT_AN_ADDRESS
     return identity, ""
+
+
+def _is_mailbox(identity: str) -> bool:
+    """Whether a canonical identity is a mailbox: a local part (a dot-atom or a quoted string,
+    neither empty) and a domain of non-empty labels. `contact_identity` spells an identity one
+    way and does not check it, so an opaque ID or a half address would pass it."""
+    quoted = QUOTED_LOCAL_PART.fullmatch(identity)
+    if quoted is not None:
+        local_part, domain = quoted.groups()
+        return bool(local_part) and DOMAIN.fullmatch(domain) is not None
+    local_part, _, domain = identity.rpartition("@")
+    return (
+        PLAIN_LOCAL_PART.fullmatch(local_part) is not None and DOMAIN.fullmatch(domain) is not None
+    )
 
 
 def _number_identity(text: str) -> tuple[str | None, str]:

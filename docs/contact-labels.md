@@ -33,9 +33,9 @@ How each is keyed:
 
 What is skipped, with the reason shown:
 
-- a name that is not a valid label (over 40 characters, or a character outside letters, digits, space and `.`, `_`, `-`, `'`). The name is never rewritten; label that contact by hand with `label add`;
+- a name that is not a valid label (over 40 characters, a space at either end, or a character outside letters, digits, space and `.`, `_`, `-`, `'`). The name is taken as the card spells it and never trimmed or rewritten; label that contact by hand with `label add`;
 - a card with no name, or with no usable address or number;
-- a number without a country code, and a value that is no address or number;
+- a number without a country code, and a value that is no address or number (an address with an empty name or domain part, such as `ella@` or `@example.test`, is not an address);
 - an address or number that appears in cards with different names (`Mom` and `Dad` sharing a landline): it is labeled for none of them, since either name would be a guess.
 
 An import never removes a label. A contact that is already labeled is shown as `same` or `relabel` and replaced only if you confirm. The write is one transaction: all of it or none.

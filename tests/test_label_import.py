@@ -309,15 +309,19 @@ def test_a_batch_with_one_refused_label_writes_none_of_it(tmp_path: Path) -> Non
         assert database.execute("select count(*) from contact_labels").fetchone() == (0,)
 
 
-def test_a_name_is_trimmed_at_its_ends_and_never_rewritten_inside(tmp_path: Path) -> None:
+def test_a_name_that_breaks_the_label_rule_is_reported_and_never_trimmed_or_written(
+    tmp_path: Path,
+) -> None:
     db = tmp_path / "glovebox.db"
     contacts = card_file(
         tmp_path,
-        "BEGIN:VCARD", "VERSION:3.0", "FN:  Ella  Fitz ", "EMAIL:double@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", "FN:  Ella  Fitz ", "EMAIL:edges@example.test", "END:VCARD",
         "BEGIN:VCARD", "VERSION:3.0", "FN:Ella\\nFitz", "EMAIL:newline@example.test", "END:VCARD",
-        "BEGIN:VCARD", "VERSION:3.0", "N:Fitz;  Ella ;;;", "EMAIL:parts@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", "N:Fitz; Ella ;;;", "EMAIL:parts@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", "FN: ", "EMAIL:blank@example.test", "END:VCARD",
         "BEGIN:VCARD", "VERSION:3.0", "N:Fitz;;;;", "EMAIL:family@example.test", "END:VCARD",
-        "BEGIN:VCARD", "VERSION:3.0", "N:;;;;", "FN: ", "EMAIL:nameless@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", "FN:Ella  Fitz", "EMAIL:double@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", "N:;;;;", "EMAIL:nameless@example.test", "END:VCARD",
     )  # fmt: skip
 
     result = operator(db, "label", "import", str(contacts), "--yes")
@@ -325,10 +329,81 @@ def test_a_name_is_trimmed_at_its_ends_and_never_rewritten_inside(tmp_path: Path
     assert operator(db, "label", "list").stdout.splitlines() == [
         "double@example.test\tElla  Fitz",
         "family@example.test\tFitz",
-        "parts@example.test\tElla Fitz",
     ]
-    assert '  card 2 "Ella\\nFitz": the name is not a valid label' in result.stdout
-    assert "  card 5: the card has no name" in result.stdout
+    reasons = [line for line in result.stdout.splitlines() if line.startswith("  card")]
+    assert [line.split(": the name is not a valid label")[0] for line in reasons[:4]] == [
+        '  card 1 "  Ella  Fitz "',
+        '  card 2 "Ella\\nFitz"',
+        '  card 3 " Ella  Fitz"',
+        '  card 4 " "',
+    ]
+    assert reasons[4] == "  card 7: the card has no name"
+
+
+def test_a_malformed_address_is_reported_and_never_labeled(tmp_path: Path) -> None:
+    db = tmp_path / "glovebox.db"
+    malformed = [
+        "@example.test",
+        "ella@",
+        "@",
+        "ella@@example.test",
+        "ella@example@test",
+        "ella@.example.test",
+        "ella@example..test",
+        "ella@example.test.",
+        ".ella@example.test",
+        "ella.@example.test",
+        "ella..fitz@example.test",
+        "ella fitz@example.test",
+        '""@example.test',
+        "<@example.test>",
+        "Ella <ella@>",
+        "ella@exa mple.test",
+    ]
+    contacts = card_file(
+        tmp_path,
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        "FN:Ella",
+        *(f"EMAIL:{address}" for address in malformed),
+        "END:VCARD",
+    )
+
+    result = operator(db, "label", "import", str(contacts), "--yes")
+
+    reported = [line for line in result.stdout.splitlines() if line.startswith("  card")]
+    assert [line.split("not a usable email address: ")[1] for line in reported] == malformed
+    assert operator(db, "label", "list").stdout == ""
+
+
+def test_a_valid_address_keeps_the_key_that_label_add_gives_it(tmp_path: Path) -> None:
+    db = tmp_path / "glovebox.db"
+    contacts = card_file(
+        tmp_path,
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        "FN:Ella",
+        "EMAIL:ELLA.Fitz+news@Example.TEST",
+        'EMAIL:"a\\\\ b"@example.test',
+        "EMAIL:Ella Fitz <fitz@example.test>",
+        "EMAIL:ella@localhost",
+        "EMAIL:o'neil@example.test",
+        "END:VCARD",
+    )
+    operator(db, "label", "import", str(contacts), "--yes")
+    imported = operator(db, "label", "list").stdout.splitlines()
+
+    for typed in (
+        "ELLA.Fitz+news@Example.TEST",
+        '"a\\ b"@example.test',
+        "Ella Fitz <fitz@example.test>",
+    ):
+        labelled(db, "label", "add", "--contact", typed, "--label", "Ella")
+    labelled(db, "label", "add", "--contact", "ella@localhost", "--label", "Ella")
+    labelled(db, "label", "add", "--contact", "o'neil@example.test", "--label", "Ella")
+
+    assert len(imported) == 5
+    assert operator(db, "label", "list").stdout.splitlines() == imported
 
 
 def test_a_number_written_with_00_is_skipped_not_converted(tmp_path: Path) -> None:
