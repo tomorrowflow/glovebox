@@ -26,6 +26,14 @@ The guarantee forbids strings authored by a message sender, event organizer or c
 
 **Non-claim.** A label tells the agent whom the operator decided to name, and that those senders and accounts matter to them. The gate does not hide this: an unlabeled sender is `null`, so the labeled ones are told apart. Nor does a label vouch for a message: it says who the sender's address is, not that the text is true or safe, and a sender's account can be taken over. The operator chooses what to name; a label is not a secret from any agent whose token covers the account. A contact's label applies in every account, and two contacts the operator gives one label are one name to the agent (grouping by `sender_label` merges them).
 
+### Addendum: importing labels from a vCard file (GLB-1.47)
+
+`glovebox label import FILE.vcf` fills contact labels from an address book the operator exported ([contact-labels guide](../contact-labels.md)). Imported labels are operator-authored, for the same reason typed ones are: the operator selects what is exported, runs the import on the gate host, reads the plan (each contact key with its label, and what is skipped) and confirms it before anything is written (`--yes` is the operator's own choice to skip the question). Each name still passes the label rule unchanged, a name that breaks it is skipped and never rewritten, and a contact is matched to a sender by the address or number only, as before. The write goes through `set_contact_label`'s path, in one transaction, and removes no label.
+
+A **live address-book source stays out**: no CardDAV or iCloud account is read by the gate, and there is no re-sync. A synced book holds entries that others author (created from received mail, shared cards, synced company directories), so a third party could put a chosen name into the agent's context; a file the operator chose and confirmed does not carry that, and it is read once.
+
+**Non-claim.** The operator's review of the plan is what makes the labels theirs, so a name the operator does not read before confirming is a name they vouched for. The plan shows every name that will be written; a long address book exported whole is the operator's risk, which the guide advises against (export a group or chosen contacts).
+
 ## Considered Options
 
 - **Claim blanket prompt-injection immunity.** Rejected: no reviewed source establishes it, and schema typing alone cannot prove it.
