@@ -88,11 +88,11 @@ def _card(properties: list[tuple[str, str]]) -> Card:
 
 
 def _name(formatted: list[str], structured: list[str]) -> str | None:
-    """The first non-empty formatted name, else the given name and the family name of `N` as
-    given. The text is kept as decoded, spaces and all: whether it is a valid label is for the
-    label rule to say, and a name that fails it is skipped, never rewritten here."""
+    """The first formatted name that is not blank, else the given name and the family name of
+    `N` as given. The text is kept as decoded, spaces and all: whether it is a valid label is
+    for the label rule to say, and a name that fails it is skipped, never rewritten here."""
     for value in formatted:
-        if name := _unescaped(value):
+        if (name := _unescaped(value)).strip():
             return name
     if not structured:
         return None

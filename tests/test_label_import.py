@@ -319,6 +319,8 @@ def test_a_name_that_breaks_the_label_rule_is_reported_and_never_trimmed_or_writ
         "BEGIN:VCARD", "VERSION:3.0", "FN:Ella\\nFitz", "EMAIL:newline@example.test", "END:VCARD",
         "BEGIN:VCARD", "VERSION:3.0", "N:Fitz; Ella ;;;", "EMAIL:parts@example.test", "END:VCARD",
         "BEGIN:VCARD", "VERSION:3.0", "FN: ", "EMAIL:blank@example.test", "END:VCARD",
+        "BEGIN:VCARD", "VERSION:3.0", "FN: ", "N:Fitz;Ella;;;", "EMAIL:fallback@example.test",
+        "END:VCARD",
         "BEGIN:VCARD", "VERSION:3.0", "N:Fitz;;;;", "EMAIL:family@example.test", "END:VCARD",
         "BEGIN:VCARD", "VERSION:3.0", "FN:Ella  Fitz", "EMAIL:double@example.test", "END:VCARD",
         "BEGIN:VCARD", "VERSION:3.0", "N:;;;;", "EMAIL:nameless@example.test", "END:VCARD",
@@ -328,16 +330,22 @@ def test_a_name_that_breaks_the_label_rule_is_reported_and_never_trimmed_or_writ
 
     assert operator(db, "label", "list").stdout.splitlines() == [
         "double@example.test\tElla  Fitz",
+        "fallback@example.test\tElla Fitz",
         "family@example.test\tFitz",
     ]
-    reasons = [line for line in result.stdout.splitlines() if line.startswith("  card")]
-    assert [line.split(": the name is not a valid label")[0] for line in reasons[:4]] == [
+    not_a_label = ": the name is not a valid label"
+    skipped = [
+        line.split(not_a_label)[0] if not_a_label in line else line
+        for line in result.stdout.splitlines()
+        if line.startswith("  card")
+    ]
+    assert skipped == [
         '  card 1 "  Ella  Fitz "',
         '  card 2 "Ella\\nFitz"',
         '  card 3 " Ella  Fitz"',
-        '  card 4 " "',
+        "  card 4: the card has no name",
+        "  card 8: the card has no name",
     ]
-    assert reasons[4] == "  card 7: the card has no name"
 
 
 def test_a_malformed_address_is_reported_and_never_labeled(tmp_path: Path) -> None:
@@ -388,6 +396,9 @@ def test_a_valid_address_keeps_the_key_that_label_add_gives_it(tmp_path: Path) -
         "EMAIL:Ella Fitz <fitz@example.test>",
         "EMAIL:ella@localhost",
         "EMAIL:o'neil@example.test",
+        "EMAIL:ella@[192.0.2.1]",
+        "EMAIL:ella@[IPv6:2001:db8::1]",
+        "EMAIL:mailto:mailto@example.test?subject=Hi%20there&cc=x@example.test",
         "END:VCARD",
     )
     operator(db, "label", "import", str(contacts), "--yes")
@@ -397,12 +408,15 @@ def test_a_valid_address_keeps_the_key_that_label_add_gives_it(tmp_path: Path) -
         "ELLA.Fitz+news@Example.TEST",
         '"a\\ b"@example.test',
         "Ella Fitz <fitz@example.test>",
+        "ella@localhost",
+        "o'neil@example.test",
+        "ella@[192.0.2.1]",
+        "ella@[IPv6:2001:db8::1]",
+        "mailto@example.test",
     ):
         labelled(db, "label", "add", "--contact", typed, "--label", "Ella")
-    labelled(db, "label", "add", "--contact", "ella@localhost", "--label", "Ella")
-    labelled(db, "label", "add", "--contact", "o'neil@example.test", "--label", "Ella")
 
-    assert len(imported) == 5
+    assert len(imported) == 8
     assert operator(db, "label", "list").stdout.splitlines() == imported
 
 

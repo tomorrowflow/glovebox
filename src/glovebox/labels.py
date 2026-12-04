@@ -28,6 +28,11 @@ NAME_AND_ADDRESS = re.compile(r"[^<>]*<([^<>]+)>")
 QUOTED_LOCAL_PART = re.compile(r'"((?:[^"\\]|\\.)*)"@(.+)', re.DOTALL)
 ATOM = r"[a-z0-9!#$%&'*+/=?^_`{|}~\x80-\U0010ffff-]+"
 PLAIN_LOCAL_PART = re.compile(rf"{ATOM}(?:\.{ATOM})*")
+# A mail domain: parts of one or more characters between single dots, none of them a space, an
+# `@` or a character that closes or separates an address; or an address literal in brackets
+# (`[192.0.2.1]`, `[IPv6:2001:db8::1]`).
+DOMAIN_PART = r"[^\s@.,;:<>\"()\[\]\\]+"
+DOMAIN = re.compile(rf"{DOMAIN_PART}(?:\.{DOMAIN_PART})*|\[[^\[\]\s]+\]")
 # A phone number as people write it: digits, with spaces, dots, dashes and brackets between.
 PHONE_NUMBER = re.compile(r"\+?[0-9 ().-]+")
 
@@ -72,6 +77,22 @@ def _canonical_mailbox_spelling(identity: str) -> str:
         return f"{local}@{quoted.group(2)}"
     escaped = re.sub(r'(["\\])', r"\\\1", local)
     return f'"{escaped}"@{quoted.group(2)}'
+
+
+def is_mailbox(identity: str) -> bool:
+    """Whether a canonical identity (`sender_identity`) is a mailbox: a local part (a dot-atom
+    or a quoted string, neither empty) and a domain of non-empty parts or an address literal.
+    `sender_identity` spells an identity one way and does not check it, so an opaque ID or a
+    half address passes it; the operator's own `label add` takes it as typed, and a bulk
+    import uses this check to leave out what is plainly no address."""
+    quoted = QUOTED_LOCAL_PART.fullmatch(identity)
+    if quoted is not None:
+        local_part, domain = quoted.groups()
+        return bool(local_part) and DOMAIN.fullmatch(domain) is not None
+    local_part, _, domain = identity.rpartition("@")
+    return (
+        PLAIN_LOCAL_PART.fullmatch(local_part) is not None and DOMAIN.fullmatch(domain) is not None
+    )
 
 
 def contact_identity(text: str) -> str | None:
