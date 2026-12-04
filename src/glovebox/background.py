@@ -67,7 +67,7 @@ class BackgroundClassifier:
         while not self._stopped.is_set():
             self._wake.clear()
             try:
-                retry = self.classify_waiting()
+                retry = self._classify_waiting()
             except Exception as error:
                 # Only the type is logged: an exception message may hold an item's text.
                 logger.error("background classification failed: %s", type(error).__name__)
@@ -76,7 +76,7 @@ class BackgroundClassifier:
             # they are due another try.
             self._wake.wait(self._retry.total_seconds() if retry else None)
 
-    def classify_waiting(self) -> bool:
+    def _classify_waiting(self) -> bool:
         """One pass over the accounts: classify what waits. True if something could not be
         answered and is worth another try later."""
         retry = False
