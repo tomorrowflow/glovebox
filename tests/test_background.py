@@ -5,7 +5,6 @@ The classifier is the scripted stub, which can be made as slow as a model with a
 tells which texts it was asked about, and in what order.
 """
 
-import json
 import subprocess
 import sys
 import time
@@ -183,19 +182,45 @@ async def test_items_the_classifier_could_not_answer_are_asked_again_after_the_r
 
 @pytest.mark.anyio
 async def test_with_the_classifier_off_the_first_read_already_says_unavailable(
-    start_gate: GateStarter, tmp_path: Path
+    start_gate: GateStarter, tmp_path: Path, classifier_off: dict[str, str]
 ) -> None:
-    config = tmp_path / "classifier.json"
-    config.write_text(json.dumps({"inference": {"backend": None}}))
-    fixture = three_items(tmp_path)
-
-    with start_gate(
-        mail_fixture=fixture, extra_env={"GLOVEBOX_CLASSIFIER_CONFIG": str(config)}
-    ) as gate:
+    with start_gate(mail_fixture=three_items(tmp_path), extra_env=classifier_off) as gate:
         async with agent_client(gate) as client:
             items = await list_now(client)
 
     assert [served(item) for item in items] == [{**UNKNOWN_FIELDS, "status": "unavailable"}] * 3
+
+
+@pytest.mark.anyio
+async def test_mail_that_arrives_in_the_middle_of_a_pass_is_classified_next(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    setup.rule("body", GOOD, delay=1.0)
+    fixture = three_items(tmp_path)
+
+    with start_gate(mail_fixture=fixture, extra_env=setup.env()) as gate:
+        async with agent_client(gate) as client:
+            await list_now(client)
+            while not setup.calls():
+                await anyio.sleep(0.05)
+            write_fixture(
+                fixture,
+                mailbox(
+                    message("m1", "body-one", 1),
+                    message("m2", "body-two", 2),
+                    message("m3", "body-three", 3),
+                    message("m4", "body-four", 4),
+                ),
+            )
+            await list_now(client)  # the read that finds it
+            await until_classified(client)
+
+    # The item being classified when the mail came is finished, then the new one, then the rest.
+    assert [recorded["text_sha256"] for recorded in setup.calls()] == [
+        digest(text_of(label, f"body-{word}"))
+        for label, word in (("m3", "three"), ("m4", "four"), ("m2", "two"), ("m1", "one"))
+    ]
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "soon", "1.5", "86401", "99999999999999999999"])

@@ -69,7 +69,7 @@ class BackgroundClassifier:
             try:
                 retry = self._classify_waiting()
             except Exception as error:
-                # Only the type is logged: an exception message may hold an item's text.
+                # The database could not be read: the thread must not die with it.
                 logger.error("background classification failed: %s", type(error).__name__)
                 retry = True
             # Idle until a read leaves items waiting, or, if some could not be answered, until
@@ -83,8 +83,15 @@ class BackgroundClassifier:
         for account in self._access.accounts():
             if self._stopped.is_set():
                 break
-            if account.kind not in CALENDAR_KINDS:
+            if account.kind in CALENDAR_KINDS:
+                continue
+            try:
                 retry |= self._classify_account(account)
+            except Exception as error:
+                # One account's trouble does not stop the others. Only the type is logged: an
+                # exception message may hold an item's text.
+                logger.error("background classification failed: %s", type(error).__name__)
+                retry = True
         return retry
 
     def _classify_account(self, account: Account) -> bool:
@@ -92,21 +99,33 @@ class BackgroundClassifier:
         classifier = self._classifier_for(account.name)
         if not classifier.answers or not self._store.waiting_items(account.handle, config_digest):
             return False
-        queue = self._queue(account, config_digest)
-        if queue is None:
+        waiting = self._queue(account, config_digest)
+        if waiting is None:
             return True
+        queue, known = waiting
         retry = False
         while queue and not self._stopped.is_set():
             item = queue.popleft()
             classification = classifier.classify(item.item.text, self._clock())
             self._store.store_classification(item, config_digest, classification)
             retry |= classification.status == "unavailable"
+            if self._wake.is_set() and not known.issuperset(
+                self._store.waiting_items(account.handle, config_digest)
+            ):
+                # A read has left items this queue does not know: the newest go first.
+                waiting = self._queue(account, config_digest)
+                if waiting is None:
+                    return True
+                queue, known = waiting
         return retry
 
-    def _queue(self, account: Account, config_digest: str) -> "deque[PreparedItem] | None":
+    def _queue(
+        self, account: Account, config_digest: str
+    ) -> tuple["deque[PreparedItem]", set[str]] | None:
         """The items of the account that wait, newest first, with their text as the source holds
-        it now; None if the source cannot be read. An item the source no longer holds, or that
-        a read has not stored yet, is not in it."""
+        it now, and the handles of everything that waited; None if the source cannot be read.
+        An item the source no longer holds, or that a read has not stored yet, is not in the
+        queue."""
         with self._sync:
             now = self._clock()
             try:
@@ -119,4 +138,4 @@ class BackgroundClassifier:
             for item in self._store.prepare_mailbox(account.handle, mailbox, now).items
         }
         waiting = self._store.waiting_items(account.handle, config_digest)
-        return deque(prepared[handle] for handle in waiting if handle in prepared)
+        return deque(prepared[handle] for handle in waiting if handle in prepared), set(waiting)

@@ -34,8 +34,8 @@
     {"id": "config>quarantine", "file": "src/glovebox/server.py", "line": 32},
     {"id": "tool>store", "file": "src/glovebox/tool.py", "line": 395},
     {"id": "tool>worker", "file": "src/glovebox/tool.py", "line": 399},
-    {"id": "worker>quarantine", "file": "src/glovebox/background.py", "line": 101, "note": "Holds no lock while the model answers."},
-    {"id": "worker>store", "file": "src/glovebox/background.py", "line": 102},
+    {"id": "worker>quarantine", "file": "src/glovebox/background.py", "line": 109, "note": "Holds no lock while the model answers."},
+    {"id": "worker>store", "file": "src/glovebox/background.py", "line": 110},
     {"id": "quarantine>stub", "file": "src/glovebox/classification.py", "line": 147, "note": "The interface takes the text and the topic list and nothing else."},
     {"id": "stub>quarantine", "file": "src/glovebox/classification.py", "line": 155},
     {"id": "tool>validator", "file": "src/glovebox/tool.py", "line": 341}
