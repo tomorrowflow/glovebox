@@ -162,11 +162,7 @@ def parse_classifier_config(document: object) -> ClassifierConfig:
     if not isinstance(profile, str) or (profile and not PROFILE_PATTERN.fullmatch(profile)):
         raise ConfigError("inference.profile must be 1 to 32 of a-z, 0-9, dot, dash, underscore")
     decision = _decision(inference["decision"]) if "decision" in inference else None
-    # With a decision model and no `local` section the chat model is left out; an explicit null
-    # leaves it out as well. Without either section it is the default local runtime.
-    chat_section = inference.get("local", {})
-    chat_left_out = chat_section is None or ("local" not in inference and decision is not None)
-    local = None if chat_left_out else _local(chat_section)
+    local = _chat(inference, decision)
     if local is None and decision is None:
         raise ConfigError("inference.local cannot be null without inference.decision")
     external, accounts = _external(inference.get("external"))
@@ -177,6 +173,15 @@ def parse_classifier_config(document: object) -> ClassifierConfig:
             "inference.local, inference.decision and inference.external need the local backend"
         )
     return ClassifierConfig(topics, range_, backend, profile, local, decision, external, accounts)
+
+
+def _chat(inference: dict[str, Any], decision: Endpoint | None) -> Endpoint | None:
+    """The chat model of the `local` route, or None when the operator left it out: with a
+    decision model and no `local` section, or with `"local": null`. With neither section it is
+    the default local runtime."""
+    if "local" not in inference:
+        return None if decision is not None else _local({})
+    return None if inference["local"] is None else _local(inference["local"])
 
 
 def _decision(value: object) -> Endpoint:

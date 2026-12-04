@@ -152,9 +152,9 @@ def test_urgency_comes_from_the_decision_model_where_the_chat_model_does_not_run
     assert result.urgency == "normal"
 
 
-def test_a_chat_model_that_is_down_leaves_its_values_unknown_and_the_status_partial(
-    tmp_path: Path,
-) -> None:
+def test_a_chat_model_that_is_down_leaves_its_values_unknown_and_keeps_the_decisions_urgency() -> (
+    None
+):
     with deciding(ASKING) as decision:
         backend = HybridClassifier(
             DecisionClassifier(Endpoint(decision.url, "tev1:4b")),
@@ -163,14 +163,14 @@ def test_a_chat_model_that_is_down_leaves_its_values_unknown_and_the_status_part
         result = QuarantinedClassifier(backend, TOPIC_LIST, RANGE).classify("t", NOW)
 
     assert result == Classification(
-        "billing", "yes", "no", None, "notification", "unknown", None, None, None, "partial"
+        "billing", "yes", "no", None, "notification", "low", None, None, None, "partial"
     )
 
 
 @pytest.mark.parametrize(
     "reply",
-    ["Sure! Here you go.", "[1, 2]", json.dumps({"deadline": "2026-01-15T17:00:00+01:00"})],
-    ids=["prose", "not an object", "urgency left out"],
+    ["Sure! Here you go.", "[1, 2]", json.dumps({"urgency": "high"})],
+    ids=["prose", "not an object", "deadline left out"],
 )
 def test_a_chat_reply_that_does_not_give_what_was_asked_is_partial(
     tmp_path: Path, reply: str
@@ -188,6 +188,18 @@ def test_a_chat_reply_that_does_not_give_what_was_asked_is_partial(
         "billing",
         "yes",
         "notification",
+    )
+
+
+def test_an_urgency_the_chat_model_leaves_out_stays_the_decision_models(tmp_path: Path) -> None:
+    chat = {"deadline": "2026-01-15T17:00:00+01:00"}
+    with hybrid(tmp_path, ASKING, chat) as (classifier, _, _):
+        result = classify(classifier)
+
+    assert (result.deadline, result.urgency, result.status) == (
+        "2026-01-15T16:00Z",
+        "low",
+        "classified",
     )
 
 

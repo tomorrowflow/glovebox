@@ -127,7 +127,7 @@ async def test_a_chat_model_that_is_down_leaves_the_decision_and_the_status_part
 
     assert fields["status"] == "partial"
     assert (fields["topic"], fields["reply_needed"]) == ("billing", "yes")
-    assert (fields["deadline"], fields["urgency"]) == ("unknown", "unknown")
+    assert (fields["deadline"], fields["urgency"]) == ("unknown", "low")
     assert "local inference failed" in log
     assert BODY not in log
 

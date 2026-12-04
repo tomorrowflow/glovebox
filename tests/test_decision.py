@@ -35,13 +35,6 @@ ANSWERS = {
     "item_kind": "personal",
     "urgency": "high",
 }
-DECIDED = {
-    "topic": "travel",
-    "reply_needed": "yes",
-    "action_requested": "no",
-    "item_kind": "personal",
-    "urgency": "high",
-}
 
 
 def decision(url: str) -> DecisionClassifier:
@@ -50,7 +43,7 @@ def decision(url: str) -> DecisionClassifier:
 
 def test_each_answer_that_is_a_listed_option_is_accepted() -> None:
     with deciding(ANSWERS) as server:
-        assert decision(server.url).decide("Subject s\n\nbody", TOPIC_LIST) == DECIDED
+        assert decision(server.url).decide("Subject s\n\nbody", TOPIC_LIST) == ANSWERS
 
 
 def test_the_item_goes_in_state_and_every_question_lists_the_gates_own_options() -> None:
@@ -116,7 +109,7 @@ def test_an_answer_of_another_shape_is_refused(answer: object) -> None:
     with scripted(body=body.encode()) as server:
         decided = decision(server.url).decide("t", TOPIC_LIST)
 
-    assert decided == {key: value for key, value in DECIDED.items() if key != "topic"}
+    assert decided == {key: value for key, value in ANSWERS.items() if key != "topic"}
 
 
 def _choice(value: str) -> dict[str, str]:
@@ -146,7 +139,7 @@ def test_the_environments_proxy_settings_do_not_redirect_the_call(
     monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.delenv("NO_PROXY", raising=False)
     with deciding(ANSWERS) as server:
-        assert decision(server.url).decide("t", TOPIC_LIST) == DECIDED
+        assert decision(server.url).decide("t", TOPIC_LIST) == ANSWERS
 
 
 @pytest.mark.parametrize("status", [301, 302, 307, 308])

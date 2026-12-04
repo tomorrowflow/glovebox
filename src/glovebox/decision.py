@@ -30,8 +30,6 @@ REPLY_NEEDED: Final = "reply_needed"
 ACTION_REQUESTED: Final = "action_requested"
 ITEM_KIND: Final = "item_kind"
 URGENCY: Final = "urgency"
-# The fields the decision model answers, in the order of the questions.
-DECIDED = (TOPIC, REPLY_NEEDED, ACTION_REQUESTED, ITEM_KIND, URGENCY)
 
 ITEM_KINDS = {
     "invoice": "a bill or payment request",
@@ -81,10 +79,10 @@ def _choice(instructions: str, criteria: Mapping[str, str]) -> dict[str, Any]:
 class DecisionClassifier(JsonPoster):
     """Asks the decision model about one item and returns the answers it can accept."""
 
-    def __init__(self, endpoint: Endpoint, label: str = "decision") -> None:
+    def __init__(self, endpoint: Endpoint) -> None:
         if endpoint.url is None:
             raise ValueError("a decision endpoint needs an address")
-        super().__init__(endpoint.url, DECISION_PATH, label)
+        super().__init__(endpoint.url, DECISION_PATH, "decision")
         self._model = endpoint.model
 
     def decide(self, text: str, topics: Sequence[Topic]) -> dict[str, str]:
