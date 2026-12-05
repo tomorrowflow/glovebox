@@ -453,6 +453,9 @@ async def test_a_lost_session_is_blocked_with_the_last_sync_kept_and_leaks_nothi
         with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
             async with agent_client(gate) as client:
                 before = await call(client, LIST_TOOL)
+                # A revoked session fails every probe from here on, so the loss holds until
+                # the end of the test instead of lasting until the next good probe.
+                (bridge.fake / "probe").write_text("auth")
                 bridge.stderr(f"AuthorizationFailedException: {CORPUS['injection']}")
                 wait_for(lambda: bridge.bridge.lost, "the loss to be noticed")
                 lost = await call(client, LIST_TOOL)
