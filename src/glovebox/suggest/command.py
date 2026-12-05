@@ -66,9 +66,9 @@ def run(
     events = [event for read in reads for event in read.events]
     people, skipped = people_of(cards, code)
     known_ids = frozenset(known for read in reads for known in read.known_ids)
-    seen = known_ids | {event.identity for event in events}
+    found_identities = known_ids | {event.identity for event in events}
     resolution = resolve(
-        without_unmatched_rewrites(with_whatsapp_ids(people, known_ids), seen), labels
+        without_unmatched_rewrites(with_whatsapp_ids(people, known_ids), found_identities), labels
     )
     ranked, matched = rank(resolution.people, events, now, window)
     eligible = [entry for entry in ranked if entry.eligible]

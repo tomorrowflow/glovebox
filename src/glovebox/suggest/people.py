@@ -84,11 +84,13 @@ def whatsapp_id(number: str) -> str:
     return f"{number[1:]}{DIRECT_SUFFIX}"
 
 
-def without_unmatched_rewrites(people: Sequence[Person], seen: Collection[str]) -> list[Person]:
+def without_unmatched_rewrites(
+    people: Sequence[Person], found_identities: Collection[str]
+) -> list[Person]:
     """Each person without the numbers rewritten from national form that nothing was found
     under: a rewritten number is a guess, and is kept only where it matched, as a number or
-    through its WhatsApp ID. `seen` holds the identities of the messages and the IDs the
-    WhatsApp store holds."""
+    through its WhatsApp ID. `found_identities` holds the identities of the messages and the
+    IDs the WhatsApp store holds."""
     return [
         replace(
             person,
@@ -96,8 +98,8 @@ def without_unmatched_rewrites(people: Sequence[Person], seen: Collection[str]) 
                 identity
                 for identity in person.identities
                 if identity.kind != "rewritten"
-                or identity.value in seen
-                or whatsapp_id(identity.value) in seen
+                or identity.value in found_identities
+                or whatsapp_id(identity.value) in found_identities
             ),
         )
         for person in people
