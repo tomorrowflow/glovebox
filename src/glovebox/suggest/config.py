@@ -28,10 +28,11 @@ class SourceConfig:
     kind: str
     options: Mapping[str, object]
 
-    def path(self) -> Path:
-        value = self.options.get("path")
+    def path(self, key: str = "path") -> Path:
+        """The file or folder named by `key`, with a leading `~` expanded."""
+        value = self.options.get(key)
         if not isinstance(value, str) or not value:
-            raise SuggestError(f"a {self.kind} source needs a `path`")
+            raise SuggestError(f"a {self.kind} source needs a `{key}`")
         return Path(os.path.expanduser(value))
 
 

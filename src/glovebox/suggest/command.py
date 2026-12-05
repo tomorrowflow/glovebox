@@ -16,7 +16,7 @@ from typing import TextIO
 
 from glovebox.access import Access
 from glovebox.label_import import shown, write_labels
-from glovebox.suggest import imessage, whatsapp
+from glovebox.suggest import imap, imessage, whatsapp
 from glovebox.suggest.config import SourceConfig, load_config
 from glovebox.suggest.events import SourceRead, SuggestError
 from glovebox.suggest.numbers import country_code
@@ -34,6 +34,7 @@ MAX_TOP = 250
 READERS: dict[str, Callable[[SourceConfig, datetime], SourceRead]] = {
     "imessage": imessage.read_events,
     "whatsapp": whatsapp.read_events,
+    "imap": imap.read_events,
 }
 
 
