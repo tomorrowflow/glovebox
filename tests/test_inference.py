@@ -396,6 +396,7 @@ async def test_the_model_is_asked_for_one_items_text_with_no_tools_and_no_creden
             "max_tokens",
             "stream",
             "response_format",
+            "reasoning_effort",
         }
         assert [message_["role"] for message_ in document["messages"]] == ["system", "user"]
         assert document["messages"][1]["content"].endswith(text)
@@ -550,6 +551,60 @@ def test_a_topic_list_with_braces_still_briefs_the_model(tmp_path: Path) -> None
         InferenceClassifier(endpoint(server.url), "local").classify("t", topics)
 
     assert "{name} {0}. {description}" in server.seen[0].json["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("call", ["classify", "extract"])
+def test_the_chat_request_turns_the_models_thinking_off(tmp_path: Path, call: str) -> None:
+    # A model that thinks first spends the reply's token budget on it and the JSON is cut off.
+    with standin("inference-local", stub_state(tmp_path)) as server:
+        chat = InferenceClassifier(endpoint(server.url), "local")
+        if call == "classify":
+            chat.classify("t", TOPIC_LIST)
+        else:
+            chat.extract("t", ["deadline"])
+
+    assert server.seen[0].json["reasoning_effort"] == "none"
+
+
+def test_a_backend_set_to_think_is_not_sent_the_field(tmp_path: Path) -> None:
+    with standin("inference-local", stub_state(tmp_path)) as server:
+        chat = InferenceClassifier(Endpoint(server.url, "some-model", no_thinking=False), "local")
+        chat.classify("t", TOPIC_LIST)
+        chat.extract("t", ["deadline"])
+
+    assert all("reasoning_effort" not in request.json for request in server.seen)
+
+
+def test_the_field_is_on_for_local_and_off_for_external_unless_the_operator_says_so() -> None:
+    external = {"url": "https://inference.example.test", "model": "m"}
+
+    def endpoints(**inference: object) -> tuple[bool, bool]:
+        config = parse_classifier_config({"inference": {"external": external, **inference}})
+        assert config.local is not None and config.external is not None
+        return config.local.no_thinking, config.external.no_thinking
+
+    assert endpoints() == (True, False)
+    assert endpoints(local={"no_thinking": False}) == (False, False)
+    assert endpoints(external={**external, "no_thinking": True}) == (True, True)
+
+
+@pytest.mark.parametrize("section", ["local", "external"])
+@pytest.mark.parametrize("value", ["yes", 1, None])
+def test_a_no_thinking_setting_that_is_not_a_boolean_is_refused(
+    section: str, value: object
+) -> None:
+    inference = {"external": {"model": "m", "no_thinking": value}, "local": {"no_thinking": value}}
+
+    with pytest.raises(ConfigError):
+        parse_classifier_config({"inference": {section: inference[section]}})
+
+
+def test_the_no_thinking_setting_is_part_of_the_accounts_digest() -> None:
+    def digest(no_thinking: bool) -> str:
+        local = {"local": {"no_thinking": no_thinking}}
+        return parse_classifier_config({"inference": local}).digest("home")
+
+    assert digest(True) != digest(False)
 
 
 def secret_key_file(tmp_path: Path, mode: int = 0o600) -> Path:
@@ -1003,7 +1058,7 @@ def test_listing_an_account_for_external_inference_needs_an_address_for_it() -> 
     with pytest.raises(ConfigError):
         config.resolved(None, None)
     assert config.resolved(None, "http://standins:9109").external == Endpoint(
-        "http://standins:9109", "m"
+        "http://standins:9109", "m", no_thinking=False
     )
 
 
