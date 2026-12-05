@@ -17,7 +17,7 @@ from typing import TextIO
 
 from glovebox.access import Access
 from glovebox.label_import import shown, write_labels
-from glovebox.suggest import imap, imessage, o365, whatsapp
+from glovebox.suggest import imap, imessage, o365, signal_desktop, whatsapp
 from glovebox.suggest.config import SourceConfig, load_config
 from glovebox.suggest.events import SourceRead, SuggestError
 from glovebox.suggest.numbers import country_code
@@ -38,6 +38,7 @@ Reader = Callable[[SourceConfig, datetime], SourceRead]
 CHECKS: dict[str, Callable[[SourceConfig], object]] = {
     "imessage": SourceConfig.path,
     "whatsapp": SourceConfig.path,
+    signal_desktop.KIND: SourceConfig.path,
     "imap": imap.check,
     "o365": o365.check,
 }
@@ -204,6 +205,7 @@ def _readers(wanted: frozenset[str], gate_logins: Sequence[Path]) -> dict[str, R
     return {
         "imessage": imessage.read_events,
         "whatsapp": whatsapp.read_events,
+        signal_desktop.KIND: signal_desktop.read_events,
         "imap": partial(imap.read_events, identities=wanted),
         "o365": partial(o365.read_events, identities=wanted, gate_files=gate_logins),
     }
@@ -222,17 +224,27 @@ def _source_line(
 ) -> str:
     """One source of the run: its place in the config (never its path) and the name the operator
     gave it, what it held and the period that was scanned, which is the window whether or not
-    anything was found in it; or why it could not be read."""
+    anything was found in it; or why it could not be read or was left out."""
     name = source.name()
     who = f"source {place} ({read.kind}{f' {name}' if name else ''})"
     if read.failure is not None:
         return f"{who}: FAILED, {read.failure}"
+    if read.skipped is not None:
+        return f"{who}: {read.skipped}"
     held = f"{len(read.events)} events"
     if read.events:
         first = min(event.when for event in read.events).date()
         last = max(event.when for event in read.events).date()
         held += f" dated {first} to {last}"
-    return f"{who}: {held}, scanned {since.date()} to {until.date()}, read in {read.seconds:.1f} s"
+    chats = (
+        f", {read.matched} conversations with a number, {read.unmatched} unmatched (no number)"
+        if read.matched is not None
+        else ""
+    )
+    return (
+        f"{who}: {held}, scanned {since.date()} to {until.date()}{chats}, "
+        f"read in {read.seconds:.1f} s"
+    )
 
 
 def _cards_of(contacts: Path) -> list[Card]:

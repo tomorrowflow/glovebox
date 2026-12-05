@@ -29,3 +29,8 @@ class SourceRead:
     known_ids: frozenset[str] = field(default_factory=frozenset)
     unmatched: int = 0
     failure: str | None = None  # why the source could not be read (fixed text), if it could not
+    # Set by a source that counts its chats: how many were matched to a number (`unmatched` is the
+    # rest).
+    matched: int | None = None
+    # Set when the source was left out of the run: what the operator is told instead of its events.
+    skipped: str | None = None

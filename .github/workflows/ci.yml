@@ -19,6 +19,14 @@ jobs:
           cache-dependency-path: constraints.txt
       - name: Install
         run: python3 -m venv .venv && .venv/bin/pip install -c constraints.txt -e ".[dev]"
+      - name: Install sqlcipher
+        # The Signal Desktop source reads a SQLCipher database through the `sqlcipher` CLI; its
+        # tests are skipped where the CLI is missing. The version CI got is printed here.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sqlcipher
+          dpkg-query --show sqlcipher
+          echo "PRAGMA cipher_version;" | sqlcipher
       - name: Lint
         run: .venv/bin/python -m ruff check . && .venv/bin/python -m ruff format --check .
       - name: Type check
