@@ -256,6 +256,34 @@ def test_a_number_in_national_form_is_matched_only_with_a_default_region(
     ]
 
 
+def test_a_rewritten_number_is_labeled_only_where_it_matched_a_message(tmp_path: Path) -> None:
+    db, messages, config = setup(tmp_path)
+    converse(messages, ELLA, sent=[0, 1, 2], received=[3])  # nothing under her rewritten number
+    contacts = address_book(
+        tmp_path, card("Ella Aaltonen", emails=(ELLA,), numbers=("0170 1111111",))
+    )
+
+    result = suggest(db, contacts, config, "--default-region", "DE", "--yes")
+
+    assert [(row[1], row[5], row[6:]) for row in plan_rows(result)] == [
+        ("Ella Aaltonen", "1 identities", [])
+    ]
+    assert operator(db, "label", "list").stdout == f"{ELLA}\tElla Aaltonen\n"
+
+
+def test_a_card_that_cannot_be_read_is_counted_as_skipped(tmp_path: Path) -> None:
+    db, messages, config = setup(tmp_path)
+    contacts = address_book(
+        tmp_path,
+        card("Ella Aaltonen", emails=(ELLA,)),
+        ["BEGIN:VCARD", "VERSION:2.1", "FN:Old Format", f"EMAIL:{TOM}", "END:VCARD"],
+    )
+
+    result = suggest(db, contacts, config, "--yes")
+
+    assert "cards skipped (unreadable, or the name is not a valid label): 1" in result.stdout
+
+
 def test_an_unknown_default_region_is_refused(tmp_path: Path) -> None:
     db, messages, config = setup(tmp_path)
     contacts = address_book(tmp_path, card("Ella Aaltonen", numbers=("0170 1111111",)))
@@ -441,7 +469,7 @@ def test_the_summary_counts_and_the_cleanup_line_follow_the_plan(tmp_path: Path)
     lines = result.stdout.splitlines()
     assert "cards read: 3" in lines
     assert "cards matched: 1" in lines
-    assert "cards skipped (the name is not a valid label): 1" in lines
+    assert "cards skipped (unreadable, or the name is not a valid label): 1" in lines
     assert "already labeled: 0 identities" in lines
     assert "duplicate identities dropped: 0" in lines
     assert "unmatched messenger IDs: 0" in lines

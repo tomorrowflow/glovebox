@@ -20,7 +20,12 @@ from glovebox.suggest import imessage, whatsapp
 from glovebox.suggest.config import SourceConfig, load_config
 from glovebox.suggest.events import SourceRead, SuggestError
 from glovebox.suggest.numbers import country_code
-from glovebox.suggest.people import people_of, resolve, with_whatsapp_ids
+from glovebox.suggest.people import (
+    people_of,
+    resolve,
+    with_whatsapp_ids,
+    without_unmatched_rewrites,
+)
 from glovebox.suggest.ranking import Ranked, rank
 from glovebox.vcard import Card, parse_cards
 
@@ -44,6 +49,9 @@ def run(
     stdin: TextIO,
 ) -> int:
     config = load_config(config_path)
+    for source in config.sources:
+        if source.kind not in READERS:
+            raise SuggestError(f"a source's `kind` is one of: {', '.join(READERS)}")
     if top < 1:
         raise SuggestError("--top is at least 1")
     code = country_code(region) if region is not None else None
@@ -55,23 +63,24 @@ def run(
     window = timedelta(days=365 * config.window_years)
     reads = [READERS[source.kind](source, now - window) for source in config.sources]
 
-    people, skipped_names = people_of(cards, code)
-    known_ids = frozenset(id_ for read in reads for id_ in read.known_ids)
+    events = [event for read in reads for event in read.events]
+    people, skipped = people_of(cards, code)
+    people = without_unmatched_rewrites(people, {event.identity for event in events})
+    known_ids = frozenset(known for read in reads for known in read.known_ids)
     resolution = resolve(with_whatsapp_ids(people, known_ids), labels)
-    ranked, matched = rank(
-        resolution.people, (event for read in reads for event in read.events), now, window
-    )
+    ranked, matched = rank(resolution.people, events, now, window)
     eligible = [entry for entry in ranked if entry.eligible]
     proposals = [entry for entry in eligible if not entry.person.labeled]
     chosen = proposals[:top]
+    already = [entry for entry in eligible if entry.person.labeled]
 
-    for line in _plan_lines(chosen, proposals, top, [e for e in eligible if e.person.labeled]):
+    for line in _plan_lines(chosen, proposals, top, already):
         print(line, file=out)
     print("", file=out)
     counts = [
         ("cards read", len(cards)),
         ("cards matched", matched),
-        ("cards skipped (the name is not a valid label)", skipped_names),
+        ("cards skipped (unreadable, or the name is not a valid label)", skipped),
         ("already labeled", f"{resolution.already_labeled} identities"),
         ("duplicate identities dropped", resolution.duplicates),
         ("unmatched messenger IDs", sum(read.unmatched for read in reads)),
@@ -83,7 +92,7 @@ def run(
     print("", file=out)
 
     selected = [
-        (entry.person.label, tuple(identity.value for identity in entry.person.new))
+        (entry.person.label, tuple(identity.value for identity in entry.person.unlabeled))
         for entry in chosen
     ]
     identities = sum(len(values) for _, values in selected)
@@ -125,10 +134,10 @@ def _plan_lines(
             f"{entry.score:.2f}",
             f"{entry.contact_days} contact days",
             ",".join(entry.channels),
-            f"{len(entry.person.new)} identities",
+            f"{len(entry.person.unlabeled)} identities",
         ]
-        rewritten = [shown(i.value) for i in entry.person.new if i.kind == "rewritten"]
-        derived = [shown(i.value) for i in entry.person.new if i.kind == "whatsapp"]
+        rewritten = [shown(i.value) for i in entry.person.unlabeled if i.kind == "rewritten"]
+        derived = [shown(i.value) for i in entry.person.unlabeled if i.kind == "whatsapp"]
         if rewritten:
             fields.append(f"rewritten: {', '.join(rewritten)}")
         if derived:
@@ -141,7 +150,8 @@ def _plan_lines(
             f"{proposals[len(chosen)].score:.2f}"
         )
     else:
-        lines.append(f"all {len(chosen)} eligible people fit under --top {top}")
+        lowest = f"; the lowest scores {chosen[-1].score:.2f}" if chosen else ""
+        lines.append(f"all {len(chosen)} eligible people fit under --top {top}{lowest}")
     if labeled:
         lines += ["", "already labeled, not proposed:"]
         lines += [f"  {entry.person.label}\t{entry.score:.2f}" for entry in labeled]

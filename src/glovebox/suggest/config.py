@@ -21,7 +21,6 @@ from glovebox.suggest.events import SuggestError
 MAX_CONFIG_BYTES = 64 * 1024
 DEFAULT_WINDOW_YEARS = 3
 MAX_WINDOW_YEARS = 20
-KINDS = ("imessage", "whatsapp")
 
 
 @dataclass(frozen=True)
@@ -85,7 +84,7 @@ def _config_of(document: object) -> SuggestConfig:
     sources = []
     for entry in listed:
         kind = entry.get("kind") if isinstance(entry, dict) else None
-        if kind not in KINDS:
-            raise SuggestError(f"a source's `kind` is one of: {', '.join(KINDS)}")
+        if not isinstance(kind, str):
+            raise SuggestError("every source needs a `kind`")
         sources.append(SourceConfig(kind, entry))
     return SuggestConfig(Path(os.path.expanduser(gate_db)), years, tuple(sources))

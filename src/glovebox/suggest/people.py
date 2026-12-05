@@ -17,9 +17,8 @@ from glovebox.formats import is_label
 from glovebox.label_import import E164, address_identity
 from glovebox.labels import normalized_label
 from glovebox.suggest.numbers import card_number_identity
+from glovebox.suggest.whatsapp import DIRECT_SUFFIX
 from glovebox.vcard import Card
-
-WHATSAPP_DOMAIN = "@s.whatsapp.net"
 
 
 @dataclass(frozen=True)
@@ -40,12 +39,12 @@ class Resolved:
 
     label: str
     matching: frozenset[str]  # every identity whose events count for the person
-    new: tuple[Identity, ...]  # the ones that would be labeled, which are not yet
+    unlabeled: tuple[Identity, ...]  # the ones that would be labeled: they have no label yet
 
     @property
     def labeled(self) -> bool:
         """Every identity of the person already has a label, so there is nothing to propose."""
-        return not self.new
+        return not self.unlabeled
 
 
 @dataclass(frozen=True)
@@ -57,14 +56,13 @@ class Resolution:
 
 def people_of(cards: Sequence[Card], country_code: str | None) -> tuple[list[Person], int]:
     """The people with a usable name and at least one identity, and the number of cards skipped
-    because their name is no valid label (never rewritten here: a label is the card's name)."""
+    because they could not be read or their name is no valid label (never rewritten here: a
+    label is the card's name)."""
     people: list[Person] = []
     skipped = 0
     for card in cards:
-        if card.problem is not None:
-            continue
         name = normalized_label(card.name or "")
-        if not is_label(name):
+        if card.problem is not None or not is_label(name):
             skipped += 1
             continue
         found: dict[str, Identity] = {}
@@ -81,6 +79,22 @@ def people_of(cards: Sequence[Card], country_code: str | None) -> tuple[list[Per
     return people, skipped
 
 
+def without_unmatched_rewrites(people: Sequence[Person], seen: Collection[str]) -> list[Person]:
+    """Each person without the numbers rewritten from national form that no message was found
+    under: a rewritten number is a guess, and is kept only where it matched."""
+    return [
+        replace(
+            person,
+            identities=tuple(
+                identity
+                for identity in person.identities
+                if identity.kind != "rewritten" or identity.value in seen
+            ),
+        )
+        for person in people
+    ]
+
+
 def with_whatsapp_ids(people: Sequence[Person], known_ids: Collection[str]) -> list[Person]:
     """Each person with the WhatsApp ID of every number that occurs in the WhatsApp store: an ID
     that is not there is never derived."""
@@ -90,7 +104,7 @@ def with_whatsapp_ids(people: Sequence[Person], known_ids: Collection[str]) -> l
             Identity(jid, "whatsapp")
             for identity in person.identities
             if E164.fullmatch(identity.value)
-            and (jid := f"{identity.value[1:]}{WHATSAPP_DOMAIN}") in known_ids
+            and (jid := f"{identity.value[1:]}{DIRECT_SUFFIX}") in known_ids
             and jid not in {other.value for other in person.identities}
         ]
         result.append(replace(person, identities=person.identities + tuple(derived)))
