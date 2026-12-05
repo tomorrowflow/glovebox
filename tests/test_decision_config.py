@@ -106,8 +106,9 @@ def test_the_decision_model_is_part_of_what_makes_a_classification_stale() -> No
     assert digest(decision=DECISION, local={}) == hybrid  # and the same again
 
 
-def test_a_configuration_with_no_decision_model_keeps_its_digest() -> None:
-    """Adding the decision backend re-queues nothing for an operator who does not use it."""
+def test_a_configuration_with_no_decision_model_adds_nothing_to_its_digest() -> None:
+    """With no decision model, a default `local` section is the same configuration as none (the
+    digest changes with the code's versions, not with this)."""
     assert parse_classifier_config({}).digest("home") == parse_classifier_config(
         {"inference": {"local": {}}}
     ).digest("home")

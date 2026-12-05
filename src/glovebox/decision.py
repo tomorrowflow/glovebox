@@ -35,14 +35,15 @@ NUM_CTX = re.compile(r"^num_ctx\s+(\d+)\s*$", re.MULTILINE)
 # What Ollama served as the context before a tag set one; `tev1:4b` has it.
 DEFAULT_NUM_CTX = 2048
 # Ollama refuses a prompt over `num_ctx` ("input is never truncated"), so the gate fits the
-# prompt to it with an estimate that errs on the side of cutting: an ASCII character counts
-# as half a token (English is about a quarter) and any other as a whole one (a CJK ideograph
-# is about that). Costs are kept in half tokens, so that they stay whole numbers.
+# prompt to it with an estimate that is generous for ordinary text: an ASCII character counts
+# as half a token (English is about a quarter) and any other as a whole one (a CJK ideograph is
+# about that; an emoji or a rare character can cost more, and so can a long run of digits or
+# base64). A cost is kept in half tokens, `units`, so that it stays a whole number.
 UNITS_PER_TOKEN = 2
 # Room kept, in tokens, for the model's own prompt template around the questions and the item.
 TEMPLATE_TOKENS = 100
-# The least of an item that is worth deciding on, in tokens. Topic descriptions give way
-# before the item does.
+# The most of an item the questions must leave room for, in tokens, before the topics'
+# descriptions give way; a shorter item needs only its own length.
 MIN_ITEM_TOKENS = 300
 # How much of each topic's description the questions keep, tried in this order until the
 # questions leave room for the item. A topic's ID and name are never dropped.
@@ -76,7 +77,8 @@ def questions(topics: Sequence[Topic], description_chars: int | None = None) -> 
     (`inference.INSTRUCTIONS`), each as a choice among listed options. Each topic's description
     is cut to `description_chars` (all of it for None)."""
     listing = {
-        topic.id: topic.name + _description(topic.description[:description_chars])
+        topic.id: topic.name
+        + (f". {kept}" if (kept := topic.description[:description_chars]) else "")
         for topic in topics
     }
     listing[TOPIC_OTHER] = "none of the other topics fits"
@@ -102,10 +104,6 @@ def _choice(instructions: str, criteria: Mapping[str, str]) -> dict[str, Any]:
     return {"type": "choice", "instructions": instructions, "criteria": dict(criteria)}
 
 
-def _description(text: str) -> str:
-    return f". {text}" if text else ""
-
-
 def _cost(char: str) -> int:
     return 1 if char.isascii() else UNITS_PER_TOKEN
 
@@ -114,17 +112,19 @@ def _units(text: str) -> int:
     return sum(_cost(char) for char in text)
 
 
-def _fitted_questions(topics: Sequence[Topic], units: int) -> dict[str, Any]:
-    """The questions with as much of the topics' descriptions as leaves `MIN_ITEM_TOKENS` of
-    the `units` for the item. All the topics stay as options: only their descriptions give way.
-    Raises ValueError when even the names leave less than that."""
+def _fitted_questions(
+    topics: Sequence[Topic], budget: int, item: str
+) -> tuple[dict[str, Any], int]:
+    """The questions with as much of the topics' descriptions as leaves room for the item in
+    the `budget` of units, and the units that are left. The room needed is the item's own, or
+    `MIN_ITEM_TOKENS` of it when it is longer. All the topics stay as options: only their
+    descriptions give way. Raises ValueError when even the names leave less than that."""
+    needed = min(_units(item), MIN_ITEM_TOKENS * UNITS_PER_TOKEN)
     for cap in DESCRIPTION_CAPS:
         asked = questions(topics, cap)
-        if (
-            _units(json.dumps(asked, ensure_ascii=False))
-            <= units - MIN_ITEM_TOKENS * UNITS_PER_TOKEN
-        ):
-            return asked
+        room = budget - _units(json.dumps(asked, ensure_ascii=False))
+        if room >= needed:
+            return asked, room
     raise ValueError("the questions fill the model's context")
 
 
@@ -181,9 +181,8 @@ class DecisionClassifier(JsonPoster):
         return self._num_ctx
 
     def _ask(self, text: str, topics: Sequence[Topic]) -> dict[str, str]:
-        units = (self._context() - TEMPLATE_TOKENS) * UNITS_PER_TOKEN
-        asked = _fitted_questions(topics, units)
-        room = units - _units(json.dumps(asked, ensure_ascii=False))
+        budget = (self._context() - TEMPLATE_TOKENS) * UNITS_PER_TOKEN
+        asked, room = _fitted_questions(topics, budget, text)
         body = json.dumps(
             {"model": self._model, "state": _prefix(text, room), "questions": asked}
         ).encode()

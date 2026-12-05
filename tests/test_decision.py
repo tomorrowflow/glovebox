@@ -167,7 +167,7 @@ def test_the_stand_in_refuses_a_prompt_over_its_context_as_ollama_does() -> None
         status, error = refused_by_ollama(server.url, LONG_ITEM)
 
     assert status == 400
-    assert error == "prompt has 5738 tokens; expected 1–2048 (input is never truncated)"
+    assert error == "prompt has 5739 tokens; expected 1–2048 (input is never truncated)"
 
 
 @pytest.mark.parametrize("context", [2048, 8192])
@@ -225,6 +225,10 @@ def sent_questions(server: DecisionStandin) -> dict[str, Any]:
 
 # The answers to a question about `described_topics`, whose IDs are not `ANSWERS`' topic.
 TOPIC0 = {**ANSWERS, "topic": "topic0"}
+# ASCII characters per token at which the stand-in is as strict as the gate's own estimate.
+STRICT = 2
+# A cut item keeps at least this many characters (300 tokens of the gate's estimate are 600).
+MIN_KEPT = 400
 
 
 @pytest.mark.parametrize("context", [2048, 8192])
@@ -232,7 +236,7 @@ def test_long_topic_descriptions_are_shortened_so_that_a_short_item_is_still_dec
     context: int,
 ) -> None:
     topics = described_topics(8)
-    with deciding(TOPIC0, context=context, chars_per_token=2) as server:
+    with deciding(TOPIC0, context=context, chars_per_token=STRICT) as server:
         assert decision(server.url).decide("Subject s\n\nbody", topics) == TOPIC0
 
     assert server.states() == ["Subject s\n\nbody"]
@@ -244,7 +248,7 @@ def test_long_topic_descriptions_are_shortened_so_that_a_short_item_is_still_dec
 
 def test_topic_descriptions_that_fit_the_context_are_sent_whole() -> None:
     topics = described_topics(8)
-    with deciding(TOPIC0, context=8192, chars_per_token=2) as server:
+    with deciding(TOPIC0, context=8192, chars_per_token=STRICT) as server:
         decision(server.url).decide("Subject s\n\nbody", topics)
 
     criteria = sent_questions(server)["topic"]["criteria"]
@@ -253,12 +257,23 @@ def test_topic_descriptions_that_fit_the_context_are_sent_whole() -> None:
 
 def test_a_small_context_keeps_less_of_each_description_and_still_the_start_of_each() -> None:
     topics = described_topics(8)
-    with deciding(TOPIC0, context=2048, chars_per_token=2) as server:
+    with deciding(TOPIC0, context=2048, chars_per_token=STRICT) as server:
         decision(server.url).decide("Subject s\n\nbody", topics)
 
     criteria = sent_questions(server)["topic"]["criteria"]
     assert len(criteria["topic3"]) < len(f"Topic 3. {topics[3].description}")
     assert criteria["topic3"].startswith("Topic 3")
+
+
+def test_a_short_item_leaves_the_descriptions_more_room_than_a_long_one() -> None:
+    topics = described_topics(10)
+    kept = {}
+    for name, item in (("short", "Subject s\n\nbody"), ("long", LONG_ITEM)):
+        with deciding(TOPIC0, context=2048, chars_per_token=STRICT) as server:
+            decision(server.url).decide(item, topics)
+        kept[name] = len(sent_questions(server)["topic"]["criteria"]["topic3"])
+
+    assert kept["short"] > kept["long"] > len("Topic 3")
 
 
 @pytest.mark.parametrize("context", [2048, 8192])
@@ -268,11 +283,11 @@ def test_a_long_item_is_cut_to_what_the_questions_leave_and_still_decided(
 ) -> None:
     topics = described_topics(topic_count)
     item = LONG_ITEM + LONG_ITEM
-    with deciding(TOPIC0, context=context, chars_per_token=2) as server:
+    with deciding(TOPIC0, context=context, chars_per_token=STRICT) as server:
         assert decision(server.url).decide(item, topics) == TOPIC0
 
     [state] = server.states()
-    assert 400 < len(state) < len(item) and item.startswith(state)
+    assert MIN_KEPT < len(state) < len(item) and item.startswith(state)
 
 
 @pytest.mark.parametrize("context", [2048, 8192])
@@ -282,7 +297,7 @@ def test_text_that_takes_a_token_a_character_is_cut_to_fit_as_well(context: int)
         assert decision(server.url).decide(item, TOPIC_LIST) == ANSWERS
 
     [state] = server.states()
-    assert 400 < len(state) < len(item) and item.startswith(state)
+    assert MIN_KEPT < len(state) < len(item) and item.startswith(state)
 
 
 def test_topics_in_a_script_that_takes_a_token_a_character_fit_the_context_too() -> None:
@@ -293,13 +308,17 @@ def test_topics_in_a_script_that_takes_a_token_a_character_fit_the_context_too()
     assert server.states() == ["Subject s\n\nbody"]
 
 
-def test_topic_names_that_alone_fill_the_context_leave_the_item_unavailable() -> None:
-    topics = described_topics(32, description_chars=0, name="N" * 90)
-    with deciding(ANSWERS, context=2048, chars_per_token=2) as server:
+def test_topic_names_that_alone_fill_the_context_leave_the_item_unavailable(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    topics = described_topics(32, description_chars=0, name="SECRETNAME" * 9)
+    with deciding(ANSWERS, context=2048, chars_per_token=STRICT) as server:
         with pytest.raises(ClassifierUnavailable):
             decision(server.url).decide("Subject s\n\nbody", topics)
 
     assert server.seen == []
+    assert "SECRETNAME" not in caplog.text
 
 
 def test_questions_that_fill_the_context_leave_the_item_unavailable_and_nothing_is_sent() -> None:

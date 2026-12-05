@@ -47,7 +47,7 @@ VALIDATION_VERSION = 4
 # Bumped when the prompt or the request sent to a model changes, for the same reason.
 INFERENCE_VERSION = 4
 # The same for the decision model's questions and for the chat model's narrower request after it.
-DECISION_VERSION = 2
+DECISION_VERSION = 3
 
 
 @dataclass(frozen=True)

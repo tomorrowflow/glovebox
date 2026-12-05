@@ -6,6 +6,7 @@ says nothing about a real decision model's quality.
 """
 
 import json
+import math
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -48,8 +49,9 @@ def prompt_tokens(state: str, questions: object, chars_per_token: float) -> int:
     """The tokens of a prompt as the stand-in counts them: an ASCII character is a fraction of
     one, any other character (a CJK ideograph, an emoji) a whole one, the way a tokenizer takes
     text that is not in its common vocabulary."""
+    # Its own rule for what is ASCII, not the gate's, so that the two cannot drift together.
     text = state + json.dumps(questions, ensure_ascii=False)
-    return int(sum(1 if ord(char) > 127 else 1 / chars_per_token for char in text))
+    return math.ceil(sum(1 if ord(char) > 127 else 1 / chars_per_token for char in text))
 
 
 class DecisionStandin(ThreadingHTTPServer):
