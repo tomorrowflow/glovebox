@@ -53,6 +53,8 @@ def microsoft(trusted_certificate: Path, monkeypatch: pytest.MonkeyPatch) -> Ite
     for name, value in trust_environment(trusted_certificate).items():
         monkeypatch.setenv(name, value)
     with microsoft_serving(trusted_certificate) as stand_in:
+        # The config has no endpoint: the source reads Microsoft's Graph, and only a test moves it.
+        monkeypatch.setattr(suggest_o365, "GRAPH_BASE", stand_in.graph)
         yield stand_in
 
 
@@ -104,13 +106,8 @@ def sign_in(stand_in: Microsoft, path: Path) -> Path:
     return path
 
 
-def o365_source(stand_in: Microsoft, credentials: Path) -> dict[str, object]:
-    return {
-        "kind": "o365",
-        "name": "work",
-        "credentials": str(credentials),
-        "source": stand_in.graph,
-    }
+def o365_source(credentials: Path) -> dict[str, object]:
+    return {"kind": "o365", "name": "work", "credentials": str(credentials)}
 
 
 def suggest(db: Path, contacts: Path, config: Path) -> tuple[int, str]:
@@ -149,7 +146,7 @@ def test_sent_items_and_inbox_give_the_events_and_only_the_allowed_fields_are_as
     microsoft.messages = [received_message("R1", 3, ELLA)]
     login = sign_in(microsoft, tmp_path / "o365-sidecar.json")
     contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
-    config = sidecar_config(tmp_path, db, o365_source(microsoft, login))
+    config = sidecar_config(tmp_path, db, o365_source(login))
 
     status, output = suggest(db, contacts, config)
 
@@ -191,7 +188,7 @@ def test_a_message_to_more_than_five_people_gives_no_event(
     microsoft.messages = [received_message("R1", 5, ELLA)]
     login = sign_in(microsoft, tmp_path / "o365-sidecar.json")
     contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
-    config = sidecar_config(tmp_path, db, o365_source(microsoft, login))
+    config = sidecar_config(tmp_path, db, o365_source(login))
 
     _, output = suggest(db, contacts, config)
 
@@ -209,7 +206,7 @@ def test_a_person_who_never_wrote_back_is_not_proposed(
     contacts = address_book(
         tmp_path, card("Ella Aaltonen", emails=(ELLA,)), card("Tom Berg", emails=(TOM,))
     )
-    config = sidecar_config(tmp_path, db, o365_source(microsoft, login))
+    config = sidecar_config(tmp_path, db, o365_source(login))
 
     _, output = suggest(db, contacts, config)
 
@@ -223,7 +220,7 @@ def test_next_links_are_followed_to_the_last_page(microsoft: Microsoft, tmp_path
     microsoft.messages = [received_message("R1", 7, ELLA)]
     login = sign_in(microsoft, tmp_path / "o365-sidecar.json")
     contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
-    config = sidecar_config(tmp_path, db, o365_source(microsoft, login))
+    config = sidecar_config(tmp_path, db, o365_source(login))
 
     _, output = suggest(db, contacts, config)
 
@@ -243,7 +240,7 @@ def test_retry_after_is_honored_on_429_and_503(
     microsoft.throttle = [(429, "7"), (503, "3")]
     login = sign_in(microsoft, tmp_path / "o365-sidecar.json")
     contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
-    config = sidecar_config(tmp_path, db, o365_source(microsoft, login))
+    config = sidecar_config(tmp_path, db, o365_source(login))
 
     _, output = suggest(db, contacts, config)
 
@@ -272,8 +269,8 @@ def test_the_gates_own_login_file_is_refused_and_never_touched(
     config = sidecar_config(
         tmp_path,
         db,
-        o365_source(microsoft, gate_login),
-        o365_source(microsoft, link),
+        o365_source(gate_login),
+        o365_source(link),
         {"kind": "imessage", "path": str(messages.path)},
     )
 
@@ -305,7 +302,7 @@ def test_the_sidecar_signs_in_for_itself_and_the_gates_login_is_not_rewritten(
     microsoft.sent_messages = [sent_message(f"S{age}", age, [ELLA]) for age in range(3)]
     microsoft.messages = [received_message("R1", 5, ELLA)]
     contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
-    config = sidecar_config(tmp_path, db, o365_source(microsoft, own))
+    config = sidecar_config(tmp_path, db, o365_source(own))
 
     status, output = suggest(db, contacts, config)
 
@@ -332,7 +329,7 @@ def test_a_login_that_could_write_is_refused_before_anything_is_read(
     config = sidecar_config(
         tmp_path,
         db,
-        o365_source(microsoft, login),
+        o365_source(login),
         {"kind": "imessage", "path": str(messages.path)},
     )
 
@@ -356,7 +353,7 @@ def test_a_graph_outage_fails_that_source_and_the_others_carry_on(
     config = sidecar_config(
         tmp_path,
         db,
-        o365_source(microsoft, login),
+        o365_source(login),
         {"kind": "imessage", "path": str(messages.path)},
     )
 
@@ -367,3 +364,65 @@ def test_a_graph_outage_fails_that_source_and_the_others_carry_on(
     assert "source 1 (o365 work): FAILED, Microsoft Graph could not be read" in output
     assert "source 2 (imessage): 4 events" in output
     assert pauses == [suggest_o365.DEFAULT_PAUSE_SECONDS] * suggest_o365.MAX_RETRIES
+
+
+def test_a_retry_after_beyond_the_wait_budget_fails_that_source_at_once_and_never_retries_early(
+    microsoft: Microsoft, tmp_path: Path, pauses: list[float]
+) -> None:
+    db = gate_db(tmp_path)
+    messages = Messages(tmp_path / "chat.db")
+    converse(messages, ANNA, sent=[0, 1, 2], received=[3])
+    microsoft.throttle = [(429, "301")]  # one second more than the sidecar waits for
+    login = sign_in(microsoft, tmp_path / "o365-sidecar.json")
+    contacts = address_book(tmp_path, card("Anna Meyer", emails=(ANNA,)))
+    config = sidecar_config(
+        tmp_path,
+        db,
+        o365_source(login),
+        {"kind": "imessage", "path": str(messages.path)},
+    )
+
+    status, output = suggest(db, contacts, config)
+
+    assert status == 0, output
+    assert plan_names(output) == ["Anna Meyer"]
+    assert (
+        "source 1 (o365 work): FAILED, Microsoft Graph asked for a longer wait than the sidecar "
+        "waits for" in output
+    )
+    assert pauses == []
+    assert len(microsoft.graph_requests()) == 1  # not asked again
+
+
+def test_a_retry_after_at_the_budget_is_waited_out_in_full(
+    microsoft: Microsoft, tmp_path: Path, pauses: list[float]
+) -> None:
+    db = gate_db(tmp_path)
+    microsoft.sent_messages = [sent_message(f"S{age}", age, [ELLA]) for age in range(3)]
+    microsoft.messages = [received_message("R1", 5, ELLA)]
+    microsoft.throttle = [(503, "300")]
+    login = sign_in(microsoft, tmp_path / "o365-sidecar.json")
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    config = sidecar_config(tmp_path, db, o365_source(login))
+
+    _, output = suggest(db, contacts, config)
+
+    assert pauses == [300.0]
+    assert plan_names(output) == ["Ella Aaltonen"]
+
+
+def test_a_retry_after_that_is_not_a_number_of_seconds_is_treated_as_missing(
+    microsoft: Microsoft, tmp_path: Path, pauses: list[float]
+) -> None:
+    db = gate_db(tmp_path)
+    microsoft.sent_messages = [sent_message(f"S{age}", age, [ELLA]) for age in range(3)]
+    microsoft.messages = [received_message("R1", 5, ELLA)]
+    microsoft.throttle = [(429, "Wed, 21 Oct 2026 07:28:00 GMT"), (429, "nan"), (503, "-5")]
+    login = sign_in(microsoft, tmp_path / "o365-sidecar.json")
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    config = sidecar_config(tmp_path, db, o365_source(login))
+
+    _, output = suggest(db, contacts, config)
+
+    assert pauses == [suggest_o365.DEFAULT_PAUSE_SECONDS] * 3
+    assert plan_names(output) == ["Ella Aaltonen"]

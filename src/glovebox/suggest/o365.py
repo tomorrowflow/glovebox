@@ -17,6 +17,7 @@ out as its `Retry-After` says. The events of a message are those of `suggest.mai
 import http.client
 import json
 import os
+import re
 import sqlite3
 import time
 import urllib.error
@@ -34,7 +35,6 @@ from glovebox.o365 import (
     Login,
     LoginError,
     Session,
-    graph_problem,
     next_page,
     remember,
     utc_text,
@@ -53,14 +53,22 @@ from glovebox.suggest.mail import Mail, distinct, events_of
 CHANNEL = "o365"
 PAGE_SIZE = 1000
 REQUEST_TIMEOUT_SECONDS = 60
-# A throttled or unavailable Graph is asked again this many times, after the `Retry-After` it
-# names, or after `DEFAULT_PAUSE_SECONDS` if it names none, and never after more than the cap.
+# Always Microsoft's Graph: no config key moves it. Only a test replaces it, for its stand-in.
+GRAPH_BASE = GRAPH_URL
+# A throttled or unavailable Graph is asked again this many times, never before the `Retry-After`
+# it names (a number of seconds), or `DEFAULT_PAUSE_SECONDS` after if it names none that can be
+# read. A wait of more than `MAX_PAUSE_SECONDS` is not waited for: the source fails instead.
 MAX_RETRIES = 3
 DEFAULT_PAUSE_SECONDS = 5.0
 MAX_PAUSE_SECONDS = 300.0
 RETRY_STATUSES = frozenset({429, 503})
+SECONDS = re.compile(r"\d{1,9}")
 SENT_PATH = "/me/mailFolders/sentitems/messages"
 INBOX_PATH = "/me/mailFolders/inbox/messages"
+
+
+class WaitTooLong(SourceError):
+    """Graph asked for a longer wait than `MAX_PAUSE_SECONDS`."""
 
 
 def pause(seconds: float) -> None:
@@ -70,17 +78,9 @@ def pause(seconds: float) -> None:
 def check(source: SourceConfig) -> None:
     """Raises SuggestError if the source's entry in the config is not usable as written."""
     source.path("credentials")
-    problem = graph_problem(_graph_url(source))
-    if problem is not None:
-        raise SuggestError(problem)
-
-
-def _graph_url(source: SourceConfig) -> str:
-    """Graph's address: the public cloud's, unless the entry names another with `source`."""
-    value = source.options.get("source", GRAPH_URL)
-    if not isinstance(value, str) or not value:
-        raise SuggestError("`source` of an o365 source is Graph's https address")
-    return value.rstrip("/")
+    if "source" in source.options:
+        # The login's token goes only to Microsoft's Graph, wherever a config might point.
+        raise SuggestError("an o365 source reads Microsoft Graph only: remove its `source`")
 
 
 def gate_login_files(gate_db: Path) -> list[Path]:
@@ -129,21 +129,25 @@ def read_events(
         raise SuggestError(
             "that file is not a Microsoft login: make it with `glovebox o365-login`"
         ) from None
-    base = _graph_url(source)
     try:
         session = Session(login)
         events = []
         try:
             fields = ("toRecipients", "ccRecipients")
-            for mail in _mail(base, session, SENT_PATH, fields, "sentDateTime", since):
+            for mail in _mail(GRAPH_BASE, session, SENT_PATH, fields, "sentDateTime", since):
                 events += events_of(mail, CHANNEL, "sent", identities)
-            for mail in _mail(base, session, INBOX_PATH, ("from",), "receivedDateTime", since):
+            inbox = _mail(GRAPH_BASE, session, INBOX_PATH, ("from",), "receivedDateTime", since)
+            for mail in inbox:
                 events += events_of(mail, CHANNEL, "received", identities)
         finally:
             remember(credentials, session)  # the token may have been refreshed while reading
     except SourceBlocked:
         raise SuggestError(
             "Microsoft refused the login: sign in again with `glovebox o365-login`"
+        ) from None
+    except WaitTooLong:
+        raise SuggestError(
+            "Microsoft Graph asked for a longer wait than the sidecar waits for"
         ) from None
     except Exception:  # MSAL raises whatever its HTTP and parsing layers do
         raise SuggestError("Microsoft Graph could not be read") from None
@@ -235,9 +239,14 @@ def _get(url: str, token: str) -> Mapping[str, object]:
 
 
 def _pause_of(retry_after: str | None) -> float:
-    """The seconds `Retry-After` asks for, kept within the cap, or the default if it says none."""
-    try:
-        seconds = float(retry_after) if retry_after is not None else DEFAULT_PAUSE_SECONDS
-    except ValueError:
+    """The seconds `Retry-After` asks for, or the default if it says none that can be read (a
+    date is not read: Graph sends seconds).
+
+    Raises WaitTooLong if it asks for more than `MAX_PAUSE_SECONDS`.
+    """
+    if retry_after is None or SECONDS.fullmatch(retry_after.strip()) is None:
         return DEFAULT_PAUSE_SECONDS
-    return min(max(seconds, 0.0), MAX_PAUSE_SECONDS)
+    seconds = float(retry_after)
+    if seconds > MAX_PAUSE_SECONDS:
+        raise WaitTooLong
+    return seconds

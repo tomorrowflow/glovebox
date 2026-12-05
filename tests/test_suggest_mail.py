@@ -159,6 +159,8 @@ def test_a_source_entry_that_cannot_be_used_stops_the_run_before_anything_is_rea
         {**good, "source": "imaps://imap.example.test/INBOX"},
         {**good, "sent_folder": 7},
         {**good, "name": 7},
+        # An o365 source reads Microsoft Graph and nothing else: no entry names another host.
+        {"kind": "o365", "credentials": login, "source": "https://graph.example.test/v1.0"},
     ]
 
     for entry in bad_entries:
