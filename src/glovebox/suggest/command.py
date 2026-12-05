@@ -48,6 +48,7 @@ def run(
     out: TextIO,
     stdin: TextIO,
 ) -> int:
+    contacts = contacts.expanduser()  # a quoted `~/…` reaches us unexpanded, as in the docs
     config = load_config(config_path)
     for source in config.sources:
         if source.kind not in READERS:

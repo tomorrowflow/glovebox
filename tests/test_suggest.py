@@ -8,6 +8,7 @@ N days before it. All names, addresses and numbers are fictional.
 """
 
 import io
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -484,6 +485,30 @@ def test_the_summary_counts_and_the_cleanup_line_follow_the_plan(tmp_path: Path)
     )
     assert "wrote 1 label(s)" in lines
     assert lines[-1] == f"to delete the address book you exported: rm {contacts}"
+
+
+def test_a_quoted_home_path_with_spaces_is_expanded_for_reading_and_for_the_cleanup_line(
+    tmp_path: Path,
+) -> None:
+    db, messages, config = setup(tmp_path)
+    converse(messages, ELLA, sent=[0, 1, 2], received=[3])
+    home = tmp_path / "home"
+    folder = home / "Documents" / "glovebox sidecar"
+    folder.mkdir(parents=True)
+    book = address_book(folder, card("Ella Aaltonen", emails=(ELLA,)))
+    book = book.rename(folder / "iCloud Contacts.vcf")
+    typed = Path("~/Documents/glovebox sidecar/iCloud Contacts.vcf")  # the shell leaves `~` alone
+
+    result = operator(
+        db, "label", "suggest", str(typed), "--config", str(config), "--yes", HOME=str(home)
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert operator(db, "label", "list").stdout == f"{ELLA}\tElla Aaltonen\n"
+    assert result.stdout.splitlines()[-1] == (
+        f"to delete the address book you exported: rm {shlex.quote(str(book))}"
+    )
+    assert book.is_file()
 
 
 def test_each_configured_source_is_named_by_its_place_and_reports_the_period_it_scanned(
