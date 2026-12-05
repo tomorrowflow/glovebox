@@ -7,13 +7,15 @@ files, and read the written labels back with `label list`. The clock is the pinn
 N days before it. All names, addresses and numbers are fictional.
 """
 
+import io
 import subprocess
 from pathlib import Path
 
-from glovebox.suggest import imessage, whatsapp
+from glovebox.suggest import command, imessage, whatsapp
 from glovebox.suggest.config import SourceConfig
 from tests.conftest import operator
 from tests.suggest_fixtures import (
+    NOW_AT,
     SENTINEL,
     Messages,
     Wacli,
@@ -358,7 +360,7 @@ def test_whatsapp_groups_never_count_and_chats_under_other_ids_are_only_counted(
 
     assert plan_rows(result) == []
     assert "unmatched messenger IDs: 1" in result.stdout
-    assert "whatsapp: 3 events," in result.stdout
+    assert "source 1 (whatsapp): 3 events dated" in result.stdout
 
 
 def test_top_limits_the_plan_to_the_best_and_shows_the_score_at_the_cut_line(
@@ -474,7 +476,145 @@ def test_the_summary_counts_and_the_cleanup_line_follow_the_plan(tmp_path: Path)
     assert "duplicate identities dropped: 0" in lines
     assert "unmatched messenger IDs: 0" in lines
     assert any(
-        line.startswith("imessage: 4 events, 2026-01-07 to 2026-01-10, read in ") for line in lines
+        line.startswith(
+            "source 1 (imessage): 4 events dated 2026-01-07 to 2026-01-10, "
+            "scanned 2023-01-11 to 2026-01-10, read in "
+        )
+        for line in lines
     )
     assert "wrote 1 label(s)" in lines
     assert lines[-1] == f"to delete the address book you exported: rm {contacts}"
+
+
+def test_each_configured_source_is_named_by_its_place_and_reports_the_period_it_scanned(
+    tmp_path: Path,
+) -> None:
+    db, messages, _ = setup(tmp_path)
+    converse(messages, ELLA, sent=[0, 1, 2], received=[3])
+    empty = Messages(tmp_path / "other-chat.db")
+    config = sidecar_config(
+        tmp_path,
+        db,
+        {"kind": "imessage", "path": str(messages.path)},
+        {"kind": "imessage", "path": str(empty.path)},
+    )
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+
+    result = suggest(db, contacts, config, "--yes")
+
+    lines = [line for line in result.stdout.splitlines() if line.startswith("source ")]
+    assert [line.split(" read in ")[0] for line in lines] == [
+        "source 1 (imessage): 4 events dated 2026-01-07 to 2026-01-10, "
+        "scanned 2023-01-11 to 2026-01-10,",
+        "source 2 (imessage): 0 events, scanned 2023-01-11 to 2026-01-10,",
+    ]
+    assert str(tmp_path) not in "".join(lines)
+
+
+def test_a_number_known_only_to_whatsapp_is_kept_as_the_rewrite_its_id_confirms(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "glovebox.db"
+    operator(db, "label", "list")
+    wacli = Wacli(tmp_path / "wacli.db")
+    config = sidecar_config(tmp_path, db, {"kind": "whatsapp", "path": str(wacli.path)})
+    jid = "491701111111@s.whatsapp.net"
+    for age in (0, 1, 2):
+        wacli.message(jid, age=age, sent=True)
+    wacli.message(jid, age=3, sent=False)
+    contacts = address_book(
+        tmp_path,
+        card("Ella Aaltonen", numbers=("0170 1111111",)),
+        card("Tom Berg", numbers=("0170 2222222",)),  # not on WhatsApp: the guess stays out
+    )
+
+    result = suggest(db, contacts, config, "--default-region", "DE", "--yes")
+
+    assert [row[1:2] + row[5:] for row in plan_rows(result)] == [
+        ["Ella Aaltonen", "2 identities", "rewritten: +491701111111", f"whatsapp: {jid}"]
+    ]
+    assert operator(db, "label", "list").stdout.splitlines() == [
+        "+491701111111\tElla Aaltonen",
+        f"{jid}\tElla Aaltonen",
+    ]
+
+
+def test_a_whatsapp_id_that_only_an_older_record_holds_is_derived_without_adding_days(
+    tmp_path: Path,
+) -> None:
+    db, messages, _ = setup(tmp_path)
+    wacli = Wacli(tmp_path / "wacli.db")
+    config = sidecar_config(
+        tmp_path,
+        db,
+        {"kind": "imessage", "path": str(messages.path)},
+        {"kind": "whatsapp", "path": str(wacli.path)},
+    )
+    jid = "491701111111@s.whatsapp.net"
+    for age in (2000, 2001, 2002):  # before the 3-year window: they score nothing
+        wacli.message(jid, age=age, sent=True)
+    converse(messages, "+491701111111", sent=[0, 1], received=[2])
+    contacts = address_book(tmp_path, card("Ella Aaltonen", numbers=("+49 170 1111111",)))
+
+    result = suggest(db, contacts, config, "--yes")
+
+    assert plan_rows(result) == []  # two contact days only: the old WhatsApp days are no help
+    converse(messages, "+491701111111", sent=[3], received=[])
+
+    result = suggest(db, contacts, config, "--yes")
+
+    assert [row[1:] for row in plan_rows(result)] == [
+        [
+            "Ella Aaltonen",
+            "2.99",
+            "3 contact days",
+            "imessage",
+            "2 identities",
+            f"whatsapp: {jid}",
+        ]
+    ]
+
+
+class LabelsAnotherCommandAdds:
+    """Standard input that answers "y" only after another operator command has labeled a
+    contact: the plan is open on the terminal while that happens."""
+
+    def __init__(self, db: Path, contact: str, label: str) -> None:
+        self._command = (db, contact, label)
+
+    def readline(self) -> str:
+        db, contact, label = self._command
+        operator(db, "label", "add", "--contact", contact, "--label", label)
+        return "y\n"
+
+
+def test_a_label_added_while_the_plan_is_open_is_kept_and_not_counted_as_written(
+    tmp_path: Path,
+) -> None:
+    db, messages, config = setup(tmp_path)
+    converse(messages, ELLA, sent=[0, 1, 2], received=[3])
+    converse(messages, TOM, sent=[0, 1, 2], received=[3])
+    contacts = address_book(
+        tmp_path, card("Ella Aaltonen", emails=(ELLA,)), card("Tom Berg", emails=(TOM,))
+    )
+    out = io.StringIO()
+
+    status = command.run(
+        contacts,
+        config,
+        top=100,
+        region=None,
+        yes=False,
+        now=NOW_AT,
+        out=out,
+        stdin=LabelsAnotherCommandAdds(db, ELLA, "Boss"),  # type: ignore[arg-type]
+    )
+
+    assert status == 0
+    assert operator(db, "label", "list").stdout.splitlines() == [
+        f"{ELLA}\tBoss",
+        f"{TOM}\tTom Berg",
+    ]
+    assert "[y/N] wrote 1 label(s)\n1 already labeled meanwhile, left as they are\n" in (
+        out.getvalue()
+    )

@@ -20,6 +20,9 @@ DIRECT_SUFFIX = "@s.whatsapp.net"
 NOT_PERSONAL_SUFFIXES = ("@g.us", "@broadcast", "@newsletter")
 # `ts` is Unix seconds; 0 and below say nothing about when.
 QUERY = "select chat_jid, from_me, ts from messages where ts >= ?"
+# Which IDs the store holds at all, whatever the age of their messages: the membership a number
+# is checked against. It is not an event, so it adds no contact day.
+KNOWN_QUERY = f"select distinct chat_jid from messages where chat_jid like '%{DIRECT_SUFFIX}'"
 FETCH_ROWS = 1_000
 
 
@@ -29,6 +32,11 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
     unmatched: set[str] = set()
     try:
         with open_read_only(source.path()) as database:
+            known = frozenset(
+                identity
+                for (jid,) in database.execute(KNOWN_QUERY)
+                if isinstance(jid, str) and (identity := sender_identity(jid)) is not None
+            )
             cursor = database.execute(QUERY, (int(since.timestamp()),))
             while rows := cursor.fetchmany(FETCH_ROWS):
                 for jid, from_me, stamp in rows:
@@ -50,7 +58,6 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
         raise SuggestError("the WhatsApp database cannot be opened: check its path") from None
     except ChatDbError:
         raise SuggestError("the WhatsApp database could not be read") from None
-    known = frozenset(event.identity for event in events)
     return SourceRead(CHANNEL, events, time.monotonic() - started, known, len(unmatched))
 
 

@@ -65,9 +65,11 @@ def run(
 
     events = [event for read in reads for event in read.events]
     people, skipped = people_of(cards, code)
-    people = without_unmatched_rewrites(people, {event.identity for event in events})
     known_ids = frozenset(known for read in reads for known in read.known_ids)
-    resolution = resolve(with_whatsapp_ids(people, known_ids), labels)
+    seen = known_ids | {event.identity for event in events}
+    resolution = resolve(
+        without_unmatched_rewrites(with_whatsapp_ids(people, known_ids), seen), labels
+    )
     ranked, matched = rank(resolution.people, events, now, window)
     eligible = [entry for entry in ranked if entry.eligible]
     proposals = [entry for entry in eligible if not entry.person.labeled]
@@ -87,8 +89,8 @@ def run(
     ]
     for name, count in counts:
         print(f"{name}: {count}", file=out)
-    for read in reads:
-        print(_source_line(read), file=out)
+    for place, read in enumerate(reads, start=1):
+        print(_source_line(place, read, now - window, now), file=out)
     print("", file=out)
 
     selected = [
@@ -119,7 +121,10 @@ def _confirmed_write(
         if stdin.readline().strip().lower() not in ("y", "yes"):
             print("nothing written", file=out)
             return 1
-    print(f"wrote {write_labels(Access(gate_db), selected)} label(s)", file=out)
+    written = write_labels(Access(gate_db), selected, insert_only=True)
+    print(f"wrote {written} label(s)", file=out)
+    if written < identities:
+        print(f"{identities - written} already labeled meanwhile, left as they are", file=out)
     return 0
 
 
@@ -158,13 +163,17 @@ def _plan_lines(
     return lines
 
 
-def _source_line(read: SourceRead) -> str:
-    if not read.events:
-        return f"{read.kind}: 0 events, read in {read.seconds:.1f} s"
-    first = min(event.when for event in read.events).date()
-    last = max(event.when for event in read.events).date()
+def _source_line(place: int, read: SourceRead, since: datetime, until: datetime) -> str:
+    """One source of the run: its place in the config (never its path), what it held and the
+    period that was scanned, which is the window whether or not anything was found in it."""
+    held = f"{len(read.events)} events"
+    if read.events:
+        first = min(event.when for event in read.events).date()
+        last = max(event.when for event in read.events).date()
+        held += f" dated {first} to {last}"
     return (
-        f"{read.kind}: {len(read.events)} events, {first} to {last}, read in {read.seconds:.1f} s"
+        f"source {place} ({read.kind}): {held}, scanned {since.date()} to {until.date()}, "
+        f"read in {read.seconds:.1f} s"
     )
 
 

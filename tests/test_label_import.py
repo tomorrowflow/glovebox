@@ -330,6 +330,27 @@ def test_a_selection_is_written_under_its_labels_and_no_other_label_is_touched(
     ]
 
 
+def test_an_insert_only_write_keeps_a_label_that_exists_and_counts_what_it_wrote(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "glovebox.db"
+    labelled(db, "label", "add", "--contact", "ella@example.test", "--label", "Boss")
+    selection = [("Ella Fitz", ("ella@example.test", "tom@example.test"))]
+
+    assert write_labels(Access(db), selection, insert_only=True) == 1
+
+    assert operator(db, "label", "list").stdout.splitlines() == [
+        "ella@example.test\tBoss",
+        "tom@example.test\tElla Fitz",
+    ]
+    # `label import` still relabels: it writes without `insert_only`.
+    assert write_labels(Access(db), selection) == 2
+    assert operator(db, "label", "list").stdout.splitlines() == [
+        "ella@example.test\tElla Fitz",
+        "tom@example.test\tElla Fitz",
+    ]
+
+
 def test_a_name_that_breaks_the_label_rule_is_reported_and_never_trimmed_or_written(
     tmp_path: Path,
 ) -> None:

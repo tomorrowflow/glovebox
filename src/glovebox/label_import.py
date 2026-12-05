@@ -114,13 +114,15 @@ def plan_import(cards: Sequence[Card], existing: Mapping[str, str]) -> Plan:
     return Plan(tuple(entries), tuple(skipped))
 
 
-def write_labels(access: Access, selected: Sequence[tuple[str, Sequence[str]]]) -> int:
+def write_labels(
+    access: Access, selected: Sequence[tuple[str, Sequence[str]]], *, insert_only: bool = False
+) -> int:
     """Label every identity under its label, in one transaction (all or none), and return how
     many identities were labeled. It is the one write path of `label import` and of
-    `label suggest`; it never removes a label."""
+    `label suggest`; it never removes a label. `label import` may relabel; with `insert_only`,
+    as `label suggest` writes, an identity that has a label when the write happens keeps it."""
     pairs = [(identity, label) for label, identities in selected for identity in identities]
-    access.set_contact_labels(pairs)
-    return len(pairs)
+    return access.set_contact_labels(pairs, insert_only=insert_only)
 
 
 def _card_problem(card: Card) -> str | None:

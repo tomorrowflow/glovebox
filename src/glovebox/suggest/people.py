@@ -79,16 +79,25 @@ def people_of(cards: Sequence[Card], country_code: str | None) -> tuple[list[Per
     return people, skipped
 
 
+def whatsapp_id(number: str) -> str:
+    """The WhatsApp ID of an E.164 number (`+4915…`)."""
+    return f"{number[1:]}{DIRECT_SUFFIX}"
+
+
 def without_unmatched_rewrites(people: Sequence[Person], seen: Collection[str]) -> list[Person]:
-    """Each person without the numbers rewritten from national form that no message was found
-    under: a rewritten number is a guess, and is kept only where it matched."""
+    """Each person without the numbers rewritten from national form that nothing was found
+    under: a rewritten number is a guess, and is kept only where it matched, as a number or
+    through its WhatsApp ID. `seen` holds the identities of the messages and the IDs the
+    WhatsApp store holds."""
     return [
         replace(
             person,
             identities=tuple(
                 identity
                 for identity in person.identities
-                if identity.kind != "rewritten" or identity.value in seen
+                if identity.kind != "rewritten"
+                or identity.value in seen
+                or whatsapp_id(identity.value) in seen
             ),
         )
         for person in people
@@ -104,7 +113,7 @@ def with_whatsapp_ids(people: Sequence[Person], known_ids: Collection[str]) -> l
             Identity(jid, "whatsapp")
             for identity in person.identities
             if E164.fullmatch(identity.value)
-            and (jid := f"{identity.value[1:]}{DIRECT_SUFFIX}") in known_ids
+            and (jid := whatsapp_id(identity.value)) in known_ids
             and jid not in {other.value for other in person.identities}
         ]
         result.append(replace(person, identities=person.identities + tuple(derived)))
