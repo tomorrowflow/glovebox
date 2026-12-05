@@ -11,12 +11,13 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TextIO
 
 from glovebox.access import Access
 from glovebox.label_import import shown, write_labels
-from glovebox.suggest import imessage, whatsapp
+from glovebox.suggest import imap, imessage, o365, whatsapp
 from glovebox.suggest.config import SourceConfig, load_config
 from glovebox.suggest.events import SourceRead, SuggestError
 from glovebox.suggest.numbers import country_code
@@ -31,9 +32,14 @@ from glovebox.vcard import Card, parse_cards
 
 DEFAULT_TOP = 100
 MAX_TOP = 250
-READERS: dict[str, Callable[[SourceConfig, datetime], SourceRead]] = {
-    "imessage": imessage.read_events,
-    "whatsapp": whatsapp.read_events,
+Reader = Callable[[SourceConfig, datetime], SourceRead]
+# What each kind needs of its entry in the config, checked for every source before any is read:
+# a source that cannot be read is skipped, but an entry that is wrong is the operator's to fix.
+CHECKS: dict[str, Callable[[SourceConfig], object]] = {
+    "imessage": SourceConfig.path,
+    "whatsapp": SourceConfig.path,
+    "imap": imap.check,
+    "o365": o365.check,
 }
 
 
@@ -51,8 +57,10 @@ def run(
     contacts = contacts.expanduser()  # a quoted `~/…` reaches us unexpanded, as in the docs
     config = load_config(config_path)
     for source in config.sources:
-        if source.kind not in READERS:
-            raise SuggestError(f"a source's `kind` is one of: {', '.join(READERS)}")
+        if source.kind not in CHECKS:
+            raise SuggestError(f"a source's `kind` is one of: {', '.join(CHECKS)}")
+        source.name()
+        CHECKS[source.kind](source)
     if top < 1:
         raise SuggestError("--top is at least 1")
     code = country_code(region) if region is not None else None
@@ -62,10 +70,19 @@ def run(
     cards = _cards_of(contacts)
     labels = _existing_labels(config.gate_db)
     window = timedelta(days=365 * config.window_years)
-    reads = [READERS[source.kind](source, now - window) for source in config.sources]
+    people, skipped = people_of(cards, code)
+    # Mail is read for the people of the address book only: no other address is kept.
+    wanted = frozenset(identity.value for person in people for identity in person.identities)
+    # The gate's accounts are read for one thing only: which login files the sidecar must not use.
+    gate_logins = (
+        o365.gate_login_files(config.gate_db)
+        if any(source.kind == "o365" for source in config.sources)
+        else []
+    )
+    readers = _readers(wanted, gate_logins)
+    reads = [_read(readers, source, now - window) for source in config.sources]
 
     events = [event for read in reads for event in read.events]
-    people, skipped = people_of(cards, code)
     known_ids = frozenset(known for read in reads for known in read.known_ids)
     found_identities = known_ids | {event.identity for event in events}
     resolution = resolve(
@@ -90,9 +107,13 @@ def run(
     ]
     for name, count in counts:
         print(f"{name}: {count}", file=out)
-    for place, read in enumerate(reads, start=1):
-        print(_source_line(place, read, now - window, now), file=out)
+    for place, (source, read) in enumerate(zip(config.sources, reads, strict=True), start=1):
+        print(_source_line(place, source, read, now - window, now), file=out)
     print("", file=out)
+    if all(read.failure is not None for read in reads):
+        print("no source could be read: nothing written", file=out)
+        _print_cleanup(contacts, config.sources, gate_logins, out)
+        return 1
 
     selected = [
         (entry.person.label, tuple(identity.value for identity in entry.person.unlabeled))
@@ -100,8 +121,21 @@ def run(
     ]
     identities = sum(len(values) for _, values in selected)
     status = _confirmed_write(config.gate_db, selected, len(chosen), identities, yes, out, stdin)
-    print(f"to delete the address book you exported: rm {shlex.quote(str(contacts))}", file=out)
+    _print_cleanup(contacts, config.sources, gate_logins, out)
     return status
+
+
+def _print_cleanup(
+    contacts: Path, sources: Sequence[SourceConfig], gate_logins: Sequence[Path], out: TextIO
+) -> None:
+    """What the operator is left to delete: the address book and each Office 365 login made for
+    the run, but never a file that is one of the gate's own logins."""
+    print(f"to delete the address book you exported: rm {shlex.quote(str(contacts))}", file=out)
+    for source in sources:
+        if source.kind == "o365":
+            login = source.path("credentials")
+            if not o365.is_gate_login(login, gate_logins):
+                print(f"to delete the Office 365 login: rm {shlex.quote(str(login))}", file=out)
 
 
 def _confirmed_write(
@@ -164,18 +198,41 @@ def _plan_lines(
     return lines
 
 
-def _source_line(place: int, read: SourceRead, since: datetime, until: datetime) -> str:
-    """One source of the run: its place in the config (never its path), what it held and the
-    period that was scanned, which is the window whether or not anything was found in it."""
+def _readers(wanted: frozenset[str], gate_logins: Sequence[Path]) -> dict[str, Reader]:
+    """The reader of each kind: `wanted` is every identity on the vCard, `gate_logins` the login
+    files of the gate's accounts."""
+    return {
+        "imessage": imessage.read_events,
+        "whatsapp": whatsapp.read_events,
+        "imap": partial(imap.read_events, identities=wanted),
+        "o365": partial(o365.read_events, identities=wanted, gate_files=gate_logins),
+    }
+
+
+def _read(readers: dict[str, Reader], source: SourceConfig, since: datetime) -> SourceRead:
+    """The events of one source; a source that cannot be read does not stop the others."""
+    try:
+        return readers[source.kind](source, since)
+    except SuggestError as error:
+        return SourceRead(source.kind, [], 0.0, failure=str(error))
+
+
+def _source_line(
+    place: int, source: SourceConfig, read: SourceRead, since: datetime, until: datetime
+) -> str:
+    """One source of the run: its place in the config (never its path) and the name the operator
+    gave it, what it held and the period that was scanned, which is the window whether or not
+    anything was found in it; or why it could not be read."""
+    name = source.name()
+    who = f"source {place} ({read.kind}{f' {name}' if name else ''})"
+    if read.failure is not None:
+        return f"{who}: FAILED, {read.failure}"
     held = f"{len(read.events)} events"
     if read.events:
         first = min(event.when for event in read.events).date()
         last = max(event.when for event in read.events).date()
         held += f" dated {first} to {last}"
-    return (
-        f"source {place} ({read.kind}): {held}, scanned {since.date()} to {until.date()}, "
-        f"read in {read.seconds:.1f} s"
-    )
+    return f"{who}: {held}, scanned {since.date()} to {until.date()}, read in {read.seconds:.1f} s"
 
 
 def _cards_of(contacts: Path) -> list[Card]:

@@ -35,6 +35,7 @@ TENANT = "tenant-0001"
 CLIENT_ID = "client-0001"
 OPERATOR = "alice@work.example.test"
 GRAPH_PATH = "/v1.0/me/mailFolders/inbox/messages"
+SENT_PATH = "/v1.0/me/mailFolders/sentitems/messages"
 HOSTILE_ERROR = json.dumps(
     {"error": {"code": CORPUS["marker"], "message": "\n".join(CORPUS.values())}}
 ).encode()
@@ -72,6 +73,11 @@ class Microsoft:
 
     url: str = ""
     messages: list[dict[str, Any]] = field(default_factory=list)
+    # The Sent Items folder, which only the sidecar reads (`sentDateTime` is its time).
+    sent_messages: list[dict[str, Any]] = field(default_factory=list)
+    # Answers given to the next Graph requests before it serves them: a status and the
+    # `Retry-After` value that goes with it, as Graph throttles.
+    throttle: list[tuple[int, str]] = field(default_factory=list)
     # The permissions the authority puts in every token it issues.
     scope: str = "Mail.Read User.Read openid profile email"
     expires_in: int = 60  # short, so that every sync refreshes; a test sets 3600 to see the cache
@@ -329,13 +335,16 @@ def microsoft_serving(
             )
 
         def _graph(self, path: str, query: Mapping[str, list[str]]) -> None:
-            if self.command != "GET" or path != GRAPH_PATH:
+            if self.command != "GET" or path not in (GRAPH_PATH, SENT_PATH):
                 self._send(405, HOSTILE_ERROR)
                 return
             bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
             fault = stand_in.graph_fault
             if bearer not in stand_in.access_tokens:
                 self._send(401, HOSTILE_ERROR, {"WWW-Authenticate": f"Bearer {CORPUS['marker']}"})
+            elif stand_in.throttle:
+                status, retry_after = stand_in.throttle.pop(0)
+                self._send(status, HOSTILE_ERROR, {"Retry-After": retry_after})
             elif fault in GRAPH_FAULTS:
                 headers = {"Retry-After": "120"} if fault == "throttled" else {}
                 self._send(GRAPH_FAULTS[fault], HOSTILE_ERROR, headers)
@@ -360,26 +369,31 @@ def microsoft_serving(
                 self.end_headers()
                 self.wfile.write(b'{"value": [')
             else:
-                self._page(query)
+                self._page(path, query)
 
-        def _page(self, query: Mapping[str, list[str]]) -> None:
+        def _page(self, path: str, query: Mapping[str, list[str]]) -> None:
+            sent = path == SENT_PATH
+            time_field = "sentDateTime" if sent else "receivedDateTime"
             floor = ""
             for clause in query.get("$filter", []):
-                if clause.startswith("receivedDateTime ge "):
-                    floor = clause.removeprefix("receivedDateTime ge ")
+                if clause.startswith(f"{time_field} ge "):
+                    floor = clause.removeprefix(f"{time_field} ge ")
             matching = sorted(
-                (m for m in stand_in.messages if str(m.get("receivedDateTime", "")) >= floor),
-                key=lambda m: str(m.get("receivedDateTime", "")),
+                (
+                    m
+                    for m in (stand_in.sent_messages if sent else stand_in.messages)
+                    if str(m.get(time_field, "")) >= floor
+                ),
+                key=lambda m: str(m.get(time_field, "")),
                 reverse=True,
             )
             size = stand_in.page_size or int(query.get("$top", ["10"])[0])
             offset = int(query.get("$skiptoken", ["0"])[0])
             page: dict[str, Any] = {"value": matching[offset : offset + size]}
             if offset + size < len(matching):
-                filter_ = quote(f"receivedDateTime ge {floor}")
+                filter_ = quote(f"{time_field} ge {floor}")
                 page["@odata.nextLink"] = (
-                    f"{stand_in.graph}/me/mailFolders/inbox/messages"
-                    f"?$skiptoken={offset + size}&$filter={filter_}&$top={size}"
+                    f"{stand_in.url}{path}?$skiptoken={offset + size}&$filter={filter_}&$top={size}"
                 )
             if stand_in.graph_fault == "foreign_link":
                 page["@odata.nextLink"] = "https://evil.example.test/steal"

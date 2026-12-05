@@ -1,4 +1,5 @@
-"""What a source tells the sidecar: one event per message, and nothing about its content."""
+"""What a source tells the sidecar: an event per message and other party (a mail to several
+people is one event for each), and nothing about its content."""
 
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -12,8 +13,8 @@ class SuggestError(Exception):
 
 @dataclass(frozen=True)
 class Event:
-    identity: str  # canonical (`labels.contact_identity`), the one other party of a 1:1 chat
-    channel: str  # the source kind: `imessage`, `whatsapp`
+    identity: str  # canonical (`labels.contact_identity`), the other party of the message
+    channel: str  # the source kind: `imessage`, `whatsapp`, `imap`, `o365`
     direction: Literal["sent", "received"]
     when: datetime  # UTC
 
@@ -27,3 +28,4 @@ class SourceRead:
     # and the number of 1:1 chats under an ID that cannot be (an `@lid` chat).
     known_ids: frozenset[str] = field(default_factory=frozenset)
     unmatched: int = 0
+    failure: str | None = None  # why the source could not be read (fixed text), if it could not
