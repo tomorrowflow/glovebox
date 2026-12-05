@@ -575,7 +575,7 @@ def test_a_whatsapp_id_that_only_an_older_record_holds_is_derived_without_adding
     ]
 
 
-class LabelsAnotherCommandAdds(io.StringIO):
+class LabelsAnotherCommandAdds(io.TextIOBase):
     """Standard input that answers "y" only after another operator command has labeled a
     contact: the plan is open on the terminal while that happens."""
 
@@ -583,7 +583,7 @@ class LabelsAnotherCommandAdds(io.StringIO):
         super().__init__()
         self._command = (db, contact, label)
 
-    def readline(self, size: int | None = -1, /) -> str:
+    def readline(self, size: int = -1, /) -> str:
         db, contact, label = self._command
         operator(db, "label", "add", "--contact", contact, "--label", label)
         return "y\n"
