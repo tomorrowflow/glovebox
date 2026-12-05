@@ -32,6 +32,7 @@ from glovebox.vcard import Card, parse_cards
 
 DEFAULT_TOP = 100
 MAX_TOP = 250
+Reader = Callable[[SourceConfig, datetime], SourceRead]
 # What each kind needs of its entry in the config, checked for every source before any is read:
 # a source that cannot be read is skipped, but an entry that is wrong is the operator's to fix.
 CHECKS: dict[str, Callable[[SourceConfig], object]] = {
@@ -197,9 +198,7 @@ def _plan_lines(
     return lines
 
 
-def _readers(
-    wanted: frozenset[str], gate_logins: Sequence[Path]
-) -> dict[str, Callable[[SourceConfig, datetime], SourceRead]]:
+def _readers(wanted: frozenset[str], gate_logins: Sequence[Path]) -> dict[str, Reader]:
     """The reader of each kind: `wanted` is every identity on the vCard, `gate_logins` the login
     files of the gate's accounts."""
     return {
@@ -210,11 +209,7 @@ def _readers(
     }
 
 
-def _read(
-    readers: dict[str, Callable[[SourceConfig, datetime], SourceRead]],
-    source: SourceConfig,
-    since: datetime,
-) -> SourceRead:
+def _read(readers: dict[str, Reader], source: SourceConfig, since: datetime) -> SourceRead:
     """The events of one source; a source that cannot be read does not stop the others."""
     try:
         return readers[source.kind](source, since)

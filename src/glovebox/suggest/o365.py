@@ -115,9 +115,9 @@ def read_events(
     gate_files: Collection[Path],
 ) -> SourceRead:
     """The events of the source since `since`, of the `identities` only. `gate_files` are the
-    login files of the gate's accounts, which the sidecar must not use."""
+    login files of the gate's accounts, which the sidecar must not use. The entry has passed
+    `check`."""
     started = time.monotonic()
-    check(source)
     credentials = source.path("credentials")
     if is_gate_login(credentials, gate_files):
         raise SuggestError("that login file is the gate's: sign in again into a file of its own")

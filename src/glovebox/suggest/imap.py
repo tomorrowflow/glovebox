@@ -76,9 +76,8 @@ def check(source: SourceConfig) -> None:
 
 def read_events(source: SourceConfig, since: datetime, identities: Collection[str]) -> SourceRead:
     """The events of the source since `since`, of the `identities` only: an address that is on
-    no card is never kept."""
+    no card is never kept. The entry has passed `check`."""
     started = time.monotonic()
-    check(source)
     location = location_of(str(source.options["source"]))
     try:
         secret = read_credentials(source.path("credentials"))

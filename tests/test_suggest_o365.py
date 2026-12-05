@@ -193,7 +193,7 @@ def test_a_message_to_more_than_five_people_gives_no_event(
     contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
     config = sidecar_config(tmp_path, db, o365_source(microsoft, login))
 
-    status, output = suggest(db, contacts, config)
+    _, output = suggest(db, contacts, config)
 
     assert plan_names(output) == []  # two contact days: the two big mails are no contact
     assert "nothing to write" in output
@@ -204,7 +204,7 @@ def test_a_person_who_never_wrote_back_is_not_proposed(
 ) -> None:
     db = gate_db(tmp_path)
     microsoft.sent_messages = [sent_message(f"S{age}", age, [ELLA, TOM]) for age in range(4)]
-    microsoft.messages = [received_message("R1", 5, f"{TOM}")]
+    microsoft.messages = [received_message("R1", 5, TOM)]
     login = sign_in(microsoft, tmp_path / "o365-sidecar.json")
     contacts = address_book(
         tmp_path, card("Ella Aaltonen", emails=(ELLA,)), card("Tom Berg", emails=(TOM,))
