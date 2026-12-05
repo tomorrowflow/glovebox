@@ -495,8 +495,8 @@ def test_a_quoted_home_path_with_spaces_is_expanded_for_reading_and_for_the_clea
     home = tmp_path / "home"
     folder = home / "Documents" / "glovebox sidecar"
     folder.mkdir(parents=True)
-    book = address_book(folder, card("Ella Aaltonen", emails=(ELLA,)))
-    book = book.rename(folder / "iCloud Contacts.vcf")
+    book = folder / "iCloud Contacts.vcf"
+    book.write_text("\r\n".join(card("Ella Aaltonen", emails=(ELLA,))) + "\r\n", encoding="utf-8")
     typed = Path("~/Documents/glovebox sidecar/iCloud Contacts.vcf")  # the shell leaves `~` alone
 
     result = operator(
