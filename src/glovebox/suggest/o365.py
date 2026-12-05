@@ -132,17 +132,15 @@ def read_events(
     base = _graph_url(source)
     try:
         session = Session(login)
-        try:
-            token = session.access_token()
-        finally:
-            remember(credentials, session)
         events = []
-        for mail in _mail(
-            base, token, SENT_PATH, "toRecipients,ccRecipients", "sentDateTime", since
-        ):
-            events += events_of(mail, CHANNEL, "sent", identities)
-        for mail in _mail(base, token, INBOX_PATH, "from", "receivedDateTime", since):
-            events += events_of(mail, CHANNEL, "received", identities)
+        try:
+            fields = ("toRecipients", "ccRecipients")
+            for mail in _mail(base, session, SENT_PATH, fields, "sentDateTime", since):
+                events += events_of(mail, CHANNEL, "sent", identities)
+            for mail in _mail(base, session, INBOX_PATH, ("from",), "receivedDateTime", since):
+                events += events_of(mail, CHANNEL, "received", identities)
+        finally:
+            remember(credentials, session)  # the token may have been refreshed while reading
     except SourceBlocked:
         raise SuggestError(
             "Microsoft refused the login: sign in again with `glovebox o365-login`"
@@ -153,29 +151,35 @@ def read_events(
 
 
 def _mail(
-    base: str, token: str, path: str, people: str, time_field: str, since: datetime
+    base: str,
+    session: Session,
+    path: str,
+    people: tuple[str, ...],
+    time_field: str,
+    since: datetime,
 ) -> Iterator[Mail]:
-    """The messages of one folder from `since` on, page after page. `people` names the address
-    fields to select: nothing but them and the time is ever asked for."""
+    """The messages of one folder from `since` on, page after page, each with the session's
+    current token (a long read outlasts one). `people` names the address fields to select:
+    nothing but them and the time is ever asked for."""
     url = (
-        f"{base}{path}?$select={people},{time_field}"
+        f"{base}{path}?$select={','.join((*people, time_field))}"
         f"&$filter={quote(f'{time_field} ge {utc_text(since)}')}&$top={PAGE_SIZE}"
     )
     origin = urlsplit(base)[:2]
     page: str | None = url
     while page is not None:
-        document = _get(page, token)
+        document = _get(page, session.access_token())
         messages = document.get("value")
         if not isinstance(messages, list):
             raise SourceError
         for message in messages:
-            mail = _mail_of(message, people.split(","), time_field)
+            mail = _mail_of(message, people, time_field)
             if mail is not None:
                 yield mail
         page = next_page(document, origin)
 
 
-def _mail_of(message: object, fields: list[str], time_field: str) -> Mail | None:
+def _mail_of(message: object, fields: tuple[str, ...], time_field: str) -> Mail | None:
     if not isinstance(message, Mapping):
         return None
     when = parse_received(message.get(time_field))

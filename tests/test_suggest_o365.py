@@ -314,7 +314,9 @@ def test_the_sidecar_signs_in_for_itself_and_the_gates_login_is_not_rewritten(
     assert gate_login.read_bytes() == gate_before
     assert own.read_bytes() != own_before  # Microsoft rotated its refresh token; it was kept
     assert oct(own.stat().st_mode & 0o777) == "0o600"
-    assert [form["refresh_token"] for form in microsoft.token_forms] == ["refresh-2"]
+    # The stand-in's tokens last a minute, so each page asked for a new one, from the sidecar's
+    # login and from the refresh token Microsoft had just issued for it, never the gate's.
+    assert [form["refresh_token"] for form in microsoft.token_forms] == ["refresh-2", "refresh-3"]
     assert output.splitlines()[-1] == f"to delete the Office 365 login: rm {own}"
 
 

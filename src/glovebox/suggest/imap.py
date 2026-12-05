@@ -16,6 +16,7 @@ import ssl
 import sys
 import time
 from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from email import message_from_bytes
 from email.utils import getaddresses
@@ -29,6 +30,7 @@ from glovebox.suggest.mail import Mail, distinct, events_of
 
 CHANNEL = "imap"
 BATCH_SIZE = 1000  # UIDs to a fetch
+SENT_FIELDS = ("To", "Cc")
 CONNECT_TIMEOUT_SECONDS = 60
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 INTERNAL_DATE = re.compile(
@@ -40,7 +42,19 @@ MESSAGE_START = re.compile(rb"^\d+ \(")
 LIST_ENTRY = re.compile(rb'^\((?P<flags>[^)]*)\) (?:"[^"]*"|NIL) (?P<name>.+)$', re.DOTALL)
 # A SEARCH answer is one line holding every UID of the window: a mailbox of 100,000 messages is
 # more than imaplib's default limit for a line.
-imaplib._MAXLINE = 16 * 1024 * 1024  # type: ignore[attr-defined]
+MAX_ANSWER_LINE = 16 * 1024 * 1024
+
+
+@contextmanager
+def _long_answer_lines() -> Iterator[None]:
+    """Raise imaplib's limit for a line while this source is read, and put it back: the limit is
+    the library's, shared by everything else in the process."""
+    saved = imaplib._MAXLINE  # type: ignore[attr-defined]
+    imaplib._MAXLINE = MAX_ANSWER_LINE  # type: ignore[attr-defined]
+    try:
+        yield
+    finally:
+        imaplib._MAXLINE = saved  # type: ignore[attr-defined]
 
 
 class _NoCapabilityRequest:
@@ -89,22 +103,25 @@ def read_events(source: SourceConfig, since: datetime, identities: Collection[st
             "the credentials file holds the user name on its first line and the password "
             "on the second"
         )
-    who = f"imap {source.name()}" if source.name() else "imap"
+    name = source.name()
+    who = f"imap {name}" if name else "imap"
     events: list[Event] = []
     try:
-        connection = _connect(location)
-        try:
+        with _long_answer_lines():
+            connection = _connect(location)
             try:
-                connection.login(login.username, login.password.reveal())
-            except imaplib.IMAP4.error:
-                raise SuggestError("the server refused the login") from None
-            sent = source.options.get("sent_folder") or _sent_folder(connection)
-            for mail in _mail(connection, f"{who}, Sent folder", str(sent), since, ("To", "Cc")):
-                events += events_of(mail, CHANNEL, "sent", identities)
-            for mail in _mail(connection, f"{who}, INBOX", "INBOX", since, ("From",)):
-                events += events_of(mail, CHANNEL, "received", identities)
-        finally:
-            _close(connection)
+                try:
+                    connection.login(login.username, login.password.reveal())
+                except imaplib.IMAP4.error:
+                    raise SuggestError("the server refused the login") from None
+                sent = source.options.get("sent_folder") or _sent_folder(connection)
+                sent_mail = _mail(connection, f"{who}, Sent folder", str(sent), since, SENT_FIELDS)
+                for mail in sent_mail:
+                    events += events_of(mail, CHANNEL, "sent", identities)
+                for mail in _mail(connection, f"{who}, INBOX", "INBOX", since, ("From",)):
+                    events += events_of(mail, CHANNEL, "received", identities)
+            finally:
+                _close(connection)
     except (imaplib.IMAP4.error, OSError, ValueError):
         raise SuggestError("the IMAP server could not be read") from None
     return SourceRead(CHANNEL, events, time.monotonic() - started)

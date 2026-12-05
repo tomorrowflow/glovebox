@@ -1,4 +1,5 @@
-"""`glovebox label suggest` reading mail: the `imap` and `o365` sources (GLB-1.55).
+"""`glovebox label suggest` reading mail: the `imap` source (GLB-1.55; `o365` is in
+`tests/test_suggest_o365.py`).
 
 The `imap` source runs against the fake server of `tests/suggest_imap.py`, which records every
 command it is sent; the command line is driven as the operator drives it. All names and
