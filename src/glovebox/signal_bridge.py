@@ -279,11 +279,9 @@ class Bridge:
         if not isinstance(notification, Mapping):
             return
         with self._probe_lock:
-            answers_probe = self._probe_id is not None and notification.get("id") == self._probe_id
-            if answers_probe:
+            if self._probe_id is not None and notification.get("id") == self._probe_id:
                 self._probe_answered(notification)
-        if answers_probe:
-            return
+                return
         if notification.get("method") == "receive":
             try:
                 event = parse_envelope(notification.get("params"))
