@@ -62,7 +62,7 @@ MAX_RETRIES = 3
 DEFAULT_PAUSE_SECONDS = 5.0
 MAX_PAUSE_SECONDS = 300.0
 RETRY_STATUSES = frozenset({429, 503})
-SECONDS = re.compile(r"\d{1,9}")
+WHOLE_SECONDS = re.compile(r"\d+")
 SENT_PATH = "/me/mailFolders/sentitems/messages"
 INBOX_PATH = "/me/mailFolders/inbox/messages"
 
@@ -244,7 +244,7 @@ def _pause_of(retry_after: str | None) -> float:
 
     Raises WaitTooLong if it asks for more than `MAX_PAUSE_SECONDS`.
     """
-    if retry_after is None or SECONDS.fullmatch(retry_after.strip()) is None:
+    if retry_after is None or WHOLE_SECONDS.fullmatch(retry_after.strip()) is None:
         return DEFAULT_PAUSE_SECONDS
     seconds = float(retry_after)
     if seconds > MAX_PAUSE_SECONDS:

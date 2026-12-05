@@ -366,13 +366,14 @@ def test_a_graph_outage_fails_that_source_and_the_others_carry_on(
     assert pauses == [suggest_o365.DEFAULT_PAUSE_SECONDS] * suggest_o365.MAX_RETRIES
 
 
+@pytest.mark.parametrize("retry_after", ["301", "1234567890", "99999999999999999999"])
 def test_a_retry_after_beyond_the_wait_budget_fails_that_source_at_once_and_never_retries_early(
-    microsoft: Microsoft, tmp_path: Path, pauses: list[float]
+    microsoft: Microsoft, tmp_path: Path, pauses: list[float], retry_after: str
 ) -> None:
     db = gate_db(tmp_path)
     messages = Messages(tmp_path / "chat.db")
     converse(messages, ANNA, sent=[0, 1, 2], received=[3])
-    microsoft.throttle = [(429, "301")]  # one second more than the sidecar waits for
+    microsoft.throttle = [(429, retry_after)]  # 301 is one second more than the sidecar waits
     login = sign_in(microsoft, tmp_path / "o365-sidecar.json")
     contacts = address_book(tmp_path, card("Anna Meyer", emails=(ANNA,)))
     config = sidecar_config(
