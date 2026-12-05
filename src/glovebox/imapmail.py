@@ -9,11 +9,11 @@ and nowhere else. Recipients, names, filenames, MIME parameters and every other 
 never read out of the message (ADR 0004). Nothing is copied: the mail is read where it is.
 
 A read is incremental. The caller says which messages of the window it already holds (`known`,
-by UIDVALIDITY and UID): only their `FLAGS` are fetched again, a thousand UIDs to a command, and the text of
-the others is fetched, newest first. A message does not change once it is delivered, so what
-the gate stored of a known one stays true except its read state. A read that fails after it has
-fetched some messages hands them on (`IncompleteRead`), so that a first read of a mailbox too
-large for the time limit is continued by the next one.
+by UIDVALIDITY and UID): only their `FLAGS` are fetched again, a thousand UIDs to a command, and
+the text of the others is fetched, newest first. A message does not change once it is delivered,
+so what the gate stored of a known one stays true except its read state. A read that fails after
+it has fetched some messages hands them on (`IncompleteRead`), so that a first read of a mailbox
+too large for the time limit is continued by the next one.
 
 Only four IMAP commands past login are ever sent: `EXAMINE`, `UID SEARCH`, `UID FETCH` with
 peeking items, and `LOGOUT`. That is gateway-enforced read-only: an IMAP login can also
