@@ -575,18 +575,19 @@ def test_a_whatsapp_id_that_only_an_older_record_holds_is_derived_without_adding
     ]
 
 
-class LabelsAnotherCommandAdds(io.TextIOBase):
-    """Standard input that answers "y" only after another operator command has labeled a
-    contact: the plan is open on the terminal while that happens."""
+class TerminalWhereAnotherCommandLabels(io.StringIO):
+    """The operator's terminal: when the question is shown, and so the plan is open, another
+    operator command labels a contact."""
 
     def __init__(self, db: Path, contact: str, label: str) -> None:
         super().__init__()
         self._command = (db, contact, label)
 
-    def readline(self, size: int = -1, /) -> str:
-        db, contact, label = self._command
-        operator(db, "label", "add", "--contact", contact, "--label", label)
-        return "y\n"
+    def write(self, text: str, /) -> int:
+        if text.endswith("[y/N] "):
+            db, contact, label = self._command
+            operator(db, "label", "add", "--contact", contact, "--label", label)
+        return super().write(text)
 
 
 def test_a_label_added_while_the_plan_is_open_is_kept_and_not_counted_as_written(
@@ -598,7 +599,7 @@ def test_a_label_added_while_the_plan_is_open_is_kept_and_not_counted_as_written
     contacts = address_book(
         tmp_path, card("Ella Aaltonen", emails=(ELLA,)), card("Tom Berg", emails=(TOM,))
     )
-    out = io.StringIO()
+    out = TerminalWhereAnotherCommandLabels(db, ELLA, "Boss")
 
     status = command.run(
         contacts,
@@ -608,7 +609,7 @@ def test_a_label_added_while_the_plan_is_open_is_kept_and_not_counted_as_written
         yes=False,
         now=NOW_AT,
         out=out,
-        stdin=LabelsAnotherCommandAdds(db, ELLA, "Boss"),
+        stdin=io.StringIO("y\n"),
     )
 
     assert status == 0
