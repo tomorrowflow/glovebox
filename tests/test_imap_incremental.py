@@ -53,11 +53,12 @@ def serving(
     return start_gate(accounts={ACCOUNT: standin.url}, kinds={ACCOUNT: kind}, extra_env=env)
 
 
-def text_fetches(standin: ImapStandIn, since: int = 0) -> list[int]:
-    """The UIDs whose text was asked for after the first `since` requests."""
+def text_fetches(standin: ImapStandIn, since: int = 0, until: int | None = None) -> list[int]:
+    """The UIDs whose text was asked for by the requests from the `since`-th to the
+    `until`-th, or the last."""
     return [
         uid
-        for uids, items in standin.requests[since:]
+        for uids, items in standin.requests[since:until]
         if any(BODY_ITEM.match(item) for item in fetch_items(items))
         for uid in uids
     ]
@@ -228,8 +229,10 @@ async def test_a_read_that_runs_out_of_time_in_the_message_by_message_retry_keep
         with serving(start_gate, tmp_path, standin, env) as gate:
             async with agent_client(gate) as client:
                 answers = []
+                ends = [0]  # how many requests the stand-in had when each read was over
                 for _ in range(10):
                     answers.append(await call_at_once(client, COUNT_TOOL))
+                    ends.append(len(standin.requests))
                     if answers[-1]["error"] == "none":
                         break
 
@@ -237,11 +240,13 @@ async def test_a_read_that_runs_out_of_time_in_the_message_by_message_retry_keep
     assert answers[-1]["error"] == "none"
     assert answers[-1]["count"] == "11"  # all but the one the library cannot parse
     assert account_of(answers[-1])["skipped_items"] == "1"
-    # A message is asked for again only if the time ran out while it was being fetched: at
-    # most one for each read that did.
-    asked = text_fetches(standin)
-    assert set(asked) == set(range(2, 13))
-    assert len(asked) <= len(set(asked)) + len(answers) - 1
+    reads = [text_fetches(standin, start, end) for start, end in zip(ends, ends[1:], strict=False)]
+    assert len(reads) > 1  # the first read was cut off inside the retry, and had read some
+    assert set().union(*reads) == set(range(2, 13))
+    # Of the messages one read asked for, all but the last were read in full and kept: only
+    # the one the time ran out on may be asked for again by the next read.
+    for before, after in zip(reads, reads[1:], strict=False):
+        assert not set(before[:-1]) & set(after)
 
 
 @pytest.mark.anyio

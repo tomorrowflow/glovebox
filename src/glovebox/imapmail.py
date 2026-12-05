@@ -111,7 +111,7 @@ class LiteralTooLong(Exception):
 
 class UnreadableText(Exception):
     """The server broke the connection while sending the text of some messages. Not a
-    MailboxError: `_fetch` turns it into skips, and it never ends a read."""
+    MailboxError: `_keep_batch` turns it into skips, and it never ends a read."""
 
 
 @dataclass(frozen=True)
@@ -584,14 +584,14 @@ def _read(
             kept.refreshed.update({keys[uid]: read for uid, read in session.flags(batch).items()})
         new = [uid for uid in reversed(wanted) if keys[uid] not in have]  # the newest first
         for start in range(0, len(new), BATCH_SIZE):
-            _fetch(session, new[start : start + BATCH_SIZE], since, budget, kept)
+            _keep_batch(session, new[start : start + BATCH_SIZE], since, budget, kept)
     # A read that ran out of time on its last command, or on the logout whose failure the
     # client swallows, is no success either.
     budget.check()
     return kept.read()
 
 
-def _fetch(
+def _keep_batch(
     session: Session, uids: Sequence[int], since: datetime, budget: Budget, kept: _Kept
 ) -> None:
     """Add a batch of messages to `kept`, and count those that could not be understood.
@@ -612,7 +612,7 @@ def _fetch(
             kept.skipped += 1
             return
         for uid in uids:
-            _fetch(session, [uid], since, budget, kept)
+            _keep_batch(session, [uid], since, budget, kept)
         return
     # Asked for, and neither answered nor left out for its time.
     kept.skipped += len(uids) - len(fetched.found) - fetched.too_old
