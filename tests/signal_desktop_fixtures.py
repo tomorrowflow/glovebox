@@ -6,19 +6,29 @@ key it holds. `ENCRYPTED_KEY` was made once, apart from the code under test, fro
 `5d67761bd0924e753f9fbdd0d0cc6b10`, AES-128-CBC with an IV of 16 spaces and PKCS7 padding
 encrypts `KEY` under it, and `v10` goes in front.
 
-The database is written through the `sqlcipher` command on `PATH`, as the source reads it: the real
-one if it is installed, else the stand-in of `tests/fake_desktop_tools.py`. Every `messages` row
-holds `SENTINEL` in `body` and in `json`, the columns the source must never select.
+The database is a real SQLCipher database, written and read through the `sqlcipher` command, which
+`tests/fake_desktop_tools.py` records and passes on to the real one. There is no substitute format:
+a test that needs a database is marked `requires_sqlcipher` and is skipped, with the reason shown,
+where the command is not installed. Every `messages` row holds `SENTINEL` in `body` and in `json`,
+the columns the source must never select.
 """
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from tests.suggest_fixtures import SENTINEL, at_age
+
+requires_sqlcipher = pytest.mark.skipif(
+    shutil.which("sqlcipher") is None,
+    reason="the sqlcipher CLI is not installed (brew install sqlcipher, apt-get install sqlcipher)",
+)
 
 PASSWORD = "made-up-signal-password"
 KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -61,6 +71,8 @@ class SignalDesktop:
         self._tools = tmp_path / "tools"
         self._password = tmp_path / "keychain-password"
         self._key = database_key
+        self._schema = schema
+        self._built = False
         self._count = 0
         (self.home / "sql").mkdir(parents=True)
         (self.home / "config.json").write_text(
@@ -77,12 +89,11 @@ class SignalDesktop:
                 encoding="utf-8",
             )
             script.chmod(0o755)
-        self._run(schema)
 
     def environment(self, **extra: str) -> dict[str, str]:
         """What the tools need, and `PATH` with them first."""
         # Without the tools' own folder, which an earlier call may have put on `PATH` already: the
-        # stand-in looks for the real `sqlcipher` there, and must not find itself.
+        # recorder looks for the real `sqlcipher` there, and must not find itself.
         path = os.pathsep.join(
             folder for folder in os.environ["PATH"].split(os.pathsep) if folder != str(self._tools)
         )
@@ -130,11 +141,15 @@ class SignalDesktop:
         self._run("alter table messages drop column body;\nalter table messages drop column json;")
 
     def _run(self, sql: str) -> None:
-        """Run `sql` on the database as the operator's tool would, with no log of the call."""
+        """Run `sql` on the database as the operator's tool would, with no log of the call. The
+        database is made, with the real `sqlcipher`, by the first statement that needs it."""
+        if not self._built:
+            self._built = True
+            self._run(self._schema)
         env = {key: value for key, value in self.environment().items() if key != "FAKE_TOOLS_LOG"}
         subprocess.run(
             [str(self._tools / "sqlcipher"), str(self.home / "sql" / "db.sqlite")],
-            input=f"PRAGMA key = \"x'{self._key}'\";\n.mode csv\n.headers off\n{sql}\n",
+            input=f"PRAGMA key = \"x'{self._key}'\";\n.bail on\n.mode csv\n.headers off\n{sql}\n",
             env={**os.environ, **env},
             capture_output=True,
             text=True,

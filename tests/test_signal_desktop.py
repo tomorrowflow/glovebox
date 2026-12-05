@@ -3,10 +3,13 @@
 The source reads the metadata of one-to-one chats from Signal Desktop's encrypted database, for
 the operator's manual run only. These tests run it over a synthetic data folder
 (`tests/signal_desktop_fixtures.py`) with made-up secrets, with `security` and `sqlcipher` in front
-of `PATH` (`tests/fake_desktop_tools.py`: the real `sqlcipher` when installed, else a stand-in).
-The Keychain read and the real 8.36 schema are the operator's acceptance on the Mac mini.
+of `PATH`: recorders (`tests/fake_desktop_tools.py`) that pass `sqlcipher` on to the real CLI. The
+database is a real SQLCipher one, so every test that reads it is skipped, with the reason shown,
+where `sqlcipher` is not installed; CI installs it. The Keychain read and the real 8.36 schema are
+the operator's acceptance on the Mac mini.
 """
 
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -24,6 +27,7 @@ from tests.signal_desktop_fixtures import (
     PASSWORD,
     SCHEMA,
     SignalDesktop,
+    requires_sqlcipher,
 )
 from tests.suggest_fixtures import (
     SENTINEL,
@@ -80,6 +84,36 @@ def test_a_key_that_does_not_open_under_the_password_is_refused(
         signal_desktop.database_key(password, encrypted)
 
 
+@requires_sqlcipher
+def test_the_fixture_is_a_real_sqlcipher_database_that_the_key_opens(tmp_path: Path) -> None:
+    desktop = SignalDesktop(tmp_path)
+    desktop.conversation("ella", e164=ELLA)
+    desktop.message("ella", type="outgoing", age=1)
+    image = (desktop.home / "sql" / "db.sqlite").read_bytes()
+    environment = desktop.environment()
+    real = shutil.which("sqlcipher", path=environment["FAKE_TOOLS_REAL_PATH"])
+    assert real is not None
+
+    def ask(*statements: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [real, str(desktop.home / "sql" / "db.sqlite")],
+            input="\n".join((".bail on", *statements)) + "\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert not image.startswith(b"SQLite format 3\0") and SENTINEL.encode() not in image
+    assert ask("select count(*) from messages;").returncode != 0  # no key
+    assert (
+        ask(f"PRAGMA key = \"x'{OTHER_KEY}'\";", "select count(*) from messages;").returncode != 0
+    )
+    opened = ask(f"PRAGMA key = \"x'{KEY}'\";", "select count(*) from messages;")
+    assert opened.returncode == 0 and opened.stdout.split()[-1] == "1"
+    assert ask("PRAGMA cipher_version;").stdout.strip()
+
+
+@requires_sqlcipher
 def test_one_to_one_chats_give_events_with_the_direction_of_each_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
 ) -> None:
@@ -100,6 +134,7 @@ def test_one_to_one_chats_give_events_with_the_direction_of_each_message(
     assert (result.matched, result.unmatched) == (1, 0)
 
 
+@requires_sqlcipher
 def test_a_group_never_counts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
 ) -> None:
@@ -113,6 +148,7 @@ def test_a_group_never_counts(
     assert result.events == [] and (result.matched, result.unmatched) == (0, 0)
 
 
+@requires_sqlcipher
 def test_a_chat_with_a_hidden_number_is_counted_as_unmatched_and_gives_no_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
 ) -> None:
@@ -129,6 +165,7 @@ def test_a_chat_with_a_hidden_number_is_counted_as_unmatched_and_gives_no_event(
     assert (result.matched, result.unmatched) == (1, 1)
 
 
+@requires_sqlcipher
 def test_a_message_before_the_window_is_not_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
 ) -> None:
@@ -140,6 +177,7 @@ def test_a_message_before_the_window_is_not_read(
     assert [e.when for e in read(desktop, monkeypatch).events] == [at_age(1)]
 
 
+@requires_sqlcipher
 def test_an_unrecognized_schema_fails_closed_and_the_run_goes_on_without_it(
     tmp_path: Path, scratch: Path
 ) -> None:
@@ -164,6 +202,7 @@ def test_an_unrecognized_schema_fails_closed_and_the_run_goes_on_without_it(
     assert list(scratch.iterdir()) == []
 
 
+@requires_sqlcipher
 def test_the_temporary_folder_is_private_holds_no_text_in_clear_and_is_gone_afterwards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
 ) -> None:
@@ -182,6 +221,7 @@ def test_the_temporary_folder_is_private_holds_no_text_in_clear_and_is_gone_afte
     assert list(scratch.iterdir()) == []
 
 
+@requires_sqlcipher
 def test_the_temporary_folder_is_gone_after_a_failure_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
 ) -> None:
@@ -221,6 +261,7 @@ def test_a_wrong_path_fails_before_the_keychain_is_asked(
     assert desktop.calls("security") == []
 
 
+@requires_sqlcipher
 def test_the_key_is_never_in_an_argument_the_environment_or_the_output(
     tmp_path: Path, scratch: Path
 ) -> None:
@@ -248,6 +289,7 @@ def test_the_key_is_never_in_an_argument_the_environment_or_the_output(
     assert not any(secret in desktop.log.read_text(encoding="utf-8") for secret in secrets)
 
 
+@requires_sqlcipher
 def test_no_message_text_is_in_the_events_the_output_or_the_temporary_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
 ) -> None:
@@ -291,6 +333,7 @@ def test_a_config_that_does_not_list_the_source_never_touches_signal_desktop(
     assert desktop.calls("security") == [] and desktop.calls("sqlcipher") == []
 
 
+@requires_sqlcipher
 def test_signal_days_add_to_the_ranking_and_the_summary_reports_the_counts_only(
     tmp_path: Path, scratch: Path
 ) -> None:
