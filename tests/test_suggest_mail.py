@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 from tests.conftest import operator
+from tests.imap_standin import self_signed_certificate
 from tests.suggest_fixtures import (
     Messages,
     address_book,
@@ -33,8 +34,10 @@ ANNA = "anna@example.test"
 SENT = "\\Sent"
 
 
-def suggest(db: Path, contacts: Path, config: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return operator(db, "label", "suggest", str(contacts), "--config", str(config), *args)
+def suggest(
+    db: Path, contacts: Path, config: Path, *args: str, **env: str
+) -> subprocess.CompletedProcess[str]:
+    return operator(db, "label", "suggest", str(contacts), "--config", str(config), *args, **env)
 
 
 def plan_rows(result: subprocess.CompletedProcess[str]) -> list[list[str]]:
@@ -286,6 +289,69 @@ def test_only_events_of_people_in_the_address_book_are_kept_and_dated_by_the_ser
         line.startswith("source 1 (imap mailbox.org): 3 events dated 2026-01-07 to 2026-01-10,")
         for line in result.stdout.splitlines()
     )
+
+
+def test_a_server_that_answers_the_date_after_the_header_block_is_read_all_the_same(
+    tmp_path: Path,
+) -> None:
+    db = gate_db(tmp_path)
+    sent = Folder(
+        "Sent",
+        [message(uid, at_age(uid), to=[ELLA]) for uid in range(1, 4)],
+        special_use=SENT,
+    )
+    inbox = Folder("INBOX", [message(1, at_age(5), sender=ELLA), message(2, at_age(6), sender=TOM)])
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    with imap_serving([sent, inbox]) as fake:
+        fake.date_last = True
+        config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
+
+        result = suggest(db, contacts, config, "--yes")
+
+    assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
+    assert "4 events dated 2026-01-05 to 2026-01-09," in result.stdout
+
+
+def test_an_imaps_source_is_read_over_tls_with_the_same_commands(tmp_path: Path) -> None:
+    db = gate_db(tmp_path)
+    sent = Folder(
+        "Sent",
+        [message(uid, at_age(uid), to=[ELLA]) for uid in range(1, 4)],
+        special_use=SENT,
+    )
+    inbox = Folder("INBOX", [message(1, at_age(5), sender=ELLA)])
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    certificate, key = self_signed_certificate(tmp_path)
+    with imap_serving([sent, inbox], (certificate, key)) as fake:
+        config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
+
+        result = suggest(db, contacts, config, "--yes", SSL_CERT_FILE=str(certificate))
+
+    assert fake.url.startswith("imaps://")
+    assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
+    assert fake.commands == [
+        *("LOGIN", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH"),
+        *("EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"),
+    ]
+
+
+def test_with_every_source_failing_nothing_is_written_and_the_run_says_so(
+    tmp_path: Path,
+) -> None:
+    db = gate_db(tmp_path)
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    with imap_serving([Folder("INBOX")]) as fake:
+        config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
+
+        result = suggest(db, contacts, config, "--yes")
+
+    assert result.returncode == 1
+    assert "source 1 (imap mailbox.org): FAILED, " in result.stdout
+    assert "no source could be read: nothing written" in result.stdout
+    assert (
+        result.stdout.splitlines()[-1] == f"to delete the address book you exported: rm {contacts}"
+    )
+    assert operator(db, "label", "list").stdout == ""
 
 
 def test_a_refused_login_fails_that_source_only_and_the_password_is_never_shown(

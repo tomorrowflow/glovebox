@@ -12,11 +12,13 @@ body was ever taken in.
 
 import re
 import socketserver
+import ssl
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, cast
 
 from tests.imap_standin import MONTHS, tokens
@@ -49,6 +51,9 @@ class FakeImap:
         self.user = user
         self.password = password
         self.port = 0
+        self.scheme = "imap"
+        # Some servers answer the date after the header block of a fetch, not before it.
+        self.date_last = False
         self.commands: list[str] = []  # the verb of every command, `UID FETCH` as one
         self.listed: list[str] = []  # the arguments of every `LIST`
         self.examined: list[str] = []
@@ -57,7 +62,7 @@ class FakeImap:
 
     @property
     def url(self) -> str:
-        return f"imap://127.0.0.1:{self.port}"
+        return f"{self.scheme}://127.0.0.1:{self.port}"
 
     def folder(self, name: str) -> Folder | None:
         return next((folder for folder in self.folders if folder.name == name), None)
@@ -200,18 +205,40 @@ class Handler(socketserver.StreamRequestHandler):
                 elif requested.upper() != "UID":  # a body, or what a sidecar may not ask for
                     body = BODY_SENTINEL.encode()
                     parts.append(b"BODY[] {%d}\r\n%s" % (len(body), body))
+            if fake.date_last:
+                parts.sort(key=lambda part: part.startswith(b"INTERNALDATE"))
             self.wfile.write(b"* %d FETCH (" % position + b" ".join(parts) + b")\r\n")
         self.wfile.flush()
         self.send(tag.encode() + b" OK done")
 
 
 @contextmanager
-def imap_serving(folders: Sequence[Folder], **credentials: str) -> Iterator[FakeImap]:
+def imap_serving(
+    folders: Sequence[Folder],
+    certificate: tuple[Path, Path] | None = None,
+    **credentials: str,
+) -> Iterator[FakeImap]:
+    """The fake on a free loopback port; with a `certificate` (certificate file, key file) it
+    speaks TLS from the first byte, as an `imaps` server does."""
     fake = FakeImap(folders, **credentials)
+    context = None
+    if certificate is not None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*certificate)
+        fake.scheme = "imaps"
 
     class Server(socketserver.ThreadingTCPServer):
         allow_reuse_address = True
         daemon_threads = True
+
+        def get_request(self) -> tuple[Any, Any]:
+            connection, address = super().get_request()
+            if context is not None:
+                # The handshake happens in the handler's thread, at its first read or write.
+                connection = context.wrap_socket(
+                    connection, server_side=True, do_handshake_on_connect=False
+                )
+            return connection, address
 
     server = Server(("127.0.0.1", 0), Handler)
     cast(Any, server).fake = fake
