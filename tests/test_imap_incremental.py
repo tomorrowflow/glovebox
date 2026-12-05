@@ -31,7 +31,6 @@ from tests.test_imap import (
 )
 from tests.test_queries import call, call_at_once
 
-DEADLINE_VAR = "GLOVEBOX_MAILBOX_READ_DEADLINE_SECONDS"
 FLAGS_ONLY = "FLAGS"
 
 
@@ -202,9 +201,8 @@ async def test_a_first_read_that_runs_out_of_time_keeps_what_it_fetched_and_the_
     start_gate: GateStarter, tmp_path: Path, classifier_off: dict[str, str]
 ) -> None:
     with imap_serving(inbox(250)) as standin:
-        standin.fetch_delay = 0.2  # a batch of a hundred takes 0.4 s, the read has 1 s
-        env = {**classifier_off, DEADLINE_VAR: "1"}
-        with serving(start_gate, tmp_path, standin, env) as gate:
+        standin.cut_texts_after = 1  # each read gets the text of one batch of a hundred
+        with serving(start_gate, tmp_path, standin, classifier_off) as gate:
             async with agent_client(gate) as client:
                 answers = []
                 for _ in range(8):
@@ -212,6 +210,7 @@ async def test_a_first_read_that_runs_out_of_time_keeps_what_it_fetched_and_the_
                     if answers[-1]["error"] == "none":
                         break
 
+    assert len(answers) == 3  # batches of 100, 100 and 50: two reads are cut off, the third ends
     assert answers[0]["error"] == "source_unavailable"
     assert account_of(answers[0])["status"] == "stale"
     assert answers[-1]["error"] == "none"
@@ -262,15 +261,17 @@ async def test_a_read_that_runs_out_of_time_in_a_retry_keeps_what_it_got(
     breaker: Callable[[list[Mail]], int],
 ) -> None:
     """A batch that breaks is read again a message at a time. The messages that retry has read
-    when the time is up are kept like those of a finished batch, so the next read does not
+    when the read is cut off are kept like those of a finished batch, so the next read does not
     fetch their text again. The oldest message is the one that breaks the batch, so every
-    read goes through the retry until it has come to it."""
+    read goes through the retry until it has come to it. The stand-in cuts each read off after
+    three messages have been fetched alone, where the time limit would cut it off somewhere
+    that depends on the speed of the machine: the connection goes, as the time limit's does."""
     mails = inbox(12)
     skips = breaker(mails)
     with imap_serving(mails) as standin:
-        standin.fetch_delay = 0.1
-        env = {**classifier_off, DEADLINE_VAR: "1"}
-        with serving(start_gate, tmp_path, standin, env) as gate:
+        standin.cut_texts_after = 3
+        standin.cut_texts_of = 1
+        with serving(start_gate, tmp_path, standin, classifier_off) as gate:
             async with agent_client(gate) as client:
                 answers = []
                 ends = [0]  # how many requests the stand-in had when each read was over
@@ -288,11 +289,13 @@ async def test_a_read_that_runs_out_of_time_in_a_retry_keeps_what_it_got(
     alone = [text_fetches(standin, start, end, only_one=True) for start, end in spans]
     asked = [text_fetches(standin, start, end) for start, end in spans]
     assert len(spans) > 1  # the first read was cut off inside the retry, after it had read some
-    assert alone[0]
-    # Of the messages one read fetched alone, all but the last were read in full and kept: only
-    # the one the time ran out on may be asked for again by the next read.
+    assert len(alone[0]) == 4  # three served, and the fourth, which the cut-off came at
+    # A message fetched alone and followed by another is read in full and kept (the one fetched
+    # twice in a row is the long one, asked for whole and then as a range); only the one the
+    # read was cut off at may be asked for again by the next read.
     for before, after in zip(alone, asked[1:], strict=False):
-        assert not set(before[:-1]) & set(after)
+        kept = [uid for uid, following in zip(before, before[1:], strict=False) if uid != following]
+        assert not set(kept) & set(after)
 
 
 @pytest.mark.anyio
@@ -373,14 +376,14 @@ async def test_a_change_of_classifier_configuration_does_not_make_the_stored_mes
 async def test_a_mailbox_too_large_for_one_read_is_classified_over_several(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
-    """The classifier's own fetch of the text that waits runs out of time too, and keeps what
-    it got: it is never stuck at the same newest messages."""
+    """The classifier's own fetch of the text that waits is cut off too, and keeps what it got:
+    it is never stuck at the same newest messages. Every read, the classifier's included, is
+    cut off after the text of one batch of a hundred."""
     setup = Setup(tmp_path)
     setup.rule("Body", GOOD)
     with imap_serving(inbox(250)) as standin:
-        standin.fetch_delay = 0.2
-        env = {**setup.env(), DEADLINE_VAR: "1"}
-        with serving(start_gate, tmp_path, standin, env) as gate:
+        standin.cut_texts_after = 1
+        with serving(start_gate, tmp_path, standin, setup.env()) as gate:
             async with agent_client(gate) as client:
                 for _ in range(40):
                     answer = await call_at_once(client, COUNT_TOOL, classification_status="pending")
