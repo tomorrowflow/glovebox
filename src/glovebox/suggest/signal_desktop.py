@@ -85,9 +85,7 @@ def database_key(password: str, encrypted_key: str) -> str:
         plain = unpadder.update(reader.update(body) + reader.finalize()) + unpadder.finalize()
         key = plain.decode("ascii")
     except ValueError:
-        raise SuggestError(
-            "the Signal Desktop key does not open under the Keychain password"
-        ) from None
+        key = ""
     if KEY_HEX.fullmatch(key) is None:
         raise SuggestError("the Signal Desktop key does not open under the Keychain password")
     return key.lower()
@@ -97,9 +95,8 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
     started = time.monotonic()
     home = source.path()
     key = _key_of(home)
-    scratch = Path(tempfile.mkdtemp(prefix="glovebox-signal-"))
+    scratch = Path(tempfile.mkdtemp(prefix="glovebox-signal-"))  # mode 0700
     try:
-        scratch.chmod(0o700)
         database = _copy_database(home / "sql", scratch)
         columns = _columns(_sqlcipher(database, key, SCHEMA_QUERY))
         if any(
