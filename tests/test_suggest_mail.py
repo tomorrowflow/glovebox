@@ -338,6 +338,28 @@ def test_an_imaps_source_is_read_over_tls_with_the_same_commands(tmp_path: Path)
     ]
 
 
+def test_a_signal_desktop_source_that_cannot_be_read_fails_alone_like_any_other(
+    tmp_path: Path,
+) -> None:
+    db = gate_db(tmp_path)
+    messages = Messages(tmp_path / "chat.db")
+    converse(messages, ELLA, sent=[0, 1, 2], received=[3])
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    config = sidecar_config(
+        tmp_path,
+        db,
+        {"kind": "signal_desktop", "path": str(tmp_path / "no-signal-here")},
+        {"kind": "imessage", "path": str(messages.path)},
+    )
+
+    result = suggest(db, contacts, config, "--yes")
+
+    assert result.returncode == 0, result.stderr
+    assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
+    failed = [line for line in result.stdout.splitlines() if line.startswith("source 1 ")]
+    assert len(failed) == 1 and failed[0].startswith("source 1 (signal_desktop): FAILED, ")
+
+
 def test_with_every_source_failing_nothing_is_written_and_the_run_says_so(
     tmp_path: Path,
 ) -> None:
