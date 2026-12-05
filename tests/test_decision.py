@@ -308,6 +308,26 @@ def test_topics_in_a_script_that_takes_a_token_a_character_fit_the_context_too()
     assert server.states() == ["Subject s\n\nbody"]
 
 
+def test_names_that_leave_less_than_the_preferred_room_still_get_the_item_that_fits() -> None:
+    # 32 topics with 60-character names leave 147 tokens of 2048 once every description is gone:
+    # less than the 300 the item is given when it can be, more than none.
+    topics = described_topics(32, description_chars=0, name="N" * 60)
+    item = LONG_ITEM
+    with deciding(TOPIC0, context=2048, chars_per_token=STRICT) as server:
+        assert decision(server.url).decide(item, topics) == TOPIC0
+
+    [state] = server.states()
+    assert 0 < len(state) < MIN_KEPT and item.startswith(state)
+
+
+def test_a_short_item_fits_whole_in_what_the_names_leave() -> None:
+    topics = described_topics(32, description_chars=0, name="N" * 60)
+    with deciding(TOPIC0, context=2048, chars_per_token=STRICT) as server:
+        assert decision(server.url).decide("Subject s\n\nbody", topics) == TOPIC0
+
+    assert server.states() == ["Subject s\n\nbody"]
+
+
 def test_topic_names_that_alone_fill_the_context_leave_the_item_unavailable(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

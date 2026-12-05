@@ -118,14 +118,17 @@ def _fitted_questions(
     """The questions with as much of the topics' descriptions as leaves room for the item in
     the `budget` of units, and the units that are left. The room needed is the item's own, or
     `MIN_ITEM_TOKENS` of it when it is longer. All the topics stay as options: only their
-    descriptions give way. Raises ValueError when even the names leave less than that."""
+    descriptions give way. When even the bare names leave less than that, the item is given
+    what they leave; ValueError only when they leave nothing."""
     needed = min(_units(item), MIN_ITEM_TOKENS * UNITS_PER_TOKEN)
     for cap in DESCRIPTION_CAPS:
         asked = questions(topics, cap)
         room = budget - _units(json.dumps(asked, ensure_ascii=False))
         if room >= needed:
             return asked, room
-    raise ValueError("the questions fill the model's context")
+    if room <= 0:
+        raise ValueError("the questions fill the model's context")
+    return asked, room
 
 
 def _prefix(text: str, units: int) -> str:
@@ -154,7 +157,7 @@ class DecisionClassifier(JsonPoster):
         What goes to the model is fitted to its context: the topics' descriptions are shortened
         before the item is, and the item is cut to what is left and still decided. A question it
         answered with anything else is left out. Raises ClassifierUnavailable when the call
-        fails, when even the topics' names leave no room for the item, or when none of the
+        fails, when the topics' bare names leave no room at all for the item, or when none of the
         answers is a listed option (an empty reply included), so the result is never empty.
         """
         return self._guarded(lambda: self._ask(text, topics))
