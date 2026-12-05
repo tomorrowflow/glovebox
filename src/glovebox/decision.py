@@ -10,8 +10,9 @@ listed for that question, and drops every other part of the reply, `confidence` 
 The questions, the options and their descriptions are the gate's own text; only a topic's name
 and description come from the operator's configuration. Same rules as the chat call of
 `inference.py`, whose transport it uses: the operator's address on this host, no proxy, no
-redirect, one deadline, and nothing logged but the backend's name and a status or an
-exception type. A failure of any kind is `ClassifierUnavailable`.
+redirect, one deadline for each call (the question about the model's context, `/api/show`, has
+its own), and nothing logged but the backend's name and a status or an exception type. A failure
+of any kind is `ClassifierUnavailable`.
 """
 
 import json
@@ -23,13 +24,12 @@ from typing import Any, Final
 from glovebox.classification import Topic
 from glovebox.classifier_config import Endpoint
 from glovebox.formats import TOPIC_OTHER
-from glovebox.inference import JsonPoster
+from glovebox.inference import JSON_HEADERS, JsonPoster
 
 logger = logging.getLogger(__name__)
 
 DECISION_PATH = "/v1/systemone"
 SHOW_PATH = "/api/show"
-JSON = {"Content-Type": "application/json"}
 # The `num_ctx` line of the `parameters` text Ollama's `/api/show` returns for a tag.
 NUM_CTX = re.compile(r"^num_ctx\s+(\d+)\s*$", re.MULTILINE)
 # What Ollama served as the context before a tag set one; `tev1:4b` has it.
@@ -114,22 +114,22 @@ class DecisionClassifier(JsonPoster):
     def _context(self) -> int:
         """The model's `num_ctx`, read from Ollama once and kept for this configuration.
 
-        A tag that sets none (or a server that cannot say) is taken for the smallest context
-        Ollama has served, so an item is cut too short rather than refused; that case is not
-        kept, and the next item asks again.
+        A tag that sets none is taken for the smallest context Ollama has served, so an item is
+        cut too short rather than refused, and that is kept too. A server that cannot answer
+        gets the same size for this item only; the next one asks again. The question has its
+        own deadline, so a call may take two.
         """
         if self._num_ctx is None:
             try:
-                reply = self._post(json.dumps({"model": self._model}).encode(), JSON, SHOW_PATH)
-                parameters = json.loads(reply)["parameters"]
-                found = NUM_CTX.search(parameters)
+                reply = self._post(
+                    json.dumps({"model": self._model}).encode(), JSON_HEADERS, SHOW_PATH
+                )
+                found = NUM_CTX.search(json.loads(reply)["parameters"])
             except Exception as error:
                 # Only the kind is logged: the message may quote what the server sent.
                 logger.warning("decision inference: no context size: %s", type(error).__name__)
                 return DEFAULT_NUM_CTX
-            if found is None:
-                return DEFAULT_NUM_CTX
-            self._num_ctx = int(found.group(1))
+            self._num_ctx = DEFAULT_NUM_CTX if found is None else int(found.group(1))
         return self._num_ctx
 
     def _ask(self, text: str, asked: dict[str, dict[str, Any]]) -> dict[str, str]:
@@ -138,9 +138,12 @@ class DecisionClassifier(JsonPoster):
         # tokens at the rate of text that takes a token for every two of them (non-Latin
         # scripts do worse, English about four), which errs on the side of cutting.
         questions_chars = len(json.dumps(asked))
-        room = max(0, self._context() * CHARS_PER_TOKEN - questions_chars - TEMPLATE_CHARS)
+        room = self._context() * CHARS_PER_TOKEN - questions_chars - TEMPLATE_CHARS
+        if room <= 0:
+            # Too many topics for this context: nothing of the item would be read.
+            raise ValueError("the questions fill the model's context")
         body = json.dumps({"model": self._model, "state": text[:room], "questions": asked}).encode()
-        data = self._post(body, JSON)
+        data = self._post(body, JSON_HEADERS)
         answers = json.loads(data)["answers"]
         if not isinstance(answers, dict):
             raise TypeError("answers is not an object")

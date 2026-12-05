@@ -208,13 +208,25 @@ def test_a_larger_num_ctx_keeps_more_of_the_item() -> None:
     assert len(small.states()[0]) < len(large.states()[0])
 
 
+def test_questions_that_fill_the_context_leave_the_item_unavailable_and_nothing_is_sent() -> None:
+    with deciding(ANSWERS, context=400) as server:
+        with pytest.raises(ClassifierUnavailable):
+            decision(server.url).decide("Subject s\n\nbody", TOPIC_LIST)
+
+    assert server.seen == []
+
+
 def test_a_tag_with_no_num_ctx_is_taken_for_the_smallest_context() -> None:
     with deciding(ANSWERS, context=None) as server:
-        assert decision(server.url).decide(LONG_ITEM, TOPIC_LIST) == ANSWERS
+        backend = decision(server.url)
+        assert backend.decide(LONG_ITEM, TOPIC_LIST) == ANSWERS
+        backend.decide(LONG_ITEM, TOPIC_LIST)
+
+    assert len(server.shown) == 1
 
     with deciding(ANSWERS, context=2048) as sized:
         decision(sized.url).decide(LONG_ITEM, TOPIC_LIST)
-    assert server.states() == sized.states()
+    assert server.states() == sized.states() * 2
 
 
 def test_the_environments_proxy_settings_do_not_redirect_the_call(
