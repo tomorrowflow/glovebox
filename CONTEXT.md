@@ -25,8 +25,12 @@ A gate-generated opaque reference to an upstream entity (item, thread, conversat
 _Avoid_: ID, reference, pointer, upstream ID
 
 **Operator label**:
-A short name the operator gives a contact or an account on the gate host (`glovebox label add`, `glovebox label import` from an exported vCard file the operator confirms, `glovebox account label`), served as `sender_label` and `account_label`. Operator-authored, so a permitted field; never taken from a source and null where the operator named nothing (ADR 0001, addendum).
+A short name the operator gives a contact or an account on the gate host (`glovebox label add`, `glovebox label import` from an exported vCard file the operator confirms, `glovebox label suggest` from a plan the operator confirms, `glovebox account label`), served as `sender_label` and `account_label`. Operator-authored, so a permitted field; never taken from a source and null where the operator named nothing (ADR 0001, addendum).
 _Avoid_: Display name, nickname, alias (a sender's own name for themselves never crosses the gate)
+
+**Sidecar**:
+An offline command of the operator's command line that stays out of the gate and runs only when the operator starts it. `glovebox label suggest` is one: it reads the metadata of the operator's own message sources (who, which direction, when; never text), ranks the people of a vCard by **contact days** (distinct channel and calendar day on which the operator wrote to the person, each scored `0.5 ** (age_days / 365)`), and proposes operator labels that the operator confirms.
+_Avoid_: Agent, worker, sync
 
 **Gateway-enforced read-only**:
 Read-only access that holds because the gate exposes no write operation, even though the upstream credential could write. The opposite is provider-enforced read-only, where the credential itself cannot write.
