@@ -52,7 +52,8 @@ class Settings:
     # its history readable.
     whatsapp_max_silence: timedelta | None = DEFAULT_MAX_SILENCE
     # How long one read of the mailbox.org inbox may take, from start to logout: a read that
-    # is not done by then is an outage. The whole window is read, so a large inbox needs more.
+    # is not done by then is an outage that keeps what it fetched: a large inbox is read over
+    # several calls.
     mailbox_read_deadline: timedelta = DEFAULT_READ_DEADLINE
 
     def clock(self) -> Callable[[], datetime]:

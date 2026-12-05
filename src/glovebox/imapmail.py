@@ -8,6 +8,13 @@ holds an attachment and the subject and body text, which goes to the quarantined
 and nowhere else. Recipients, names, filenames, MIME parameters and every other header are
 never read out of the message (ADR 0004). Nothing is copied: the mail is read where it is.
 
+A read is incremental. The caller says which messages of the window it already holds (`known`,
+by UIDVALIDITY and UID): only their `FLAGS` are fetched again, in one command, and the text of
+the others is fetched, newest first. A message does not change once it is delivered, so what
+the gate stored of a known one stays true except its read state. A read that fails after it has
+fetched some messages hands them on (`IncompleteRead`), so that a first read of a mailbox too
+large for the time limit is continued by the next one.
+
 Only four IMAP commands past login are ever sent: `EXAMINE`, `UID SEARCH`, `UID FETCH` with
 peeking items, and `LOGOUT`. That is gateway-enforced read-only: an IMAP login can also
 write, mailbox.org documents no read-only credential for it (docs/mailbox-org-mail.md) and
@@ -38,7 +45,7 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email import message_from_bytes, policy
@@ -62,12 +69,15 @@ PLAIN_PORT = 143
 # How much of each message is fetched: enough for the headers and the text the classifier
 # is shown, not the attachments.
 MAX_MESSAGE_BYTES = 64 * 1024
-# The whole window is read, this many messages to a command, so no one response is unbounded.
+# The messages of the window that are not stored yet are read, this many to a command, so no
+# one response is unbounded; the read state of the stored ones, this many to a command.
 BATCH_SIZE = 100
+FLAG_BATCH_SIZE = 1000
 CONNECT_TIMEOUT_SECONDS = 10
 # One read, from the name lookup to logout, is cut off after this long wherever the server stalls:
 # a read that has not finished by then is an outage, never a smaller success.
 DEFAULT_READ_DEADLINE = timedelta(seconds=120)
+FLAG_ITEMS = ["FLAGS"]
 META_ITEMS = ["FLAGS", "INTERNALDATE", "BODYSTRUCTURE", "RFC822.SIZE"]
 WHOLE_BODY = ["BODY.PEEK[]"]
 CAPPED_BODY = [f"BODY.PEEK[]<0.{MAX_MESSAGE_BYTES}>"]
@@ -130,8 +140,47 @@ class InboxMessage:
 
 @dataclass(frozen=True)
 class InboxRead:
-    messages: list[InboxMessage]
+    messages: list[InboxMessage]  # the messages that were fetched in full
     skipped: int = 0  # messages the server held that could not be understood, or did not fit
+    # The read state of the messages the caller already had (`known`), by key: not fetched again.
+    refreshed: dict[str, bool] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Fetched:
+    """One batch as the server answered it."""
+
+    found: dict[int, tuple[dict[bytes, Any], Any]]  # by UID: the metadata and the raw bytes
+    before: int  # messages answered for that were received before the window, and are left out
+
+
+class IncompleteRead(MailboxError):
+    """A read failed after it had fetched some messages. They are kept in `read`, so that the
+    next read can continue where this one stopped. It carries no detail of the failure."""
+
+    def __init__(self, read: InboxRead) -> None:
+        super().__init__()
+        self.read = read
+
+
+# Which of some message keys the caller already holds.
+KnownKeys = Callable[[Sequence[str]], Collection[str]]
+
+
+def no_keys(keys: Sequence[str]) -> Collection[str]:
+    return ()
+
+
+@dataclass
+class _Kept:
+    """What a read has fetched so far, which a failed read hands on."""
+
+    messages: list[InboxMessage] = field(default_factory=list)
+    skipped: int = 0
+    refreshed: dict[str, bool] = field(default_factory=dict)
+
+    def read(self) -> InboxRead:
+        return InboxRead(list(self.messages), self.skipped, dict(self.refreshed))
 
 
 def is_loopback_host(host: str) -> bool:
@@ -356,27 +405,41 @@ def read_inbox(
     login: Login,
     since: datetime,
     limit: timedelta = DEFAULT_READ_DEADLINE,
+    known: KnownKeys = no_keys,
 ) -> InboxRead:
-    """The whole inbox window: messages received on or after `since` (UTC), and possibly up
-    to a day before it.
+    """The inbox window: messages received on or after `since` (UTC), to the minute.
+
+    A message whose key is among those `known` says it holds is not fetched: only its read
+    state is, with the others of the window in one `FLAGS` fetch (`InboxRead.refreshed`). A key
+    is the UIDVALIDITY and the UID, so that a renumbered mailbox has no known message. The rest
+    are fetched in full, newest first.
 
     Raises MailboxBlocked if the server refuses the login and MailboxError for any other
-    failure, including a read that takes longer than `limit`.
+    failure, including a read that takes longer than `limit`. A failure after some messages
+    were fetched is an IncompleteRead, which holds them.
     """
     budget = Budget(limit)
+    kept = _Kept()
     try:
         with budget:
-            return _read(location, login, since, budget)
-    except MailboxError:
-        raise
-    except LoginError:
+            return _read(location, login, since, budget, known, kept)
+    except Exception as failure:
+        raise _outage(failure, budget, kept) from None
+
+
+def _outage(failure: Exception, budget: Budget, kept: "_Kept") -> MailboxError:
+    """What a failed read raises. Anything but a MailboxError is the edge of the library and
+    of a server: a refused or dropped connection, a timeout, a TLS failure, a response the
+    library cannot parse, a structure that is nested too deeply. All are an unreadable source,
+    and none may say anything more."""
+    if kept.messages:
+        return IncompleteRead(kept.read())
+    if isinstance(failure, MailboxError):
+        return failure
+    if isinstance(failure, LoginError):
         # A login cut off by the time limit is a stall, not a refusal.
-        raise (MailboxError if budget.spent() else MailboxBlocked) from None
-    except Exception:
-        # The edge of the library and of a server: a refused or dropped connection, a
-        # timeout, a TLS failure, a response the library cannot parse, a structure that is
-        # nested too deeply. All are an unreadable source, and none may say anything more.
-        raise MailboxError from None
+        return MailboxError() if budget.spent() else MailboxBlocked()
+    return MailboxError()
 
 
 class Session:
@@ -429,9 +492,16 @@ class Session:
         found: list[int] = self._client.search(["SINCE", since.date() - timedelta(days=1)])
         return sorted(found)
 
-    def fetch(self, uids: Sequence[int]) -> dict[int, tuple[dict[bytes, Any], Any]]:
+    def flags(self, uids: Sequence[int]) -> dict[int, bool]:
+        """Whether each message the server answered for is read: one fetch of the flags and
+        nothing else."""
+        found: dict[int, dict[bytes, Any]] = self._client.fetch(uids, FLAG_ITEMS)
+        return {uid: _is_read(data) for uid, data in found.items()}
+
+    def fetch(self, uids: Sequence[int], since: datetime) -> "Fetched":
         """For each message the server answered for: its flags, received time and structure,
-        and its raw bytes (None if the answer held none).
+        and its raw bytes (None if the answer held none). A message received before `since`
+        is only counted, and its text is not asked for.
 
         A message that fits the cap is fetched whole and one that does not as a range from
         the start; see the module's text for why not always as a range. No literal of the text
@@ -439,11 +509,13 @@ class Session:
         said is fetched again as a range. Raises UnreadableText, after replacing the
         connection, if the text of the batch broke it.
         """
-        found: dict[int, dict[bytes, Any]] = self._client.fetch(uids, META_ITEMS)
+        answered: dict[int, dict[bytes, Any]] = self._client.fetch(uids, META_ITEMS)
+        found = {uid: data for uid, data in answered.items() if not _before(data, since)}
         whole = [uid for uid, data in found.items() if _fits(data.get(b"RFC822.SIZE"))]
         ranged = [uid for uid in found if uid not in whole]
         raw = {**self._texts(whole, whole=True), **self._texts(ranged, whole=False)}
-        return {uid: (data, raw.get(uid)) for uid, data in found.items()}
+        messages = {uid: (data, raw.get(uid)) for uid, data in found.items()}
+        return Fetched(messages, before=len(answered) - len(found))
 
     def _texts(self, uids: Sequence[int], whole: bool) -> dict[int, Any]:
         if not uids:
@@ -475,22 +547,52 @@ def _fits(size: object) -> bool:
     return isinstance(size, int) and size <= MAX_MESSAGE_BYTES
 
 
-def _read(location: Location, login: Login, since: datetime, budget: Budget) -> InboxRead:
+def _before(data: dict[bytes, Any], since: datetime) -> bool:
+    """Whether a message was received before `since`, to the minute the gate keeps it to. A
+    message with no readable time is not: it is skipped when it is understood."""
+    received = data.get(b"INTERNALDATE")
+    return (
+        isinstance(received, datetime)
+        and received.tzinfo is not None
+        and received < since.replace(second=0, microsecond=0)
+    )
+
+
+def _is_read(data: dict[bytes, Any]) -> bool:
+    return any(flag.lower() == SEEN_LOWER for flag in data[b"FLAGS"])
+
+
+def _read(
+    location: Location,
+    login: Login,
+    since: datetime,
+    budget: Budget,
+    known: KnownKeys,
+    kept: _Kept,
+) -> InboxRead:
     with Session(location, login, budget) as session:  # logs out on the way out
         wanted = session.search(since)
-        messages: list[InboxMessage] = []
-        skipped = 0
-        for start in range(0, len(wanted), BATCH_SIZE):
-            batch, unreadable = _fetch(session, wanted[start : start + BATCH_SIZE], budget)
-            messages.extend(batch)
-            skipped += unreadable
+        keys = {uid: f"{session.validity}:{uid}" for uid in wanted}
+        have = set(known(list(keys.values())))
+        stored = [uid for uid in wanted if keys[uid] in have]
+        for start in range(0, len(stored), FLAG_BATCH_SIZE):
+            budget.check()
+            batch = stored[start : start + FLAG_BATCH_SIZE]
+            kept.refreshed.update({keys[uid]: read for uid, read in session.flags(batch).items()})
+        new = [uid for uid in reversed(wanted) if keys[uid] not in have]  # the newest first
+        for start in range(0, len(new), BATCH_SIZE):
+            messages, unreadable = _fetch(session, new[start : start + BATCH_SIZE], since, budget)
+            kept.messages.extend(messages)
+            kept.skipped += unreadable
     # A read that ran out of time on its last command, or on the logout whose failure the
     # client swallows, is no success either.
     budget.check()
-    return InboxRead(messages, skipped)
+    return kept.read()
 
 
-def _fetch(session: Session, uids: Sequence[int], budget: Budget) -> tuple[list[InboxMessage], int]:
+def _fetch(
+    session: Session, uids: Sequence[int], since: datetime, budget: Budget
+) -> tuple[list[InboxMessage], int]:
     """A batch of messages and the number that could not be understood.
 
     A response the library cannot take is retried a message at a time, so that one malformed
@@ -501,7 +603,7 @@ def _fetch(session: Session, uids: Sequence[int], budget: Budget) -> tuple[list[
     """
     budget.check()
     try:
-        response = session.fetch(uids)
+        fetched = session.fetch(uids, since)
     except (ProtocolError, UnreadableText):
         budget.check()  # a cut-off connection can look like a malformed response
         if len(uids) == 1:
@@ -509,13 +611,14 @@ def _fetch(session: Session, uids: Sequence[int], budget: Budget) -> tuple[list[
         found: list[InboxMessage] = []
         unreadable = 0
         for uid in uids:
-            one, skipped = _fetch(session, [uid], budget)
+            one, skipped = _fetch(session, [uid], since, budget)
             found.extend(one)
             unreadable += skipped
         return found, unreadable
     messages: list[InboxMessage] = []
-    unreadable = len(uids) - len(response)  # asked for, and not answered
-    for uid, (data, raw) in response.items():
+    # Asked for, and neither answered nor left out for its time.
+    unreadable = len(uids) - len(fetched.found) - fetched.before
+    for uid, (data, raw) in fetched.found.items():
         message = _message(f"{session.validity}:{uid}", data, raw)
         if message is None:
             unreadable += 1
@@ -540,7 +643,7 @@ def _message(key: str, data: dict[bytes, Any], raw: Any) -> InboxMessage | None:
             sender=sender,
             thread=_thread_of(parsed) or key,
             received=received.astimezone(UTC),
-            read=any(flag.lower() == SEEN_LOWER for flag in data[b"FLAGS"]),
+            read=_is_read(data),
             has_attachments=has_attachment(data[b"BODYSTRUCTURE"]),
             text=_text_of(parsed),
         )

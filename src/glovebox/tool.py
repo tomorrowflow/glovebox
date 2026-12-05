@@ -62,8 +62,10 @@ from glovebox.query import (
 )
 from glovebox.sources import (
     CALENDAR_KINDS,
+    ItemSource,
     SourceBlocked,
     SourceError,
+    SourceIncomplete,
     SourceMailbox,
     SyncStatus,
     open_source,
@@ -290,6 +292,33 @@ class ReadTool:
         self._background.stop()
 
     def _fetch_mailbox(self, account: Account, now: datetime) -> SourceMailbox:
+        """The account's source as the background classifier needs it: the text of every item
+        that waits for a classification, and of those the gate does not hold."""
+        return self._open(account, answered=True).fetch(window_start(now), now)
+
+    def _read_mailbox(self, account: Account, now: datetime) -> SourceMailbox:
+        """The account's source as a read needs it: the items the gate already holds are not
+        fetched again by a source that can leave them out (their text is not needed to answer,
+        and the background classifier fetches the text of those that wait). What a read got
+        to before its source failed is kept, so that the next read continues from there."""
+        try:
+            return self._open(account, answered=False).fetch(window_start(now), now)
+        except SourceIncomplete as incomplete:
+            prepared = self._store.prepare_mailbox(account.handle, incomplete.mailbox, now)
+            waiting = self._store.commit_mailbox(
+                account.kind,
+                prepared,
+                self._config.digest(account.name),
+                now,
+                PENDING if self._classifier_for(account.name).answers else UNAVAILABLE,
+                complete=False,
+            )
+            if waiting:
+                self._background.wake()
+            raise
+
+    def _open(self, account: Account, answered: bool) -> ItemSource:
+        config_digest = self._config.digest(account.name)
         return open_source(
             account.kind,
             account.source,
@@ -297,7 +326,10 @@ class ReadTool:
             self._imessage_max_silence,
             self._mailbox_read_deadline,
             self._whatsapp_max_silence,
-        ).fetch(window_start(now), now)
+            lambda keys: self._store.known_items(
+                account.handle, keys, config_digest, answered=answered
+            ),
+        )
 
     async def definitions(self, principal: str | None) -> list[types.Tool]:
         """The tools the caller's token may use, and no others."""
@@ -379,7 +411,7 @@ class ReadTool:
         with self._sync:
             now = self._clock()
             fetched, failed = self._read_accounts(
-                selected, lambda account: self._fetch_mailbox(account, now)
+                selected, lambda account: self._read_mailbox(account, now)
             )
             waiting = 0
             for account, mailbox in fetched:

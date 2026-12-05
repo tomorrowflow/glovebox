@@ -277,7 +277,7 @@ def test_a_message_that_overstates_its_size_and_is_mis_sized_by_the_server_is_on
     with imap_serving([icloud_inbox()[0], liar, icloud_inbox()[2]]) as standin:
         found = read_standin(standin)
 
-    assert [message.key.split(":")[1] for message in found.messages] == ["1", "3"]
+    assert sorted(message.key.split(":")[1] for message in found.messages) == ["1", "3"]
     assert found.skipped == 1
     assert any(item == imapmail.CAPPED_BODY[0] for item in standin.fetches)
 

@@ -121,6 +121,19 @@ class SourceMailbox:
     account_key: str
     items: list[SourceItem]
     skipped: int = 0  # items that could not be understood and were left out
+    # Items the gate already holds and the source did not hand over again, by upstream ID: only
+    # their read status, as the source has it now.
+    refreshed: dict[str, ReadStatus] = field(default_factory=dict)
+
+
+class SourceIncomplete(SourceError):
+    """A read failed after it had fetched part of the account. What it fetched is in `mailbox`,
+    for the gate to keep, so that the next read continues where this one stopped. As an outage
+    for the account, it is no more than that: the account is `stale`."""
+
+    def __init__(self, mailbox: SourceMailbox) -> None:
+        super().__init__()
+        self.mailbox = mailbox
 
 
 class ItemSource(Protocol):
@@ -451,7 +464,9 @@ class ImapMailSource:
 
     The source is `imaps://imap.mailbox.org` or `imaps://imap.mail.me.com`; the credentials
     file holds the login, the user name on the first line and the password on the second.
-    Every message of the window is read afresh at each fetch, and none is kept.
+    The window is read incrementally: a message `known` says the gate holds is not fetched
+    again, only its read status, and the text of the others is fetched and none is kept. A read
+    that fails part way raises `SourceIncomplete` with what it fetched.
     """
 
     def __init__(
@@ -460,11 +475,13 @@ class ImapMailSource:
         source: str,
         credentials: Secret,
         deadline: timedelta = imapmail.DEFAULT_READ_DEADLINE,
+        known: imapmail.KnownKeys = imapmail.no_keys,
     ) -> None:
         self.kind = kind
         self._source = source
         self._credentials = credentials
         self._deadline = deadline
+        self._known = known
 
     def fetch(self, since: datetime, now: datetime) -> SourceMailbox:
         try:
@@ -472,11 +489,16 @@ class ImapMailSource:
             if login is None:
                 raise SourceBlocked
             location = imapmail.location_of(self._source)
-            found = imapmail.read_inbox(location, login, since, self._deadline)
+            found = imapmail.read_inbox(location, login, since, self._deadline, self._known)
         except imapmail.MailboxBlocked:
             raise SourceBlocked from None
+        except imapmail.IncompleteRead as incomplete:
+            raise SourceIncomplete(self._mailbox_of(incomplete.read)) from None
         except imapmail.MailboxError:
             raise SourceError from None
+        return self._mailbox_of(found)
+
+    def _mailbox_of(self, found: imapmail.InboxRead) -> SourceMailbox:
         items: dict[str, SourceItem] = {}
         skipped = found.skipped
         for message in found.messages:
@@ -497,7 +519,10 @@ class ImapMailSource:
                     text=message.text[:MAX_TEXT_CHARS],
                 ),
             )
-        return SourceMailbox(account_key=self.kind, items=list(items.values()), skipped=skipped)
+        refreshed: dict[str, ReadStatus] = {
+            key: "read" if read else "unread" for key, read in found.refreshed.items()
+        }
+        return SourceMailbox(self.kind, list(items.values()), skipped, refreshed)
 
 
 def parse_conversations(document: object) -> SourceMailbox:
@@ -694,18 +719,22 @@ def open_source(
     imessage_max_silence: timedelta | None = None,
     mailbox_read_deadline: timedelta = imapmail.DEFAULT_READ_DEADLINE,
     whatsapp_max_silence: timedelta | None = None,
+    known: imapmail.KnownKeys = imapmail.no_keys,
 ) -> ItemSource:
     """The adapter for one account, once its credentials file has passed the mode check.
 
     `imessage_max_silence` is the setting of the iMessage source alone, `whatsapp_max_silence`
-    that of the WhatsApp source and `mailbox_read_deadline` that of the mailbox.org source.
+    that of the WhatsApp source, and `mailbox_read_deadline` and `known` (the IMAP messages the
+    gate holds) those of the IMAP sources.
     Raises CredentialsError, which carries no detail, if the file cannot be used.
     """
     secret = read_credentials(credentials) if credentials is not None else None
     if kind in IMAP_MAIL_KINDS:
         if secret is None:
             raise SourceBlocked
-        return ImapMailSource(cast(SourceKind, kind), location, secret, mailbox_read_deadline)
+        return ImapMailSource(
+            cast(SourceKind, kind), location, secret, mailbox_read_deadline, known
+        )
     if kind == "o365_mail":
         if secret is None or credentials is None:
             raise SourceBlocked

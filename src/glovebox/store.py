@@ -16,7 +16,7 @@ import secrets
 import sqlite3
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, get_args
@@ -38,7 +38,13 @@ from glovebox.formats import (
 )
 from glovebox.labels import contact_digest, sender_identity
 from glovebox.query import EventFilters, EventSortOrder, Filters, GroupBy, SortOrder
-from glovebox.sources import READ_ONLY_ENFORCEMENT, SourceItem, SourceMailbox, SyncStatus
+from glovebox.sources import (
+    READ_ONLY_ENFORCEMENT,
+    ReadStatus,
+    SourceItem,
+    SourceMailbox,
+    SyncStatus,
+)
 
 # What `sync_state.last_sync` holds for an account that has never synced: the column
 # cannot be null, and no minute is ever empty.
@@ -84,6 +90,10 @@ GROUP_COLUMNS: dict[GroupBy, str] = {
 STATUSES = get_args(ClassificationStatus)
 
 ITEM_COLUMN_COUNT = 21  # the columns of the items table, in the order it declares them
+# The values one statement is given for an `in (...)`, well below any limit.
+SQL_VARIABLES = 500
+# `classification_status` in the rows `commit_mailbox` reads of the stored items.
+STATUS_COLUMN = 12
 
 # Where an item's labels are read from, at every call: the operator's labels are tables of
 # their own, so a change shows at the next read, and the label of a sender is found by the
@@ -124,6 +134,8 @@ class PreparedMailbox:
     account: str
     items: list[PreparedItem]
     skipped: int = 0  # items the source held that could not be understood
+    # The read status of the stored items the source did not hand over again, by item handle.
+    refreshed: dict[str, ReadStatus] = field(default_factory=dict)
 
 
 class Store:
@@ -164,6 +176,7 @@ class Store:
                 return PreparedMailbox(account, [], mailbox.skipped)
             key = _meta_key(database, "handle_key")
             content_key = _meta_key(database, "content_key")
+            refreshed = _item_handles(database, key, account, list(mailbox.refreshed))
             items = [
                 PreparedItem(
                     _handle(database, key, "item", account, item.upstream_id),
@@ -173,7 +186,12 @@ class Store:
                 for item in mailbox.items
                 if window_start <= minute(item.received) <= window_end
             ]
-        return PreparedMailbox(account, items, mailbox.skipped)
+        return PreparedMailbox(
+            account,
+            items,
+            mailbox.skipped,
+            {handle: mailbox.refreshed[upstream] for upstream, handle in refreshed.items()},
+        )
 
     def commit_mailbox(
         self,
@@ -182,17 +200,23 @@ class Store:
         config_digest: str,
         synced_at: datetime,
         unanswered: Classification,
+        complete: bool = True,
     ) -> int:
-        """Make the account's stored items match one complete fetch, in one transaction.
+        """Make the account's stored items match one fetch, in one transaction.
 
         An item keeps the classification stored for exactly its text under the current
         classifier configuration (`config_digest`), whatever its status: that is the
         background classifier's work, found again however many reads came between, and a read
         never makes a classification. Any other item is stored as `unanswered`, which is
-        `pending` for an account that has a classifier to ask. Items of any account that have
-        left the window are dropped. The account is current, or incomplete if the source held
-        items that could not be understood. An account the operator removed in the meantime
-        is not written to.
+        `pending` for an account that has a classifier to ask. An item the source did not hand
+        over again (`prepared.refreshed`) is kept as it is, with the read status the source
+        has now. Items of any account that have left the window are dropped. The account is
+        current, or incomplete if the source held items that could not be understood. An
+        account the operator removed in the meantime is not written to.
+
+        A fetch that is not `complete` is the part of the account a failed read got to: the
+        stored items it did not come back to stay, so that the next read continues from there,
+        and the sync state, which the caller marks as the failure it is, is left alone.
 
         Returns how many items now wait for the classifier.
         """
@@ -211,9 +235,28 @@ class Store:
                     (account,),
                 )
             }
-            database.execute("delete from items where account_handle = ?", (account,))
+            if complete:
+                fetched = {prepared_item.item_handle for prepared_item in prepared.items}
+                database.executemany(
+                    "delete from items where item_handle = ?",
+                    [
+                        (handle,)
+                        for handle in stored
+                        if handle not in fetched and handle not in prepared.refreshed
+                    ],
+                )
+            database.executemany(
+                "update items set read_status = ? where item_handle = ? and account_handle = ?",
+                [(status, handle, account) for handle, status in prepared.refreshed.items()],
+            )
             database.execute("delete from items where received < ?", (window_start,))
-            waiting = 0
+            waiting = int(
+                sum(
+                    stored[handle][STATUS_COLUMN] == "pending"
+                    for handle in prepared.refreshed
+                    if handle in stored
+                )
+            )
             for prepared_item in prepared.items:
                 item = prepared_item.item
                 classification = (
@@ -251,14 +294,49 @@ class Store:
                         contact_digest(key, _contact_identity_of(item)),
                     ),
                 )
-            status: SyncStatus = "incomplete" if prepared.skipped else "current"
-            database.execute(
-                "insert or replace into sync_state"
-                " (account_handle, source_kind, status, last_sync, skipped)"
-                " values (?, ?, ?, ?, ?)",
-                (account, kind, status, minute(synced_at), prepared.skipped),
-            )
+            if complete:
+                status: SyncStatus = "incomplete" if prepared.skipped else "current"
+                database.execute(
+                    "insert or replace into sync_state"
+                    " (account_handle, source_kind, status, last_sync, skipped)"
+                    " values (?, ?, ?, ?, ?)",
+                    (account, kind, status, minute(synced_at), prepared.skipped),
+                )
         return waiting
+
+    def known_items(
+        self,
+        account: str,
+        upstream_ids: Sequence[str],
+        config_digest: str,
+        *,
+        answered: bool = False,
+    ) -> set[str]:
+        """The upstream IDs among `upstream_ids` that the account has a stored item for, whose
+        classification stands under `config_digest`: what a source need not hand over again
+        but for the read status. With `answered`, only those whose classification is made: an
+        item that waits for the classifier is one whose text is still needed (ADR 0002)."""
+        with self._reader() as database:
+            handles = _item_handles(
+                database, _meta_key(database, "handle_key"), account, upstream_ids
+            )
+            by_handle = {handle: upstream for upstream, handle in handles.items()}
+            wanted = list(by_handle)
+            current: set[str] = set()
+            for start in range(0, len(wanted), SQL_VARIABLES):
+                chunk = wanted[start : start + SQL_VARIABLES]
+                rows = database.execute(
+                    "select item_handle from items where account_handle = ? and config_digest = ?"
+                    + (
+                        " and classification_status not in ('pending', 'unavailable')"
+                        if answered
+                        else ""
+                    )
+                    + f" and item_handle in ({', '.join('?' * len(chunk))})",
+                    (account, config_digest, *chunk),
+                )
+                current.update(by_handle[row[0]] for row in rows)
+        return current
 
     def waiting_items(self, account: str, config_digest: str) -> list[WaitingItem]:
         """The account's stored items that have no answer under the current classifier
@@ -721,10 +799,35 @@ def _meta_key(database: sqlite3.Connection, name: str) -> bytes:
     return bytes.fromhex(row[0])
 
 
+def _handle_digest(key: bytes, kind: str, scope: str, upstream: str) -> str:
+    material = "\0".join((kind, scope, upstream)).encode("utf-8", "surrogatepass")
+    return hmac.new(key, material, hashlib.sha256).hexdigest()
+
+
+def _item_handles(
+    database: sqlite3.Connection, key: bytes, account: str, upstream_ids: Sequence[str]
+) -> dict[str, str]:
+    """The handles of the account's items among `upstream_ids`, by upstream ID, for those that
+    have one. None is minted."""
+    by_digest = {
+        _handle_digest(key, "item", account, upstream): upstream for upstream in upstream_ids
+    }
+    digests = list(by_digest)
+    found: dict[str, str] = {}
+    for start in range(0, len(digests), SQL_VARIABLES):
+        chunk = digests[start : start + SQL_VARIABLES]
+        rows = database.execute(
+            f"select digest, handle from handles where kind = 'item'"
+            f" and digest in ({', '.join('?' * len(chunk))})",
+            chunk,
+        )
+        found.update({by_digest[digest]: handle for digest, handle in rows})
+    return found
+
+
 def _handle(database: sqlite3.Connection, key: bytes, kind: str, scope: str, upstream: str) -> str:
     """The handle for one upstream entity, minted on first sight and the same ever after."""
-    material = "\0".join((kind, scope, upstream)).encode("utf-8", "surrogatepass")
-    digest = hmac.new(key, material, hashlib.sha256).hexdigest()
+    digest = _handle_digest(key, kind, scope, upstream)
     row = database.execute(
         "select handle from handles where kind = ? and digest = ?", (kind, digest)
     ).fetchone()

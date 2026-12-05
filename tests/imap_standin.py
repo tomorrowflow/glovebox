@@ -298,6 +298,8 @@ class ImapStandIn:
         self.scheme = "imap"
         self.commands: list[str] = []
         self.fetches: list[str] = []  # the data items of every fetch, as sent
+        self.requests: list[tuple[list[int], str]] = []  # the UIDs and data items of every fetch
+        self.uidvalidity = UIDVALIDITY
         self.connections = 0
         self.fetch_delay = 0.0  # seconds every fetch takes to be answered
         self.released = threading.Event()  # set when the test is over: ends stalls at once
@@ -392,7 +394,7 @@ class Handler(socketserver.StreamRequestHandler):
                 self.send(
                     b"* %d EXISTS" % len(standin.mails),
                     b"* FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)",
-                    b"* OK [UIDVALIDITY %d] ok" % UIDVALIDITY,
+                    b"* OK [UIDVALIDITY %d] ok" % standin.uidvalidity,
                     b"* OK [UIDNEXT %d] ok" % (max((m.uid for m in standin.mails), default=0) + 1),
                     b"%s OK [%s] %s done " % (tag.encode(), mode, verb.encode()) + NOISE,
                 )
@@ -430,6 +432,7 @@ class Handler(socketserver.StreamRequestHandler):
         numbers, _, wanted = arguments.partition(" ")
         items = fetch_items(wanted)
         standin.fetches.append(" ".join(items))
+        standin.requests.append(([m.uid for m in uid_set(numbers, standin.mails)], " ".join(items)))
         if standin.fault == "fetch_drop":
             return True
         if standin.fault == "text_drop" and any(BODY_ITEM.match(item) for item in items):
