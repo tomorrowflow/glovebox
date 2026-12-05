@@ -11,6 +11,7 @@ import logging
 import time
 import urllib.error
 import urllib.request
+from typing import Any
 
 import pytest
 
@@ -18,7 +19,7 @@ from glovebox import inference
 from glovebox.classification import ClassifierUnavailable, Topic
 from glovebox.classifier_config import Endpoint
 from glovebox.decision import DecisionClassifier
-from tests.decision_standin import PATH, deciding
+from tests.decision_standin import PATH, DecisionStandin, deciding
 from tests.hostile import assert_no_corpus
 from tests.test_inference import (
     FAILURES,
@@ -206,6 +207,99 @@ def test_a_larger_num_ctx_keeps_more_of_the_item() -> None:
         decision(large.url).decide(LONG_ITEM, TOPIC_LIST)
 
     assert len(small.states()[0]) < len(large.states()[0])
+
+
+def described_topics(count: int, description_chars: int = 500, name: str = "Topic") -> list[Topic]:
+    """`count` topics, each with a description of the longest length the configuration allows."""
+    words = "A description of what belongs under this topic. " * 12
+    return [
+        Topic(f"topic{number}", f"{name} {number}", words[:description_chars])
+        for number in range(count)
+    ]
+
+
+def sent_questions(server: DecisionStandin) -> dict[str, Any]:
+    questions: dict[str, Any] = server.seen[0]["body"]["questions"]
+    return questions
+
+
+# The answers to a question about `described_topics`, whose IDs are not `ANSWERS`' topic.
+TOPIC0 = {**ANSWERS, "topic": "topic0"}
+
+
+@pytest.mark.parametrize("context", [2048, 8192])
+def test_long_topic_descriptions_are_shortened_so_that_a_short_item_is_still_decided(
+    context: int,
+) -> None:
+    topics = described_topics(8)
+    with deciding(TOPIC0, context=context, chars_per_token=2) as server:
+        assert decision(server.url).decide("Subject s\n\nbody", topics) == TOPIC0
+
+    assert server.states() == ["Subject s\n\nbody"]
+    # Every choice the operator configured is still offered, with what was kept of its text.
+    assert list(sent_questions(server)["topic"]["criteria"]) == [topic.id for topic in topics] + [
+        "other"
+    ]
+
+
+def test_topic_descriptions_that_fit_the_context_are_sent_whole() -> None:
+    topics = described_topics(8)
+    with deciding(TOPIC0, context=8192, chars_per_token=2) as server:
+        decision(server.url).decide("Subject s\n\nbody", topics)
+
+    criteria = sent_questions(server)["topic"]["criteria"]
+    assert criteria["topic3"] == f"Topic 3. {topics[3].description}"
+
+
+def test_a_small_context_keeps_less_of_each_description_and_still_the_start_of_each() -> None:
+    topics = described_topics(8)
+    with deciding(TOPIC0, context=2048, chars_per_token=2) as server:
+        decision(server.url).decide("Subject s\n\nbody", topics)
+
+    criteria = sent_questions(server)["topic"]["criteria"]
+    assert len(criteria["topic3"]) < len(f"Topic 3. {topics[3].description}")
+    assert criteria["topic3"].startswith("Topic 3")
+
+
+@pytest.mark.parametrize("context", [2048, 8192])
+@pytest.mark.parametrize("topic_count", [1, 8, 32])
+def test_a_long_item_is_cut_to_what_the_questions_leave_and_still_decided(
+    context: int, topic_count: int
+) -> None:
+    topics = described_topics(topic_count)
+    item = LONG_ITEM + LONG_ITEM
+    with deciding(TOPIC0, context=context, chars_per_token=2) as server:
+        assert decision(server.url).decide(item, topics) == TOPIC0
+
+    [state] = server.states()
+    assert 400 < len(state) < len(item) and item.startswith(state)
+
+
+@pytest.mark.parametrize("context", [2048, 8192])
+def test_text_that_takes_a_token_a_character_is_cut_to_fit_as_well(context: int) -> None:
+    item = "日本語のメッセージ" * 2000
+    with deciding(ANSWERS, context=context) as server:
+        assert decision(server.url).decide(item, TOPIC_LIST) == ANSWERS
+
+    [state] = server.states()
+    assert 400 < len(state) < len(item) and item.startswith(state)
+
+
+def test_topics_in_a_script_that_takes_a_token_a_character_fit_the_context_too() -> None:
+    topics = [Topic(f"topic{number}", "請求書と支払い", "日本語の説明" * 80) for number in range(8)]
+    with deciding(TOPIC0, context=2048) as server:
+        assert decision(server.url).decide("Subject s\n\nbody", topics) == TOPIC0
+
+    assert server.states() == ["Subject s\n\nbody"]
+
+
+def test_topic_names_that_alone_fill_the_context_leave_the_item_unavailable() -> None:
+    topics = described_topics(32, description_chars=0, name="N" * 90)
+    with deciding(ANSWERS, context=2048, chars_per_token=2) as server:
+        with pytest.raises(ClassifierUnavailable):
+            decision(server.url).decide("Subject s\n\nbody", topics)
+
+    assert server.seen == []
 
 
 def test_questions_that_fill_the_context_leave_the_item_unavailable_and_nothing_is_sent() -> None:

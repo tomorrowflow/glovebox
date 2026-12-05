@@ -38,10 +38,18 @@ Answers = Mapping[str, object] | Callable[[str], Mapping[str, object]]
 
 
 SHOW_PATH = "/api/show"
-# How many characters the stand-in counts as one token. English text is about four; the
-# stand-in is stricter than that, but not as strict as the gate's own estimate (`decision.py`),
-# so a prompt the gate cut to fit is never refused on rounding.
+# How many ASCII characters the stand-in counts as one token by default. English text is about
+# four; this is stricter, but not as strict as the gate's own estimate (`decision.py`), so a
+# prompt the gate cut to fit is never refused on rounding. A test passes 2 to make it as strict.
 CHARS_PER_TOKEN = 3
+
+
+def prompt_tokens(state: str, questions: object, chars_per_token: float) -> int:
+    """The tokens of a prompt as the stand-in counts them: an ASCII character is a fraction of
+    one, any other character (a CJK ideograph, an emoji) a whole one, the way a tokenizer takes
+    text that is not in its common vocabulary."""
+    text = state + json.dumps(questions, ensure_ascii=False)
+    return int(sum(1 if ord(char) > 127 else 1 / chars_per_token for char in text))
 
 
 class DecisionStandin(ThreadingHTTPServer):
@@ -54,7 +62,12 @@ class DecisionStandin(ThreadingHTTPServer):
     no `num_ctx` parameter, and no prompt is refused then.
     """
 
-    def __init__(self, answers: Answers, context: int | None = 8192) -> None:
+    def __init__(
+        self,
+        answers: Answers,
+        context: int | None = 8192,
+        chars_per_token: float = CHARS_PER_TOKEN,
+    ) -> None:
         self.seen: list[dict[str, Any]] = []
         self.shown: list[dict[str, Any]] = []
         self.headers_seen: list[Mapping[str, str]] = []
@@ -73,9 +86,7 @@ class DecisionStandin(ThreadingHTTPServer):
                     return
                 seen.append({"path": self.path, "body": document})
                 headers_seen.append(dict(self.headers.items()))
-                tokens = (len(document["state"]) + len(json.dumps(document["questions"]))) // (
-                    CHARS_PER_TOKEN
-                )
+                tokens = prompt_tokens(document["state"], document["questions"], chars_per_token)
                 if context is not None and tokens > context:
                     message = (
                         f"prompt has {tokens} tokens; expected 1–{context} "
@@ -107,8 +118,10 @@ class DecisionStandin(ThreadingHTTPServer):
 
 
 @contextmanager
-def deciding(answers: Answers, context: int | None = 8192) -> Iterator[DecisionStandin]:
-    server = DecisionStandin(answers, context)
+def deciding(
+    answers: Answers, context: int | None = 8192, chars_per_token: float = CHARS_PER_TOKEN
+) -> Iterator[DecisionStandin]:
+    server = DecisionStandin(answers, context, chars_per_token)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield server

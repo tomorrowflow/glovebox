@@ -34,9 +34,19 @@ SHOW_PATH = "/api/show"
 NUM_CTX = re.compile(r"^num_ctx\s+(\d+)\s*$", re.MULTILINE)
 # What Ollama served as the context before a tag set one; `tev1:4b` has it.
 DEFAULT_NUM_CTX = 2048
-CHARS_PER_TOKEN = 2
-# Room kept for the model's own prompt template around the questions and the item.
-TEMPLATE_CHARS = 200
+# Ollama refuses a prompt over `num_ctx` ("input is never truncated"), so the gate fits the
+# prompt to it with an estimate that errs on the side of cutting: an ASCII character counts
+# as half a token (English is about a quarter) and any other as a whole one (a CJK ideograph
+# is about that). Costs are kept in half tokens, so that they stay whole numbers.
+UNITS_PER_TOKEN = 2
+# Room kept, in tokens, for the model's own prompt template around the questions and the item.
+TEMPLATE_TOKENS = 100
+# The least of an item that is worth deciding on, in tokens. Topic descriptions give way
+# before the item does.
+MIN_ITEM_TOKENS = 300
+# How much of each topic's description the questions keep, tried in this order until the
+# questions leave room for the item. A topic's ID and name are never dropped.
+DESCRIPTION_CAPS = (None, 200, 100, 40, 0)
 
 TOPIC: Final = "topic"
 REPLY_NEEDED: Final = "reply_needed"
@@ -61,11 +71,12 @@ URGENCIES = {
 }
 
 
-def questions(topics: Sequence[Topic]) -> dict[str, dict[str, Any]]:
+def questions(topics: Sequence[Topic], description_chars: int | None = None) -> dict[str, Any]:
     """The gate's questions: the same fields and definitions as the chat model's request
-    (`inference.INSTRUCTIONS`), each as a choice among listed options."""
+    (`inference.INSTRUCTIONS`), each as a choice among listed options. Each topic's description
+    is cut to `description_chars` (all of it for None)."""
     listing = {
-        topic.id: topic.name + (f". {topic.description}" if topic.description else "")
+        topic.id: topic.name + _description(topic.description[:description_chars])
         for topic in topics
     }
     listing[TOPIC_OTHER] = "none of the other topics fits"
@@ -91,6 +102,38 @@ def _choice(instructions: str, criteria: Mapping[str, str]) -> dict[str, Any]:
     return {"type": "choice", "instructions": instructions, "criteria": dict(criteria)}
 
 
+def _description(text: str) -> str:
+    return f". {text}" if text else ""
+
+
+def _units(text: str) -> int:
+    return sum(1 if char.isascii() else UNITS_PER_TOKEN for char in text)
+
+
+def _fitted_questions(topics: Sequence[Topic], units: int) -> dict[str, Any]:
+    """The questions with as much of the topics' descriptions as leaves `MIN_ITEM_TOKENS` of
+    the `units` for the item. All the topics stay as options: only their descriptions give way.
+    Raises ValueError when even the names leave less than that."""
+    for cap in DESCRIPTION_CAPS:
+        asked = questions(topics, cap)
+        if (
+            _units(json.dumps(asked, ensure_ascii=False))
+            <= units - MIN_ITEM_TOKENS * UNITS_PER_TOKEN
+        ):
+            return asked
+    raise ValueError("the questions fill the model's context")
+
+
+def _prefix(text: str, units: int) -> str:
+    """The longest start of `text` that costs at most `units`."""
+    used = 0
+    for position, char in enumerate(text):
+        used += 1 if char.isascii() else UNITS_PER_TOKEN
+        if used > units:
+            return text[:position]
+    return text
+
+
 class DecisionClassifier(JsonPoster):
     """Asks the decision model about one item and returns the answers it can accept."""
 
@@ -104,12 +147,13 @@ class DecisionClassifier(JsonPoster):
     def decide(self, text: str, topics: Sequence[Topic]) -> dict[str, str]:
         """The accepted answer for each question the model answered with a listed option.
 
-        A text too long for the model's context is cut to fit and still decided. A question it
+        What goes to the model is fitted to its context: the topics' descriptions are shortened
+        before the item is, and the item is cut to what is left and still decided. A question it
         answered with anything else is left out. Raises ClassifierUnavailable when the call
-        fails or none of the answers is a listed option (an empty reply included), so the
-        result is never empty.
+        fails, when even the topics' names leave no room for the item, or when none of the
+        answers is a listed option (an empty reply included), so the result is never empty.
         """
-        return self._guarded(lambda: self._ask(text, questions(topics)))
+        return self._guarded(lambda: self._ask(text, topics))
 
     def _context(self) -> int:
         """The model's `num_ctx`, read from Ollama once and kept for this configuration.
@@ -132,17 +176,13 @@ class DecisionClassifier(JsonPoster):
             self._num_ctx = DEFAULT_NUM_CTX if found is None else int(found.group(1))
         return self._num_ctx
 
-    def _ask(self, text: str, asked: dict[str, dict[str, Any]]) -> dict[str, str]:
-        # Ollama refuses a prompt over `num_ctx` ("input is never truncated"), so the item is
-        # cut to what is left of the context after the questions. Characters stand in for
-        # tokens at the rate of text that takes a token for every two of them (non-Latin
-        # scripts do worse, English about four), which errs on the side of cutting.
-        questions_chars = len(json.dumps(asked))
-        room = self._context() * CHARS_PER_TOKEN - questions_chars - TEMPLATE_CHARS
-        if room <= 0:
-            # Too many topics for this context: nothing of the item would be read.
-            raise ValueError("the questions fill the model's context")
-        body = json.dumps({"model": self._model, "state": text[:room], "questions": asked}).encode()
+    def _ask(self, text: str, topics: Sequence[Topic]) -> dict[str, str]:
+        units = (self._context() - TEMPLATE_TOKENS) * UNITS_PER_TOKEN
+        asked = _fitted_questions(topics, units)
+        room = units - _units(json.dumps(asked, ensure_ascii=False))
+        body = json.dumps(
+            {"model": self._model, "state": _prefix(text, room), "questions": asked}
+        ).encode()
         data = self._post(body, JSON_HEADERS)
         answers = json.loads(data)["answers"]
         if not isinstance(answers, dict):
