@@ -214,10 +214,10 @@ async def test_a_first_read_that_runs_out_of_time_keeps_what_it_fetched_and_the_
 @pytest.mark.anyio
 async def test_the_classifier_is_given_the_text_of_the_items_that_wait_and_of_no_others(
     start_gate: GateStarter, tmp_path: Path
-) -> None:  # the scripted stub classifier answers every text that holds "Body"
+) -> None:
     """A read leaves the stored items as they are, so the background classifier fetches the
     text of the ones that wait itself: a new message costs one text, and nothing more is
-    fetched once it is classified."""
+    fetched once it is classified. The scripted stub answers every text that holds "Body"."""
     setup = Setup(tmp_path)
     setup.rule("Body", GOOD)
     with imap_serving(inbox()) as standin:
