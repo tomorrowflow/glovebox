@@ -176,7 +176,7 @@ def _source_line(place: int, read: SourceRead, since: datetime, until: datetime)
         last = max(event.when for event in read.events).date()
         held += f" dated {first} to {last}"
     chats = (
-        f", {read.matched} conversations matched, {read.unmatched} unmatched"
+        f", {read.matched} conversations with a number, {read.unmatched} unmatched (no number)"
         if read.matched is not None
         else ""
     )

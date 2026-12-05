@@ -209,6 +209,18 @@ def test_a_keychain_that_gives_no_password_stops_the_source_before_any_copy(
     assert call["argv"] == ["find-generic-password", "-s", "Signal Safe Storage", "-w"]
 
 
+def test_a_wrong_path_fails_before_the_keychain_is_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
+) -> None:
+    desktop = SignalDesktop(tmp_path)
+    (desktop.home / "config.json").unlink()
+
+    with pytest.raises(SuggestError):
+        read(desktop, monkeypatch)
+
+    assert desktop.calls("security") == []
+
+
 def test_the_key_is_never_in_an_argument_the_environment_or_the_output(
     tmp_path: Path, scratch: Path
 ) -> None:
@@ -306,7 +318,7 @@ def test_signal_days_add_to_the_ranking_and_the_summary_reports_the_counts_only(
     rows = [line.split("\t") for line in result.stdout.splitlines() if line[:1].isdigit()]
     assert [row[1] for row in rows] == ["Ella Aaltonen"]  # Tom never wrote back
     assert "source 1 (signal_desktop): 7 events dated" in result.stdout
-    assert "2 conversations matched, 1 unmatched" in result.stdout
+    assert "2 conversations with a number, 1 unmatched (no number)" in result.stdout
     assert "unmatched messenger IDs: 1" in result.stdout
 
 

@@ -113,14 +113,13 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
 
 
 def _key_of(home: Path) -> str:
-    password = _keychain_password()
+    """Reads `config.json` before the Keychain, so a wrong `path` fails before the Allow dialog."""
     try:
         with (home / "config.json").open("rb") as handle:
             document = handle.read(MAX_CONFIG_BYTES + 1)
-        encrypted = _encrypted_key_of(document)
     except OSError:
         raise SuggestError("Signal Desktop's `config.json` cannot be read: check `path`") from None
-    return database_key(password, encrypted)
+    return database_key(_keychain_password(), _encrypted_key_of(document))
 
 
 def _encrypted_key_of(document: bytes) -> str:
@@ -197,8 +196,9 @@ def _columns(rows: list[list[str]]) -> dict[str, set[str]]:
 
 
 def _events_of(rows: list[list[str]]) -> tuple[list[Event], int, int]:
-    """The events, and the number of chats matched to a number and not matched: a chat whose
-    `e164` is empty (Signal hides the number and holds a `serviceId` only) cannot be matched."""
+    """The events, and the number of chats that have a number to match against an address book
+    and that have none: a chat whose `e164` is empty (Signal hides the number and holds a
+    `serviceId` only) cannot be matched. A row whose time cannot be read counts for nothing."""
     events: list[Event] = []
     matched: set[str] = set()
     unmatched: set[str] = set()
@@ -206,13 +206,13 @@ def _events_of(rows: list[list[str]]) -> tuple[list[Event], int, int]:
         if len(row) != 4:
             continue
         chat, kind, sent_at, number = row
-        identity = sender_identity(number) if E164.fullmatch(number) else None
-        if identity is None:
-            unmatched.add(chat)
-            continue
         try:
             when = datetime.fromtimestamp(int(sent_at) / 1000, UTC)
         except (ValueError, OverflowError, OSError):
+            continue
+        identity = sender_identity(number) if E164.fullmatch(number) else None
+        if identity is None:
+            unmatched.add(chat)
             continue
         matched.add(chat)
         events.append(Event(identity, CHANNEL, DIRECTIONS[kind], when))
