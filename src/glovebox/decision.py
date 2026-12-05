@@ -106,8 +106,12 @@ def _description(text: str) -> str:
     return f". {text}" if text else ""
 
 
+def _cost(char: str) -> int:
+    return 1 if char.isascii() else UNITS_PER_TOKEN
+
+
 def _units(text: str) -> int:
-    return sum(1 if char.isascii() else UNITS_PER_TOKEN for char in text)
+    return sum(_cost(char) for char in text)
 
 
 def _fitted_questions(topics: Sequence[Topic], units: int) -> dict[str, Any]:
@@ -128,7 +132,7 @@ def _prefix(text: str, units: int) -> str:
     """The longest start of `text` that costs at most `units`."""
     used = 0
     for position, char in enumerate(text):
-        used += 1 if char.isascii() else UNITS_PER_TOKEN
+        used += _cost(char)
         if used > units:
             return text[:position]
     return text
