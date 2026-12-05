@@ -145,7 +145,10 @@ class SignalDesktop:
         database is made, with the real `sqlcipher`, by the first statement that needs it."""
         if not self._built:
             self._built = True
-            self._run(self._schema)
+            self._execute(self._schema)
+        self._execute(sql)
+
+    def _execute(self, sql: str) -> None:
         env = {key: value for key, value in self.environment().items() if key != "FAKE_TOOLS_LOG"}
         subprocess.run(
             [str(self._tools / "sqlcipher"), str(self.home / "sql" / "db.sqlite")],

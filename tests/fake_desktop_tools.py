@@ -1,5 +1,4 @@
-"""Recording stand-ins for the two programs the Signal Desktop source runs: `security` and
-`sqlcipher`.
+"""Recorders for the two programs the Signal Desktop source runs: `security` and `sqlcipher`.
 
 Both are small Python scripts that the tests put first on `PATH` (`tests/signal_desktop_fixtures.py`
 writes them). Each logs what it was called with, as one JSON line, to the file named by
