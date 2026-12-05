@@ -35,6 +35,13 @@ class SourceConfig:
             raise SuggestError(f"a {self.kind} source needs a `{key}`")
         return Path(os.path.expanduser(value))
 
+    def name(self) -> str | None:
+        """What the operator calls the source in the plan, if they gave it a `name`."""
+        value = self.options.get("name")
+        if value is not None and (not isinstance(value, str) or not value):
+            raise SuggestError(f"the `name` of a {self.kind} source is a text")
+        return value
+
 
 @dataclass(frozen=True)
 class SuggestConfig:

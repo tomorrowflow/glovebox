@@ -36,6 +36,13 @@ READERS: dict[str, Callable[[SourceConfig, datetime], SourceRead]] = {
     "whatsapp": whatsapp.read_events,
     "imap": imap.read_events,
 }
+# What each kind needs of its entry in the config, checked for every source before any is read:
+# a source that cannot be read is skipped, but an entry that is wrong is the operator's to fix.
+CHECKS: dict[str, Callable[[SourceConfig], object]] = {
+    "imessage": SourceConfig.path,
+    "whatsapp": SourceConfig.path,
+    "imap": imap.check,
+}
 
 
 def run(
@@ -54,6 +61,8 @@ def run(
     for source in config.sources:
         if source.kind not in READERS:
             raise SuggestError(f"a source's `kind` is one of: {', '.join(READERS)}")
+        source.name()
+        CHECKS[source.kind](source)
     if top < 1:
         raise SuggestError("--top is at least 1")
     code = country_code(region) if region is not None else None
@@ -63,7 +72,7 @@ def run(
     cards = _cards_of(contacts)
     labels = _existing_labels(config.gate_db)
     window = timedelta(days=365 * config.window_years)
-    reads = [READERS[source.kind](source, now - window) for source in config.sources]
+    reads = [_read(source, now - window) for source in config.sources]
 
     events = [event for read in reads for event in read.events]
     people, skipped = people_of(cards, code)
@@ -91,9 +100,13 @@ def run(
     ]
     for name, count in counts:
         print(f"{name}: {count}", file=out)
-    for place, read in enumerate(reads, start=1):
-        print(_source_line(place, read, now - window, now), file=out)
+    for place, (source, read) in enumerate(zip(config.sources, reads, strict=True), start=1):
+        print(_source_line(place, source, read, now - window, now), file=out)
     print("", file=out)
+    if all(read.failure is not None for read in reads):
+        print("no source could be read: nothing written", file=out)
+        print(f"to delete the address book you exported: rm {shlex.quote(str(contacts))}", file=out)
+        return 1
 
     selected = [
         (entry.person.label, tuple(identity.value for identity in entry.person.unlabeled))
@@ -165,17 +178,31 @@ def _plan_lines(
     return lines
 
 
-def _source_line(place: int, read: SourceRead, since: datetime, until: datetime) -> str:
-    """One source of the run: its place in the config (never its path), what it held and the
-    period that was scanned, which is the window whether or not anything was found in it."""
+def _read(source: SourceConfig, since: datetime) -> SourceRead:
+    """The events of one source; a source that cannot be read does not stop the others."""
+    try:
+        return READERS[source.kind](source, since)
+    except SuggestError as error:
+        return SourceRead(source.kind, [], 0.0, failure=str(error))
+
+
+def _source_line(
+    place: int, source: SourceConfig, read: SourceRead, since: datetime, until: datetime
+) -> str:
+    """One source of the run: its place in the config (never its path) and the name the operator
+    gave it, what it held and the period that was scanned, which is the window whether or not
+    anything was found in it; or why it could not be read."""
+    name = source.name()
+    who = f"source {place} ({read.kind}{f' {name}' if name else ''})"
+    if read.failure is not None:
+        return f"{who}: FAILED, {read.failure}"
     held = f"{len(read.events)} events"
     if read.events:
         first = min(event.when for event in read.events).date()
         last = max(event.when for event in read.events).date()
         held += f" dated {first} to {last}"
     return (
-        f"source {place} ({read.kind}): {held}, scanned {since.date()} to {until.date()}, "
-        f"read in {read.seconds:.1f} s"
+        f"{who}: {held}, scanned {since.date()} to {until.date()}, read in {read.seconds:.1f} s"
     )
 
 

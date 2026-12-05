@@ -6,17 +6,21 @@ Sent folder, `EXAMINE` (never `SELECT`), `UID SEARCH SINCE`, `UID FETCH` of
 `BODY.PEEK[HEADER.FIELDS (...)]` and `INTERNALDATE`, and `LOGOUT`. No body, subject, flag or
 other header is ever asked for, and nothing is stored, copied or changed on the server. The
 gate's `imapmail` command set is a different one and stays as it is.
+
+A message in Sent gives a `sent` event to each of its recipients (`To` and `Cc`), unless it went
+to more than `MAX_RECIPIENTS` people: that is a circular, not a contact. A message in INBOX
+gives a `received` event for its sender. The time of an event is the server's `INTERNALDATE`.
 """
 
 import imaplib
 import re
 import ssl
-import sys
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from email import message_from_bytes
 from email.utils import getaddresses
-from typing import Any
+from typing import Any, Literal
 
 from glovebox.credentials import CredentialsError, read_credentials
 from glovebox.imapmail import Location, location_of, location_problem, login_of
@@ -25,15 +29,15 @@ from glovebox.suggest.config import SourceConfig
 from glovebox.suggest.events import Event, SourceRead, SuggestError
 
 CHANNEL = "imap"
+MAX_RECIPIENTS = 5
 CONNECT_TIMEOUT_SECONDS = 60
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 INTERNAL_DATE = re.compile(
     rb'INTERNALDATE "\s*(\d{1,2})-([A-Za-z]{3})-(\d{4}) (\d\d):(\d\d):(\d\d) ([+-])(\d\d)(\d\d)"'
 )
-UID = re.compile(rb"\bUID (\d+)")
-SPECIAL_USE_LIST = re.compile(rb'^\((?P<flags>[^)]*)\) (?:"[^"]*"|NIL) (?P<name>.+)$', re.DOTALL)
-# A SEARCH answer is one line of every UID in the window: a mailbox of 100,000 messages is more
-# than imaplib's default line limit.
+LIST_ENTRY = re.compile(rb'^\((?P<flags>[^)]*)\) (?:"[^"]*"|NIL) (?P<name>.+)$', re.DOTALL)
+# A SEARCH answer is one line holding every UID of the window: a mailbox of 100,000 messages is
+# more than imaplib's default limit for a line.
 imaplib._MAXLINE = 16 * 1024 * 1024  # type: ignore[attr-defined]
 
 
@@ -55,11 +59,23 @@ class _Tls(_NoCapabilityRequest, imaplib.IMAP4_SSL):
     pass
 
 
+@dataclass(frozen=True)
+class Mail:
+    """What one message tells: when the server got it and the distinct addresses of the header
+    fields that were asked for."""
+
+    when: datetime  # UTC
+    addresses: tuple[str, ...]
+
+
 def check(source: SourceConfig) -> None:
     """Raises SuggestError if the source's entry in the config is not usable as written."""
     for key in ("source", "credentials"):
         if not isinstance(source.options.get(key), str) or not source.options[key]:
             raise SuggestError(f"an imap source needs `{key}`")
+    folder = source.options.get("sent_folder")
+    if folder is not None and (not isinstance(folder, str) or not folder):
+        raise SuggestError("`sent_folder` of an imap source is the name of a folder")
     problem = location_problem(str(source.options["source"]))
     if problem is not None:
         raise SuggestError(problem)
@@ -84,9 +100,12 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
         connection = _connect(location)
         try:
             connection.login(login.username, login.password.reveal())
-            sent = _sent_folder(connection)
-            events += _events(connection, sent, since, "To Cc", "sent")
-            events += _events(connection, "INBOX", since, "From", "received")
+            sent = source.options.get("sent_folder") or _sent_folder(connection)
+            for mail in _mail(connection, str(sent), since, ("To", "Cc")):
+                if len(mail.addresses) <= MAX_RECIPIENTS:
+                    events += _events(mail, "sent")
+            for mail in _mail(connection, "INBOX", since, ("From",)):
+                events += _events(mail, "received")
         finally:
             _close(connection)
     except (imaplib.IMAP4.error, OSError, ValueError):
@@ -116,11 +135,11 @@ def _sent_folder(connection: imaplib.IMAP4) -> str:
     """The folder the server marks `\\Sent` (RFC 6154), as the server spells it."""
     typ, data = connection.list('(SPECIAL-USE) ""', '"*"')
     for entry in data if typ == "OK" else ():
-        text = entry[0] + entry[1] if isinstance(entry, tuple) else entry
-        found = SPECIAL_USE_LIST.match(text or b"")
+        text = entry[0] + b" " + entry[1] if isinstance(entry, tuple) else entry
+        found = LIST_ENTRY.match(text or b"")
         if found is not None and b"\\sent" in found.group("flags").lower().split():
             return _folder_name(found.group("name"))
-    raise SuggestError("the server names no Sent folder")
+    raise SuggestError("the server names no Sent folder: set `sent_folder` in the config")
 
 
 def _folder_name(raw: bytes) -> str:
@@ -130,50 +149,49 @@ def _folder_name(raw: bytes) -> str:
     return name.decode("ascii", "replace")
 
 
-def _events(
-    connection: imaplib.IMAP4, folder: str, since: datetime, fields: str, direction: str
-) -> list[Event]:
+def _mail(
+    connection: imaplib.IMAP4, folder: str, since: datetime, fields: tuple[str, ...]
+) -> list[Mail]:
     quoted = '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    typ, _ = connection.select(quoted, readonly=True)  # sends `EXAMINE`
+    typ, _ = connection.select(quoted, readonly=True)  # sends `EXAMINE`, not `SELECT`
     if typ != "OK":
         raise SuggestError("a folder could not be opened")
     day = since - timedelta(days=1)  # SINCE compares dates in the server's zone
-    typ, found = connection.uid(
-        "SEARCH", "SINCE", f"{day.day}-{MONTHS[day.month - 1]}-{day.year}"
-    )
+    typ, found = connection.uid("SEARCH", "SINCE", f"{day.day}-{MONTHS[day.month - 1]}-{day.year}")
     uids = (found[0] or b"").split() if typ == "OK" else []
     if not uids:
         return []
-    typ, data = connection.uid(
-        "FETCH", b",".join(uids).decode(), f"(INTERNALDATE BODY.PEEK[HEADER.FIELDS ({fields})])"
-    )
-    events = []
-    for when, header in _fetched(data):
-        if when < since:
-            continue
-        message = message_from_bytes(header)
-        addresses = getaddresses([str(value) for name in fields.split() for value in message.get_all(name, [])])
-        for _, address in addresses:
-            identity, _ = address_identity(address)
-            if identity is not None:
-                events.append(Event(identity, CHANNEL, direction, when))  # type: ignore[arg-type]
-    return events
+    items = f"(INTERNALDATE BODY.PEEK[HEADER.FIELDS ({' '.join(fields)})])"
+    typ, data = connection.uid("FETCH", b",".join(uids).decode(), items)
+    return [
+        Mail(when, _addresses(header, fields))
+        for when, header in _fetched(data)
+        if when >= since
+    ]
+
+
+def _addresses(header: bytes, fields: tuple[str, ...]) -> tuple[str, ...]:
+    message = message_from_bytes(header)
+    values = [str(value) for name in fields for value in message.get_all(name, [])]
+    return tuple(dict.fromkeys(a.strip().lower() for _, a in getaddresses(values) if a.strip()))
+
+
+def _events(mail: Mail, direction: Literal["sent", "received"]) -> list[Event]:
+    identities = (address_identity(address)[0] for address in mail.addresses)
+    return [Event(identity, CHANNEL, direction, mail.when) for identity in identities if identity]
 
 
 def _fetched(data: list[Any]) -> list[tuple[datetime, bytes]]:
     """The time and the header block of every message of a fetch answer."""
     found: list[tuple[datetime, bytes]] = []
     when: datetime | None = None
-    header = b""
     for entry in data:
         text = entry[0] if isinstance(entry, tuple) else entry
-        if isinstance(entry, tuple):
-            header = entry[1]
         stamp = INTERNAL_DATE.search(text or b"")
         if stamp is not None:
             when = _time_of(stamp)
         if when is not None and isinstance(entry, tuple):
-            found.append((when, header))
+            found.append((when, entry[1]))
             when = None
     return found
 
@@ -181,7 +199,6 @@ def _fetched(data: list[Any]) -> list[tuple[datetime, bytes]]:
 def _time_of(stamp: re.Match[bytes]) -> datetime:
     day, month, year, hour, minute, second, sign, zone_hours, zone_minutes = stamp.groups()
     offset = timedelta(hours=int(zone_hours), minutes=int(zone_minutes))
-    zone = timezone(-offset if sign == b"-" else offset)
     local = datetime(
         int(year),
         MONTHS.index(month.decode().title()) + 1,
@@ -189,10 +206,6 @@ def _time_of(stamp: re.Match[bytes]) -> datetime:
         int(hour),
         int(minute),
         int(second),
-        tzinfo=zone,
+        tzinfo=timezone(-offset if sign == b"-" else offset),
     )
     return local.astimezone(UTC)
-
-
-def progress(message: str) -> None:
-    print(message, file=sys.stderr, flush=True)

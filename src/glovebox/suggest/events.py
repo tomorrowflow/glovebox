@@ -27,3 +27,4 @@ class SourceRead:
     # and the number of 1:1 chats under an ID that cannot be (an `@lid` chat).
     known_ids: frozenset[str] = field(default_factory=frozenset)
     unmatched: int = 0
+    failure: str | None = None  # why the source could not be read (fixed text), if it could not
