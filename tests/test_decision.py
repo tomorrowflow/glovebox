@@ -9,6 +9,8 @@ tests for the failures a stand-in cannot make. Nothing here says anything about 
 import json
 import logging
 import time
+import urllib.error
+import urllib.request
 
 import pytest
 
@@ -144,6 +146,77 @@ def test_no_authorization_is_sent_and_the_call_is_one_post() -> None:
     assert "Authorization" not in server.headers_seen[0]
 
 
+LONG_ITEM = "Subject long\n\n" + "A sentence of an item that goes on and on. " * 400  # 17,000 chars
+
+
+def refused_by_ollama(server_url: str, state: str) -> tuple[int, str]:
+    """The status and the error message of a decision request sent to the stand-in as it is."""
+    request = urllib.request.Request(
+        server_url + PATH,
+        json.dumps({"model": "tev1:4b", "state": state, "questions": {}}).encode(),
+        {"Content-Type": "application/json"},
+    )
+    with pytest.raises(urllib.error.HTTPError) as raised:
+        urllib.request.urlopen(request)
+    return raised.value.code, json.loads(raised.value.read())["error"]
+
+
+def test_the_stand_in_refuses_a_prompt_over_its_context_as_ollama_does() -> None:
+    with deciding(ANSWERS, context=2048) as server:
+        status, error = refused_by_ollama(server.url, LONG_ITEM)
+
+    assert status == 400
+    assert error == "prompt has 5738 tokens; expected 1–2048 (input is never truncated)"
+
+
+@pytest.mark.parametrize("context", [2048, 8192])
+def test_an_item_longer_than_the_models_context_is_cut_and_still_classified(
+    context: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    item = "SECRETITEM " + LONG_ITEM
+    with deciding(ANSWERS, context=context) as server:
+        assert decision(server.url).decide(item, TOPIC_LIST) == ANSWERS
+
+    [state] = server.states()
+    assert 0 < len(state) < len(item) and item.startswith(state)
+    assert "SECRETITEM" not in caplog.text
+
+
+def test_an_item_that_fits_the_models_context_is_sent_whole() -> None:
+    with deciding(ANSWERS, context=8192) as server:
+        decision(server.url).decide("Subject s\n\nbody", TOPIC_LIST)
+
+    assert server.states() == ["Subject s\n\nbody"]
+
+
+def test_the_context_is_read_once_per_configuration_from_the_tags_num_ctx() -> None:
+    with deciding(ANSWERS, context=2048) as server:
+        backend = decision(server.url)
+        backend.decide(LONG_ITEM, TOPIC_LIST)
+        backend.decide(LONG_ITEM, TOPIC_LIST)
+
+    assert server.shown == [{"model": "tev1:4b"}]
+    assert len({len(state) for state in server.states()}) == 1
+
+
+def test_a_larger_num_ctx_keeps_more_of_the_item() -> None:
+    with deciding(ANSWERS, context=2048) as small, deciding(ANSWERS, context=8192) as large:
+        decision(small.url).decide(LONG_ITEM, TOPIC_LIST)
+        decision(large.url).decide(LONG_ITEM, TOPIC_LIST)
+
+    assert len(small.states()[0]) < len(large.states()[0])
+
+
+def test_a_tag_with_no_num_ctx_is_taken_for_the_smallest_context() -> None:
+    with deciding(ANSWERS, context=None) as server:
+        assert decision(server.url).decide(LONG_ITEM, TOPIC_LIST) == ANSWERS
+
+    with deciding(ANSWERS, context=2048) as sized:
+        decision(sized.url).decide(LONG_ITEM, TOPIC_LIST)
+    assert server.states() == sized.states()
+
+
 def test_the_environments_proxy_settings_do_not_redirect_the_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -162,8 +235,9 @@ def test_a_redirect_is_a_failure_and_nothing_is_sent_on(status: int) -> None:
             with pytest.raises(ClassifierUnavailable):
                 decision(redirecting.url).decide("t", TOPIC_LIST)
 
-    assert redirecting.hits == ["POST"]
-    assert target.seen == []
+    # The question about the context and the decision call, and neither is followed.
+    assert redirecting.hits == ["POST", "POST"]
+    assert target.seen == [] and target.shown == []
 
 
 DECISION_FAILURES = {

@@ -45,9 +45,9 @@ DEFAULT_DECISION_MODEL = "tev1:4b"
 # Bumped when what the gate does with a proposal changes, so old classifications go stale.
 VALIDATION_VERSION = 4
 # Bumped when the prompt or the request sent to a model changes, for the same reason.
-INFERENCE_VERSION = 3
+INFERENCE_VERSION = 4
 # The same for the decision model's questions and for the chat model's narrower request after it.
-DECISION_VERSION = 1
+DECISION_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -55,11 +55,13 @@ class Endpoint:
     """A model server: its base URL and the model it is asked for. For the chat completions
     of an OpenAI-compatible server, `key_file` holds the bearer token, for a server that needs
     one: an external provider, or a local runtime such as oMLX that refuses unauthenticated
-    inference. The decision API of Ollama takes none."""
+    inference. The decision API of Ollama takes none. `no_thinking` has the chat request carry
+    `"reasoning_effort": "none"` (`inference.py`); the decision API has no such field."""
 
     url: str | None
     model: str
     key_file: Path | None = None
+    no_thinking: bool = True
 
 
 @dataclass(frozen=True)
@@ -96,7 +98,7 @@ class ClassifierConfig:
         if endpoint is not None:
             # `key_file` is left out on purpose: the key only lets the gate in. The backend's
             # identity is its address and model, and a new key does not change either.
-            inference += [INFERENCE_VERSION, endpoint.url, endpoint.model]
+            inference += [INFERENCE_VERSION, endpoint.url, endpoint.model, endpoint.no_thinking]
         if route == "local" and self.decision is not None:
             inference += ["decision", DECISION_VERSION, self.decision.url, self.decision.model]
         document = {
@@ -192,10 +194,11 @@ def _decision(value: object) -> Endpoint:
 
 
 def _local(value: object) -> Endpoint:
-    fields = _object(value, {"url", "model", "api_key_file"}, "inference.local")
+    fields = _object(value, {"url", "model", "api_key_file", "no_thinking"}, "inference.local")
     url = _url(fields.get("url", DEFAULT_LOCAL_URL), "inference.local.url", external=False)
     model = _local_model(fields.get("model", DEFAULT_LOCAL_MODEL), "inference.local.model")
-    return Endpoint(url, model, _key_file(fields, "inference.local"))
+    no_thinking = _flag(fields, "no_thinking", True, "inference.local")
+    return Endpoint(url, model, _key_file(fields, "inference.local"), no_thinking)
 
 
 def _local_model(value: object, what: str) -> str:
@@ -211,7 +214,8 @@ def _local_model(value: object, what: str) -> str:
 def _external(value: object) -> tuple[Endpoint | None, frozenset[str]]:
     if value is None:
         return None, frozenset()
-    fields = _object(value, {"url", "model", "api_key_file", "accounts"}, "inference.external")
+    allowed = {"url", "model", "api_key_file", "accounts", "no_thinking"}
+    fields = _object(value, allowed, "inference.external")
     url = fields.get("url")
     if url is not None:
         url = _url(url, "inference.external.url", external=True)
@@ -223,7 +227,18 @@ def _external(value: object) -> tuple[Endpoint | None, frozenset[str]]:
     ):
         raise ConfigError("inference.external.accounts must be a list of account names")
     model = _model(fields["model"], "inference.external.model")
-    return Endpoint(url, model, _key_file(fields, "inference.external")), frozenset(names)
+    # A provider that does not know the field may refuse the whole request, so it is sent to an
+    # external one only when the operator asks.
+    no_thinking = _flag(fields, "no_thinking", False, "inference.external")
+    endpoint = Endpoint(url, model, _key_file(fields, "inference.external"), no_thinking)
+    return endpoint, frozenset(names)
+
+
+def _flag(fields: dict[str, Any], key: str, default: bool, what: str) -> bool:
+    value = fields.get(key, default)
+    if not isinstance(value, bool):
+        raise ConfigError(f"{what}.{key} must be true or false")
+    return value
 
 
 def _key_file(fields: dict[str, Any], what: str) -> Path | None:

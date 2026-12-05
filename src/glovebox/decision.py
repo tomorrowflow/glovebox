@@ -15,6 +15,8 @@ exception type. A failure of any kind is `ClassifierUnavailable`.
 """
 
 import json
+import logging
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
@@ -23,7 +25,18 @@ from glovebox.classifier_config import Endpoint
 from glovebox.formats import TOPIC_OTHER
 from glovebox.inference import JsonPoster
 
+logger = logging.getLogger(__name__)
+
 DECISION_PATH = "/v1/systemone"
+SHOW_PATH = "/api/show"
+JSON = {"Content-Type": "application/json"}
+# The `num_ctx` line of the `parameters` text Ollama's `/api/show` returns for a tag.
+NUM_CTX = re.compile(r"^num_ctx\s+(\d+)\s*$", re.MULTILINE)
+# What Ollama served as the context before a tag set one; `tev1:4b` has it.
+DEFAULT_NUM_CTX = 2048
+CHARS_PER_TOKEN = 2
+# Room kept for the model's own prompt template around the questions and the item.
+TEMPLATE_CHARS = 200
 
 TOPIC: Final = "topic"
 REPLY_NEEDED: Final = "reply_needed"
@@ -86,19 +99,48 @@ class DecisionClassifier(JsonPoster):
             raise ValueError("a decision endpoint needs an address")
         super().__init__(endpoint.url, DECISION_PATH, "decision")
         self._model = endpoint.model
+        self._num_ctx: int | None = None
 
     def decide(self, text: str, topics: Sequence[Topic]) -> dict[str, str]:
         """The accepted answer for each question the model answered with a listed option.
 
-        A question it answered with anything else is left out. Raises ClassifierUnavailable
-        when the call fails or none of the answers is a listed option (an empty reply included),
-        so the result is never empty.
+        A text too long for the model's context is cut to fit and still decided. A question it
+        answered with anything else is left out. Raises ClassifierUnavailable when the call
+        fails or none of the answers is a listed option (an empty reply included), so the
+        result is never empty.
         """
         return self._guarded(lambda: self._ask(text, questions(topics)))
 
+    def _context(self) -> int:
+        """The model's `num_ctx`, read from Ollama once and kept for this configuration.
+
+        A tag that sets none (or a server that cannot say) is taken for the smallest context
+        Ollama has served, so an item is cut too short rather than refused; that case is not
+        kept, and the next item asks again.
+        """
+        if self._num_ctx is None:
+            try:
+                reply = self._post(json.dumps({"model": self._model}).encode(), JSON, SHOW_PATH)
+                parameters = json.loads(reply)["parameters"]
+                found = NUM_CTX.search(parameters)
+            except Exception as error:
+                # Only the kind is logged: the message may quote what the server sent.
+                logger.warning("decision inference: no context size: %s", type(error).__name__)
+                return DEFAULT_NUM_CTX
+            if found is None:
+                return DEFAULT_NUM_CTX
+            self._num_ctx = int(found.group(1))
+        return self._num_ctx
+
     def _ask(self, text: str, asked: dict[str, dict[str, Any]]) -> dict[str, str]:
-        body = json.dumps({"model": self._model, "state": text, "questions": asked}).encode()
-        data = self._post(body, {"Content-Type": "application/json"})
+        # Ollama refuses a prompt over `num_ctx` ("input is never truncated"), so the item is
+        # cut to what is left of the context after the questions. Characters stand in for
+        # tokens at the rate of text that takes a token for every two of them (non-Latin
+        # scripts do worse, English about four), which errs on the side of cutting.
+        questions_chars = len(json.dumps(asked))
+        room = max(0, self._context() * CHARS_PER_TOKEN - questions_chars - TEMPLATE_CHARS)
+        body = json.dumps({"model": self._model, "state": text[:room], "questions": asked}).encode()
+        data = self._post(body, JSON)
         answers = json.loads(data)["answers"]
         if not isinstance(answers, dict):
             raise TypeError("answers is not an object")

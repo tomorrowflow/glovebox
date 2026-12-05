@@ -21,6 +21,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 from urllib.parse import urlsplit
 
 from glovebox.classification import ClassifierUnavailable, Topic
@@ -121,6 +122,7 @@ class JsonPoster:
     """
 
     def __init__(self, url: str, path: str, label: str) -> None:
+        self._base = url
         self._url = urlsplit(url + path)
         self._label = label
 
@@ -139,8 +141,9 @@ class JsonPoster:
             logger.warning("%s inference failed: %s", self._label, detail)
             raise ClassifierUnavailable from None
 
-    def _post(self, body: bytes, headers: Mapping[str, str]) -> bytes:
-        """The reply body of one POST, which is back within TIMEOUT_SECONDS in all.
+    def _post(self, body: bytes, headers: Mapping[str, str], path: str | None = None) -> bytes:
+        """The reply body of one POST, to `path` on the same server (the backend's own path
+        by default), which is back within TIMEOUT_SECONDS in all.
 
         A socket timeout bounds one wait, and a server that sends a byte now and then never
         trips it, in the body or in the middle of a header or a chunk-size line. So the
@@ -151,13 +154,14 @@ class JsonPoster:
         connect completes after the caller gave up, it starts no send.
         """
         deadline = time.monotonic() + TIMEOUT_SECONDS
+        target = self._url if path is None else urlsplit(self._base + path)
         outcome: list[bytes | BaseException] = []
         sockets: list[socket.socket] = []
         finished = threading.Event()
 
         def work() -> None:
             try:
-                outcome.append(self._exchange(body, headers, deadline, sockets))
+                outcome.append(self._exchange(target.path, body, headers, deadline, sockets))
             except BaseException as error:
                 outcome.append(error)
             finally:
@@ -178,6 +182,7 @@ class JsonPoster:
 
     def _exchange(
         self,
+        path: str,
         body: bytes,
         headers: Mapping[str, str],
         deadline: float,
@@ -217,7 +222,7 @@ class JsonPoster:
             # that completes late sends nothing. A caller that gives up in the moment between
             # this and the send takes the socket away, and the send fails.
             arm(sock)
-            connection.request("POST", self._url.path, body, dict(headers))
+            connection.request("POST", path, body, dict(headers))
             arm(sock)
             response = connection.getresponse()
             if response.status != http.HTTPStatus.OK:
@@ -246,6 +251,7 @@ class InferenceClassifier(JsonPoster):
         super().__init__(endpoint.url, CHAT_PATH, label)
         self._model = endpoint.model
         self._key_file = endpoint.key_file
+        self._no_thinking = endpoint.no_thinking
 
     def classify(self, text: str, topics: Sequence[Topic]) -> str:
         return self._guarded(lambda: self._ask(text, instructions(topics)))
@@ -256,19 +262,22 @@ class InferenceClassifier(JsonPoster):
         return self._guarded(lambda: self._ask(text, extraction_instructions(fields)))
 
     def _ask(self, text: str, system: str) -> str:
-        body = json.dumps(
-            {
-                "model": self._model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": text},
-                ],
-                "temperature": 0,
-                "max_tokens": MAX_REPLY_TOKENS,
-                "stream": False,
-                "response_format": {"type": "json_object"},
-            }
-        ).encode()
+        request: dict[str, Any] = {
+            "model": self._model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": text},
+            ],
+            "temperature": 0,
+            "max_tokens": MAX_REPLY_TOKENS,
+            "stream": False,
+            "response_format": {"type": "json_object"},
+        }
+        if self._no_thinking:
+            # Ollama counts a thinking model's reasoning against `max_tokens`, which cuts the
+            # JSON off mid-value; a model parameter does not stop it, this field does.
+            request["reasoning_effort"] = "none"
+        body = json.dumps(request).encode()
         headers = {"Content-Type": "application/json"}
         if self._key_file is not None:
             try:
