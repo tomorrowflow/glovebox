@@ -66,7 +66,25 @@ Options: `--top N` (default 100, at most 250), `--default-region CC` (read a num
 
 `gate_db` is the gate's database: it is opened read-only to read the labels that exist, and written only through the write path of `label import`, after you confirm. `window_years` defaults to 3. The sources come only from this file; the gate's accounts are never read. The terminal needs Full Disk Access to read `chat.db`.
 
-**What is read.** For each message, who it went to or came from, which way and when. Never its text, a name, a caption or a file. iMessage: chats with exactly one handle only. WhatsApp: `@s.whatsapp.net` chats only. A group chat never counts, and the events stay in memory for the run.
+**What is read.** For each message, who it went to or came from, which way and when. Never its text, a name, a caption or a file. iMessage: chats with exactly one handle only. WhatsApp: `@s.whatsapp.net` chats only. Signal Desktop: one-to-one chats only (see below). A group chat never counts, and the events stay in memory for the run.
+
+### Signal Desktop (opt-in, a one-off run)
+
+The Signal bridge (`docs/signal.md`) has history only since the account was linked, and `signal-cli` cannot receive older messages. Signal Desktop, linked with Link & Sync, holds about 45 days. Add it to the config only for the run where you want it:
+
+```json
+{"kind": "signal_desktop", "path": "~/Library/Application Support/Signal"}
+```
+
+It runs only when listed, and it is for this manual run: `docs/signal.md` still rejects reading Signal Desktop continuously. Its database holds every message text, so the source is narrow by construction:
+
+- **Key.** It asks the login Keychain for the "Signal Safe Storage" password (`security find-generic-password -s "Signal Safe Storage" -w`; macOS shows an Allow dialog you confirm) and opens `config.json`'s `encryptedKey` with Chromium's macOS scheme (AES-128-CBC, PBKDF2-HMAC-SHA1 of the password with salt `saltysalt`, 1003 iterations). The key lives in memory only: it is given to `sqlcipher` on stdin and is never in an argument, the environment, a log or a file.
+- **Database.** `sql/db.sqlite` (and `-wal`, `-shm` if present) is copied into a fresh folder with mode `0700` and opened there with the `sqlcipher` command (`brew install sqlcipher`); the folder is removed whatever happens. Signal Desktop can stay open.
+- **Query.** After a check that `messages(conversationId, type, sent_at)` and `conversations(id, type, e164, serviceId)` exist, it selects the chat, its `e164`, the message `type` and `sent_at` for private conversations, and nothing else: `body`, `json` and every other column are never named. `incoming` counts as received, `outgoing` as sent; every other message type is ignored.
+- **Schema check.** If a column is missing, the source fails closed: the plan says `Signal Desktop schema not recognized, skipped` and the run goes on without it. A Keychain you deny, a key that does not open, or a database `sqlcipher` cannot read stops the run with a fixed message instead.
+- **Matching.** `e164` matches a vCard `TEL` (the events are on the channel `signal`). A conversation whose number Signal hides (it holds only a `serviceId`) cannot be matched: it is counted as unmatched and gives no event.
+
+The source line of the plan gives the events, the dates, the period scanned, and `N conversations with a number, M unmatched (no number)` (the first are the ones that can be matched to a card's `TEL`, the second are the hidden-number chats). Take those counts, and the change in proposed contacts compared with a run without the entry, and keep no message data anywhere. Then take the entry out of the config again.
 
 **How people are ranked.** One person is one card; the events of all its addresses and numbers count together. A *contact day* is a distinct channel and calendar day (UTC) on which you sent the person a message. Each contact day inside the window scores `0.5 ** (age_days / 365)`, so a day a year ago counts half, and the score is their sum. A person is eligible with at least 3 contact days and at least one message received from them in the window. The best `--top` eligible people are proposed.
 

@@ -27,3 +27,8 @@ class SourceRead:
     # and the number of 1:1 chats under an ID that cannot be (an `@lid` chat).
     known_ids: frozenset[str] = field(default_factory=frozenset)
     unmatched: int = 0
+    # Set by a source that counts its chats: how many were matched to a number (`unmatched` is the
+    # rest).
+    matched: int | None = None
+    # Set when the source was left out of the run: what the operator is told instead of its events.
+    skipped: str | None = None

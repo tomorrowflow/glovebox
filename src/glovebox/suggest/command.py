@@ -16,7 +16,7 @@ from typing import TextIO
 
 from glovebox.access import Access
 from glovebox.label_import import shown, write_labels
-from glovebox.suggest import imessage, whatsapp
+from glovebox.suggest import imessage, signal_desktop, whatsapp
 from glovebox.suggest.config import SourceConfig, load_config
 from glovebox.suggest.events import SourceRead, SuggestError
 from glovebox.suggest.numbers import country_code
@@ -34,6 +34,7 @@ MAX_TOP = 250
 READERS: dict[str, Callable[[SourceConfig, datetime], SourceRead]] = {
     "imessage": imessage.read_events,
     "whatsapp": whatsapp.read_events,
+    signal_desktop.KIND: signal_desktop.read_events,
 }
 
 
@@ -167,14 +168,21 @@ def _plan_lines(
 def _source_line(place: int, read: SourceRead, since: datetime, until: datetime) -> str:
     """One source of the run: its place in the config (never its path), what it held and the
     period that was scanned, which is the window whether or not anything was found in it."""
+    if read.skipped is not None:
+        return f"source {place} ({read.kind}): {read.skipped}"
     held = f"{len(read.events)} events"
     if read.events:
         first = min(event.when for event in read.events).date()
         last = max(event.when for event in read.events).date()
         held += f" dated {first} to {last}"
+    chats = (
+        f", {read.matched} conversations with a number, {read.unmatched} unmatched (no number)"
+        if read.matched is not None
+        else ""
+    )
     return (
-        f"source {place} ({read.kind}): {held}, scanned {since.date()} to {until.date()}, "
-        f"read in {read.seconds:.1f} s"
+        f"source {place} ({read.kind}): {held}, scanned {since.date()} to {until.date()}"
+        f"{chats}, read in {read.seconds:.1f} s"
     )
 
 
