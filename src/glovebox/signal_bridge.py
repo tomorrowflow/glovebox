@@ -232,6 +232,7 @@ class Bridge:
         self.running = False  # signal-cli is up
         self.lost = False  # signal-cli said, or the probe showed, that the session is gone
         self._probe_id: str | None = None  # the probe whose answer is awaited
+        self._probe_lock = threading.Lock()  # stderr and stdout are read by different threads
         self._probes = 0
         self._verified_at: float | None = None  # monotonic time of the last good probe
         self._missed: list[datetime] = []  # when a message could not be kept (not persisted)
@@ -243,10 +244,19 @@ class Bridge:
     def new_probe(self) -> str:
         """The JSON-RPC request line for the next probe, the only thing ever written to
         signal-cli."""
-        self._probes += 1
-        self._probe_id = f"probe-{self._probes}"
-        request = {"jsonrpc": "2.0", "method": PROBE_METHOD, "id": self._probe_id}
+        with self._probe_lock:
+            self._probes += 1
+            self._probe_id = f"probe-{self._probes}"
+            request = {"jsonrpc": "2.0", "method": PROBE_METHOD, "id": self._probe_id}
         return json.dumps(request) + "\n"
+
+    def session_lost(self) -> None:
+        """signal-cli said the session is gone. A probe sent before it said so describes the
+        session as it was, so its answer is dropped and cannot lift the loss; only a probe sent
+        from now on can."""
+        with self._probe_lock:
+            self.lost = True
+            self._probe_id = None
 
     def verified(self) -> bool:
         """Whether a probe has succeeded recently enough to say the session is linked."""
@@ -268,9 +278,13 @@ class Bridge:
             return
         if not isinstance(notification, Mapping):
             return
-        if self._probe_id is not None and notification.get("id") == self._probe_id:
-            self._probe_answered(notification)
-        elif notification.get("method") == "receive":
+        with self._probe_lock:
+            answers_probe = self._probe_id is not None and notification.get("id") == self._probe_id
+            if answers_probe:
+                self._probe_answered(notification)
+        if answers_probe:
+            return
+        if notification.get("method") == "receive":
             try:
                 event = parse_envelope(notification.get("params"))
                 if event is not None:
@@ -410,7 +424,7 @@ def watch_stderr(stream: IO[str], bridge: Bridge) -> None:
     """Note that the session is gone; the text itself is dropped."""
     for line in stream:
         if says_session_lost(line):
-            bridge.lost = True
+            bridge.session_lost()
 
 
 def housekeeping(bridge: Bridge, stop: threading.Event, interval: float) -> None:
