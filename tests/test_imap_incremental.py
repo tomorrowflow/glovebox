@@ -296,6 +296,28 @@ async def test_a_read_that_runs_out_of_time_in_a_retry_keeps_what_it_got(
 
 
 @pytest.mark.anyio
+async def test_a_text_that_breaks_the_connection_after_the_others_were_read_costs_only_itself(
+    start_gate: GateStarter, tmp_path: Path, classifier_off: dict[str, str]
+) -> None:
+    """The messages that fit the cap are read whole before the one that is fetched as a range,
+    which iCloud mis-sizes. Its failure is retried for itself: the messages already read are
+    not fetched again."""
+    mails = inbox(12)
+    mails[0].claimed_size = 1_000_000  # too large to be fetched whole: a range reaches past its end
+    mails[0].added_header = ICLOUD_HEADER
+    with imap_serving(mails) as standin:
+        with serving(start_gate, tmp_path, standin, classifier_off) as gate:
+            async with agent_client(gate) as client:
+                answer = await call_at_once(client, COUNT_TOOL)
+
+    assert answer["count"] == "11"
+    assert account_of(answer)["skipped_items"] == "1"
+    asked = text_fetches(standin)
+    assert [asked.count(uid) for uid in range(2, 13)] == [1] * 11
+    assert asked.count(1) == 2  # as a range with the others, and alone
+
+
+@pytest.mark.anyio
 async def test_the_classifier_is_given_the_text_of_the_items_that_wait_and_of_no_others(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
