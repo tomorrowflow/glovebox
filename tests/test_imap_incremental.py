@@ -7,7 +7,7 @@ classifier off: with a classifier to ask, the background classifier reads the so
 """
 
 import dataclasses
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
@@ -21,7 +21,14 @@ from tests.conftest import GateStarter, RunningGate
 from tests.imap_standin import BODY_ITEM, ImapStandIn, Mail, fetch_items, imap_serving, mail
 from tests.test_classifier import GOOD, Setup
 from tests.test_failures import account_of
-from tests.test_imap import ACCOUNT, KINDS, add_account, assert_read_only
+from tests.test_imap import (
+    ACCOUNT,
+    ICLOUD_HEADER,
+    KINDS,
+    add_account,
+    assert_read_only,
+    long_text_mail,
+)
 from tests.test_queries import call, call_at_once
 
 DEADLINE_VAR = "GLOVEBOX_MAILBOX_READ_DEADLINE_SECONDS"
@@ -53,13 +60,16 @@ def serving(
     return start_gate(accounts={ACCOUNT: standin.url}, kinds={ACCOUNT: kind}, extra_env=env)
 
 
-def text_fetches(standin: ImapStandIn, since: int = 0, until: int | None = None) -> list[int]:
+def text_fetches(
+    standin: ImapStandIn, since: int = 0, until: int | None = None, only_one: bool = False
+) -> list[int]:
     """The UIDs whose text was asked for by the requests from the `since`-th to the
-    `until`-th, or the last."""
+    `until`-th, or the last; with `only_one`, by requests for one message alone."""
     return [
         uid
         for uids, items in standin.requests[since:until]
         if any(BODY_ITEM.match(item) for item in fetch_items(items))
+        and (len(uids) == 1 or not only_one)
         for uid in uids
     ]
 
@@ -214,17 +224,51 @@ async def test_a_first_read_that_runs_out_of_time_keeps_what_it_fetched_and_the_
     assert [asked.count(uid) for uid in range(151, 251)] == [1] * 100
 
 
+def malformed_batch(mails: list[Mail]) -> int:
+    """Make the batch one the library cannot parse. The message is lost: one skip."""
+    mails[0] = dataclasses.replace(mails[0], structure=b"(((((")
+    return 1
+
+
+def oversized_literal(mails: list[Mail]) -> int:
+    """Make a message longer than its `RFC822.SIZE` says, which the connection will not take
+    in with the batch. The message is read alone, as a range: no skip."""
+    mails[0] = long_text_mail(1, "TAIL")
+    mails[0].claimed_size = 100
+    return 0
+
+
+def mis_sized_literal(mails: list[Mail]) -> int:
+    """Make a message that iCloud's mis-sized literal breaks the connection on. The message
+    is lost: one skip."""
+    mails[0].added_header = ICLOUD_HEADER
+    mails[0].unsizable = True
+    return 1
+
+
+FALLBACKS = {
+    "a response the library cannot parse": malformed_batch,
+    "a literal longer than its size says": oversized_literal,
+    "iCloud's mis-sized literal": mis_sized_literal,
+}
+
+
 @pytest.mark.anyio
-async def test_a_read_that_runs_out_of_time_in_the_message_by_message_retry_keeps_what_it_got(
-    start_gate: GateStarter, tmp_path: Path, classifier_off: dict[str, str]
+@pytest.mark.parametrize("breaker", FALLBACKS.values(), ids=FALLBACKS.keys())
+async def test_a_read_that_runs_out_of_time_in_a_retry_keeps_what_it_got(
+    start_gate: GateStarter,
+    tmp_path: Path,
+    classifier_off: dict[str, str],
+    breaker: Callable[[list[Mail]], int],
 ) -> None:
-    """A batch the library cannot parse is retried a message at a time. The messages that
-    retry has read when the time is up are kept like those of a finished batch, so the next
-    read does not fetch their text again."""
+    """A batch that breaks is read again a message at a time. The messages that retry has read
+    when the time is up are kept like those of a finished batch, so the next read does not
+    fetch their text again. The oldest message is the one that breaks the batch, so every
+    read goes through the retry until it has come to it."""
     mails = inbox(12)
-    mails[0] = dataclasses.replace(mails[0], structure=b"(((((")  # the batch cannot be parsed
+    skips = breaker(mails)
     with imap_serving(mails) as standin:
-        standin.fetch_delay = 0.1  # a message of the retry takes 0.2 s, the read has 1 s
+        standin.fetch_delay = 0.1
         env = {**classifier_off, DEADLINE_VAR: "1"}
         with serving(start_gate, tmp_path, standin, env) as gate:
             async with agent_client(gate) as client:
@@ -238,14 +282,16 @@ async def test_a_read_that_runs_out_of_time_in_the_message_by_message_retry_keep
 
     assert answers[0]["error"] == "source_unavailable"
     assert answers[-1]["error"] == "none"
-    assert answers[-1]["count"] == "11"  # all but the one the library cannot parse
-    assert account_of(answers[-1])["skipped_items"] == "1"
-    reads = [text_fetches(standin, start, end) for start, end in zip(ends, ends[1:], strict=False)]
-    assert len(reads) > 1  # the first read was cut off inside the retry, and had read some
-    assert set().union(*reads) == set(range(2, 13))
-    # Of the messages one read asked for, all but the last were read in full and kept: only
+    assert answers[-1]["count"] == str(12 - skips)
+    assert account_of(answers[-1])["skipped_items"] == str(skips)
+    spans = list(zip(ends, ends[1:], strict=False))
+    alone = [text_fetches(standin, start, end, only_one=True) for start, end in spans]
+    asked = [text_fetches(standin, start, end) for start, end in spans]
+    assert len(spans) > 1  # the first read was cut off inside the retry, after it had read some
+    assert alone[0]
+    # Of the messages one read fetched alone, all but the last were read in full and kept: only
     # the one the time ran out on may be asked for again by the next read.
-    for before, after in zip(reads, reads[1:], strict=False):
+    for before, after in zip(alone, asked[1:], strict=False):
         assert not set(before[:-1]) & set(after)
 
 
