@@ -300,11 +300,11 @@ class ImapStandIn:
         self.fetches: list[str] = []  # the data items of every fetch, as sent
         self.requests: list[tuple[list[int], str]] = []  # the UIDs and data items of every fetch
         self.uidvalidity = UIDVALIDITY
-        # Drop the connection at the next text request of at most `cut_texts_of` messages once
+        # Drop the connection at the next text request of at most `cut_texts_up_to` messages once
         # `cut_texts_after` of them have been served (None: never), which ends a read after a
         # known number of fetches whatever the speed of the machine.
         self.cut_texts_after: int | None = None
-        self.cut_texts_of = 1_000_000
+        self.cut_texts_up_to = 1_000_000
         self.texts_served = 0
         self.connections = 0
         self.fetch_delay = 0.0  # seconds every fetch takes to be answered
@@ -445,7 +445,7 @@ class Handler(socketserver.StreamRequestHandler):
         if (
             standin.cut_texts_after is not None
             and any(BODY_ITEM.match(item) for item in items)
-            and len(asked) <= standin.cut_texts_of
+            and len(asked) <= standin.cut_texts_up_to
         ):
             # The read is cut off here, at a known point and not by a clock: the connection
             # goes as the time limit's does, and the next read has the same number to be served.

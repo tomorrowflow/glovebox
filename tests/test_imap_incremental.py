@@ -262,15 +262,15 @@ async def test_a_read_that_runs_out_of_time_in_a_retry_keeps_what_it_got(
 ) -> None:
     """A batch that breaks is read again a message at a time. The messages that retry has read
     when the read is cut off are kept like those of a finished batch, so the next read does not
-    fetch their text again. The oldest message is the one that breaks the batch, so every
-    read goes through the retry until it has come to it. The stand-in cuts each read off after
+    fetch their text again. One message breaks the batch, so a read goes through the retry
+    until that message has been read or skipped. The stand-in cuts each read off after
     three messages have been fetched alone, where the time limit would cut it off somewhere
     that depends on the speed of the machine: the connection goes, as the time limit's does."""
     mails = inbox(12)
     skips = breaker(mails)
     with imap_serving(mails) as standin:
         standin.cut_texts_after = 3
-        standin.cut_texts_of = 1
+        standin.cut_texts_up_to = 1
         with serving(start_gate, tmp_path, standin, classifier_off) as gate:
             async with agent_client(gate) as client:
                 answers = []
