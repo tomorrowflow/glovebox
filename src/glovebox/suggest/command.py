@@ -128,11 +128,11 @@ def _plan_lines(
             f"{len(entry.person.new)} identities",
         ]
         rewritten = [shown(i.value) for i in entry.person.new if i.kind == "rewritten"]
-        whatsapp = [shown(i.value) for i in entry.person.new if i.kind == "whatsapp"]
+        derived = [shown(i.value) for i in entry.person.new if i.kind == "whatsapp"]
         if rewritten:
             fields.append(f"rewritten: {', '.join(rewritten)}")
-        if whatsapp:
-            fields.append(f"whatsapp: {', '.join(whatsapp)}")
+        if derived:
+            fields.append(f"whatsapp: {', '.join(derived)}")
         lines.append("\t".join(fields))
     if len(proposals) > len(chosen):
         lines.append(

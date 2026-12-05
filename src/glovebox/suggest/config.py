@@ -5,8 +5,8 @@ a run are named (the sidecar never reads the gate's `accounts` table).
      "sources": [{"kind": "imessage", "path": "~/Library/Messages/chat.db"},
                  {"kind": "whatsapp", "path": "~/.wacli/wacli.db"}]}
 
-The file may name credentials of later source kinds, so it is refused unless its mode is 0600,
-read from the opened file as `credentials.read_credentials` does.
+The file is refused unless its mode is 0600, read from the opened file as
+`credentials.read_credentials` does.
 """
 
 import json
@@ -57,8 +57,10 @@ def load_config(path: Path) -> SuggestConfig:
         if stat.S_IMODE(status.st_mode) != 0o600:
             raise SuggestError("the config file must have mode 0600: chmod 600 it")
         data = handle.read(MAX_CONFIG_BYTES + 1)
+    if len(data) > MAX_CONFIG_BYTES:
+        raise SuggestError("the config file is too large")
     try:
-        document = json.loads(data[:MAX_CONFIG_BYTES])
+        document = json.loads(data)
     except ValueError:
         raise SuggestError("the config file is not valid JSON") from None
     return _config_of(document)
