@@ -156,18 +156,25 @@ class Access:
         """
         self.set_contact_labels([(contact, label)])
 
-    def set_contact_labels(self, labels: Sequence[tuple[str, str]]) -> None:
+    def set_contact_labels(
+        self, labels: Sequence[tuple[str, str]], *, insert_only: bool = False
+    ) -> int:
         """Label each (contact, label) pair as `set_contact_label` does, in one transaction:
-        a pair that is refused leaves every other one unwritten."""
+        a pair that is refused leaves every other one unwritten. With `insert_only`, a contact
+        that has a label by the time of the write (decided in the transaction, not before) keeps
+        it. Returns how many contacts were labeled."""
         checked = [(_checked_contact(contact), _checked_label(label)) for contact, label in labels]
+        conflict = "nothing" if insert_only else "update set label = excluded.label"
+        written = 0
         with db.transaction(self._path) as database:
             key = db.meta_key(database, "handle_key")
             for identity, stored in checked:
-                database.execute(
+                written += database.execute(
                     "insert into contact_labels (identity, digest, label) values (?, ?, ?)"
-                    " on conflict (identity) do update set label = excluded.label",
+                    f" on conflict (identity) do {conflict}",
                     (identity, contact_digest(key, identity), stored),
-                )
+                ).rowcount
+        return written
 
     def remove_contact_label(self, contact: str) -> bool:
         """Take a contact's label away; True if it had one."""

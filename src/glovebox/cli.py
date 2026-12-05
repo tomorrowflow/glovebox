@@ -18,7 +18,7 @@ from glovebox import davcalendar, imapmail
 from glovebox.access import OPERATIONS, Access, AccessError
 from glovebox.config import ConfigError, Settings
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
-from glovebox.label_import import plan_import
+from glovebox.label_import import plan_import, write_labels
 from glovebox.sources import (
     BEARER_KINDS,
     CALDAV_KINDS,
@@ -28,6 +28,9 @@ from glovebox.sources import (
     SOURCE_KINDS,
     bridge_problem,
 )
+from glovebox.suggest import command as suggest
+from glovebox.suggest.command import DEFAULT_TOP, MAX_TOP
+from glovebox.suggest.events import SuggestError
 from glovebox.vcard import parse_cards
 
 DEFAULT_HOST = "127.0.0.1"
@@ -108,6 +111,32 @@ def build_parser() -> argparse.ArgumentParser:
         "--yes", action="store_true", help="write without asking after showing the plan"
     )
 
+    contact_suggest = contact_commands.add_parser(
+        "suggest",
+        help=(
+            "propose the people you talk to most, from a vCard file and your message sources; "
+            "shows the plan, writes on confirmation"
+        ),
+    )
+    contact_suggest.add_argument("file", type=Path, help="the .vcf file (vCard 3.0 or 4.0)")
+    contact_suggest.add_argument(
+        "--config", type=Path, required=True, help="the sidecar's config file (mode 0600)"
+    )
+    contact_suggest.add_argument(
+        "--top",
+        type=int,
+        default=DEFAULT_TOP,
+        help=f"how many people to propose (default {DEFAULT_TOP}, at most {MAX_TOP})",
+    )
+    contact_suggest.add_argument(
+        "--default-region",
+        metavar="CC",
+        help="read a number without a country code as dialed in this region, such as DE",
+    )
+    contact_suggest.add_argument(
+        "--yes", action="store_true", help="write without asking after showing the plan"
+    )
+
     login = commands.add_parser(
         "o365-login",
         help=(
@@ -163,13 +192,25 @@ def run(
     try:
         if args.command == "o365-login":
             return _o365_login(args, out, err)
+        if args.command == "label" and args.action == "suggest":
+            # Not through `Access(GLOVEBOX_DB)`: the sidecar names the gate's database itself.
+            return suggest.run(
+                args.file,
+                args.config,
+                top=args.top,
+                region=args.default_region,
+                yes=args.yes,
+                now=Settings.from_env(env).clock()(),
+                out=out,
+                stdin=stdin,
+            )
         access = Access(Settings.from_env(env).db_path)
         if args.command == "account":
             return _account(args, access, out)
         if args.command == "label":
             return _contact_labels(args, access, out, stdin)
         return _token(args, access, out, err)
-    except (AccessError, CredentialsError, ConfigError) as error:
+    except (AccessError, CredentialsError, ConfigError, SuggestError) as error:
         print(f"glovebox: {error}", file=err)
         return 1
 
@@ -268,18 +309,18 @@ def _import_contact_labels(
     plan = plan_import(cards, dict(access.contact_labels()))
     for line in plan.lines():
         print(line, file=out)
-    changes = plan.changes()
-    if not changes:
+    selected = plan.selection()
+    count = sum(len(identities) for _, identities in selected)
+    if not count:
         print("nothing to write", file=out)
         return 0
     if not args.yes:
-        out.write(f"write {len(changes)} label(s)? [y/N] ")
+        out.write(f"write {count} label(s)? [y/N] ")
         out.flush()
         if stdin.readline().strip().lower() not in ("y", "yes"):
             print("nothing written", file=out)
             return 1
-    access.set_contact_labels(changes)
-    print(f"wrote {len(changes)} label(s)", file=out)
+    print(f"wrote {write_labels(access, selected)} label(s)", file=out)
     return 0
 
 

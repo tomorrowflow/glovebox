@@ -1,0 +1,180 @@
+"""Synthetic inputs of `glovebox label suggest`: a vCard, a Messages database and a wacli store.
+
+Everything is fictional. The databases hold a sentinel in every column that carries message
+content, so that a test can prove no reader ever takes one. The message `text` columns of the
+real databases are the ones named in `CONTENT_COLUMNS`.
+"""
+
+import json
+import sqlite3
+from collections.abc import Mapping
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from glovebox.chatdb import APPLE_EPOCH
+from tests.conftest import NOW
+
+SENTINEL = "SENTINEL-MESSAGE-TEXT-7f3a"
+NOW_AT = datetime.fromisoformat(NOW)
+
+CHAT_SCHEMA = """
+create table handle (ROWID integer primary key autoincrement, id text, service text);
+create table chat (ROWID integer primary key autoincrement, guid text, style integer,
+    display_name text);
+create table message (
+    ROWID integer primary key autoincrement, guid text, text text, attributedBody blob,
+    handle_id integer default 0, date integer, is_from_me integer default 0,
+    item_type integer default 0, associated_message_type integer default 0
+);
+create table chat_message_join (chat_id integer, message_id integer);
+create table chat_handle_join (chat_id integer, handle_id integer);
+"""
+WACLI_SCHEMA = """
+create table messages (
+    rowid integer primary key autoincrement,
+    chat_jid text not null, chat_name text, msg_id text not null, sender_jid text,
+    sender_name text, ts integer not null, from_me integer not null, text text,
+    display_text text, media_type text, media_caption text, filename text, mime_type text
+);
+"""
+# What the readers must never select.
+CHAT_CONTENT_COLUMNS = ("text", "attributedBody")
+WACLI_CONTENT_COLUMNS = ("text", "display_text", "media_caption", "sender_name", "chat_name")
+
+
+def at_age(days: int) -> datetime:
+    """The morning of the day `days` before the pinned clock's day."""
+    return (NOW_AT - timedelta(days=days)).replace(hour=8, minute=0)
+
+
+class Messages:
+    """A `chat.db` written the way Messages writes it, one chat per set of handles."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._handles: dict[str, int] = {}
+        self._chats: dict[tuple[str, ...], int] = {}
+        with self._open() as database:
+            database.executescript(CHAT_SCHEMA)
+
+    def _open(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.path, isolation_level=None)
+
+    def message(self, *handles: str, age: int, sent: bool, reaction: int = 0) -> None:
+        """One message in the chat with exactly these handles, `age` days before the clock."""
+        with self._open() as database:
+            ids = [self._handle(database, handle) for handle in handles]
+            chat = self._chats.get(handles)
+            if chat is None:
+                cursor = database.execute(
+                    "insert into chat (guid, style, display_name) values (?, ?, ?)",
+                    (f"chat{len(self._chats)}", 45 if len(handles) == 1 else 43, SENTINEL),
+                )
+                chat = self._chats[handles] = int(cursor.lastrowid or 0)
+                database.executemany(
+                    "insert into chat_handle_join values (?, ?)", [(chat, one) for one in ids]
+                )
+            nanoseconds = int((at_age(age) - APPLE_EPOCH).total_seconds()) * 1_000_000_000
+            cursor = database.execute(
+                "insert into message (guid, text, attributedBody, handle_id, date, is_from_me,"
+                " associated_message_type) values (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    f"m{age}-{handles}-{sent}",
+                    SENTINEL,
+                    SENTINEL.encode(),
+                    0 if sent or len(ids) != 1 else ids[0],
+                    nanoseconds,
+                    int(sent),
+                    reaction,
+                ),
+            )
+            database.execute(
+                "insert into chat_message_join values (?, ?)", (chat, cursor.lastrowid)
+            )
+
+    def _handle(self, database: sqlite3.Connection, handle: str) -> int:
+        if handle not in self._handles:
+            cursor = database.execute(
+                "insert into handle (id, service) values (?, 'iMessage')", (handle,)
+            )
+            self._handles[handle] = int(cursor.lastrowid or 0)
+        return self._handles[handle]
+
+    def without_content_columns(self) -> None:
+        """Drop every column a message's text lives in: a query that names one fails."""
+        with self._open() as database:
+            for column in CHAT_CONTENT_COLUMNS:
+                database.execute(f"alter table message drop column {column}")
+
+
+class Wacli:
+    """A `wacli.db` with fictional content."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._count = 0
+        with self._open() as database:
+            database.executescript(WACLI_SCHEMA)
+
+    def _open(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.path, isolation_level=None)
+
+    def message(self, chat_jid: str, *, age: int, sent: bool) -> None:
+        self._count += 1
+        with self._open() as database:
+            database.execute(
+                "insert into messages (chat_jid, chat_name, msg_id, sender_jid, sender_name, ts,"
+                " from_me, text, display_text, media_caption)"
+                " values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    chat_jid,
+                    SENTINEL,
+                    f"w{self._count}",
+                    chat_jid,
+                    SENTINEL,
+                    int(at_age(age).timestamp()),
+                    int(sent),
+                    SENTINEL,
+                    SENTINEL,
+                    SENTINEL,
+                ),
+            )
+
+    def without_content_columns(self) -> None:
+        with self._open() as database:
+            for column in WACLI_CONTENT_COLUMNS:
+                database.execute(f"alter table messages drop column {column}")
+
+
+def card(name: str, *, emails: tuple[str, ...] = (), numbers: tuple[str, ...] = ()) -> list[str]:
+    return [
+        "BEGIN:VCARD",
+        "VERSION:3.0",
+        f"FN:{name}",
+        *[f"EMAIL;type=INTERNET:{email}" for email in emails],
+        *[f"TEL;type=CELL:{number}" for number in numbers],
+        "END:VCARD",
+    ]
+
+
+def address_book(tmp_path: Path, *cards: list[str]) -> Path:
+    path = tmp_path / "contacts.vcf"
+    path.write_text("\r\n".join(line for one in cards for line in one) + "\r\n", encoding="utf-8")
+    return path
+
+
+def sidecar_config(
+    tmp_path: Path, db: Path, *sources: Mapping[str, object], mode: int = 0o600
+) -> Path:
+    path = tmp_path / "sidecar.json"
+    path.write_text(json.dumps({"gate_db": str(db), "sources": list(sources)}), encoding="utf-8")
+    path.chmod(mode)
+    return path
+
+
+def converse(messages: Messages, handle: str, *, sent: list[int], received: list[int]) -> None:
+    """Messages to and from one person in their 1:1 chat, one per listed age in days."""
+    for age in sent:
+        messages.message(handle, age=age, sent=True)
+    for age in received:
+        messages.message(handle, age=age, sent=False)
