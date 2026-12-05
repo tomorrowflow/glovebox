@@ -11,6 +11,7 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TextIO
 
@@ -31,11 +32,6 @@ from glovebox.vcard import Card, parse_cards
 
 DEFAULT_TOP = 100
 MAX_TOP = 250
-READERS: dict[str, Callable[[SourceConfig, datetime], SourceRead]] = {
-    "imessage": imessage.read_events,
-    "whatsapp": whatsapp.read_events,
-    "imap": imap.read_events,
-}
 # What each kind needs of its entry in the config, checked for every source before any is read:
 # a source that cannot be read is skipped, but an entry that is wrong is the operator's to fix.
 CHECKS: dict[str, Callable[[SourceConfig], object]] = {
@@ -59,8 +55,8 @@ def run(
     contacts = contacts.expanduser()  # a quoted `~/…` reaches us unexpanded, as in the docs
     config = load_config(config_path)
     for source in config.sources:
-        if source.kind not in READERS:
-            raise SuggestError(f"a source's `kind` is one of: {', '.join(READERS)}")
+        if source.kind not in CHECKS:
+            raise SuggestError(f"a source's `kind` is one of: {', '.join(CHECKS)}")
         source.name()
         CHECKS[source.kind](source)
     if top < 1:
@@ -72,10 +68,13 @@ def run(
     cards = _cards_of(contacts)
     labels = _existing_labels(config.gate_db)
     window = timedelta(days=365 * config.window_years)
-    reads = [_read(source, now - window) for source in config.sources]
+    people, skipped = people_of(cards, code)
+    # Mail is read for the people of the address book only: no other address is kept.
+    wanted = frozenset(identity.value for person in people for identity in person.identities)
+    readers = _readers(wanted)
+    reads = [_read(readers, source, now - window) for source in config.sources]
 
     events = [event for read in reads for event in read.events]
-    people, skipped = people_of(cards, code)
     known_ids = frozenset(known for read in reads for known in read.known_ids)
     found_identities = known_ids | {event.identity for event in events}
     resolution = resolve(
@@ -178,10 +177,23 @@ def _plan_lines(
     return lines
 
 
-def _read(source: SourceConfig, since: datetime) -> SourceRead:
+def _readers(wanted: frozenset[str]) -> dict[str, Callable[[SourceConfig, datetime], SourceRead]]:
+    """The reader of each kind; `wanted` is every identity on the vCard."""
+    return {
+        "imessage": imessage.read_events,
+        "whatsapp": whatsapp.read_events,
+        "imap": partial(imap.read_events, identities=wanted),
+    }
+
+
+def _read(
+    readers: dict[str, Callable[[SourceConfig, datetime], SourceRead]],
+    source: SourceConfig,
+    since: datetime,
+) -> SourceRead:
     """The events of one source; a source that cannot be read does not stop the others."""
     try:
-        return READERS[source.kind](source, since)
+        return readers[source.kind](source, since)
     except SuggestError as error:
         return SourceRead(source.kind, [], 0.0, failure=str(error))
 
@@ -201,9 +213,7 @@ def _source_line(
         first = min(event.when for event in read.events).date()
         last = max(event.when for event in read.events).date()
         held += f" dated {first} to {last}"
-    return (
-        f"{who}: {held}, scanned {since.date()} to {until.date()}, read in {read.seconds:.1f} s"
-    )
+    return f"{who}: {held}, scanned {since.date()} to {until.date()}, read in {read.seconds:.1f} s"
 
 
 def _cards_of(contacts: Path) -> list[Card]:

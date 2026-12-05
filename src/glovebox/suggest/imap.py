@@ -15,7 +15,9 @@ gives a `received` event for its sender. The time of an event is the server's `I
 import imaplib
 import re
 import ssl
+import sys
 import time
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from email import message_from_bytes
@@ -30,6 +32,7 @@ from glovebox.suggest.events import Event, SourceRead, SuggestError
 
 CHANNEL = "imap"
 MAX_RECIPIENTS = 5
+BATCH_SIZE = 1000  # UIDs to a fetch
 CONNECT_TIMEOUT_SECONDS = 60
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 INTERNAL_DATE = re.compile(
@@ -81,7 +84,9 @@ def check(source: SourceConfig) -> None:
         raise SuggestError(problem)
 
 
-def read_events(source: SourceConfig, since: datetime) -> SourceRead:
+def read_events(source: SourceConfig, since: datetime, identities: Collection[str]) -> SourceRead:
+    """The events of the source since `since`, of the `identities` only: an address that is on
+    no card is never kept."""
     started = time.monotonic()
     check(source)
     location = location_of(str(source.options["source"]))
@@ -95,17 +100,21 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
             "the credentials file holds the user name on its first line and the password "
             "on the second"
         )
+    who = f"imap {source.name()}" if source.name() else "imap"
     events: list[Event] = []
     try:
         connection = _connect(location)
         try:
-            connection.login(login.username, login.password.reveal())
+            try:
+                connection.login(login.username, login.password.reveal())
+            except imaplib.IMAP4.error:
+                raise SuggestError("the server refused the login") from None
             sent = source.options.get("sent_folder") or _sent_folder(connection)
-            for mail in _mail(connection, str(sent), since, ("To", "Cc")):
+            for mail in _mail(connection, f"{who}, Sent folder", str(sent), since, ("To", "Cc")):
                 if len(mail.addresses) <= MAX_RECIPIENTS:
-                    events += _events(mail, "sent")
-            for mail in _mail(connection, "INBOX", since, ("From",)):
-                events += _events(mail, "received")
+                    events += _events(mail, "sent", identities)
+            for mail in _mail(connection, f"{who}, INBOX", "INBOX", since, ("From",)):
+                events += _events(mail, "received", identities)
         finally:
             _close(connection)
     except (imaplib.IMAP4.error, OSError, ValueError):
@@ -150,8 +159,10 @@ def _folder_name(raw: bytes) -> str:
 
 
 def _mail(
-    connection: imaplib.IMAP4, folder: str, since: datetime, fields: tuple[str, ...]
-) -> list[Mail]:
+    connection: imaplib.IMAP4, what: str, folder: str, since: datetime, fields: tuple[str, ...]
+) -> Iterator[Mail]:
+    """The messages of `folder` received since `since`, a batch at a time. `what` names the
+    folder in the progress lines, never its name: that is the server's text."""
     quoted = '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
     typ, _ = connection.select(quoted, readonly=True)  # sends `EXAMINE`, not `SELECT`
     if typ != "OK":
@@ -159,15 +170,14 @@ def _mail(
     day = since - timedelta(days=1)  # SINCE compares dates in the server's zone
     typ, found = connection.uid("SEARCH", "SINCE", f"{day.day}-{MONTHS[day.month - 1]}-{day.year}")
     uids = (found[0] or b"").split() if typ == "OK" else []
-    if not uids:
-        return []
     items = f"(INTERNALDATE BODY.PEEK[HEADER.FIELDS ({' '.join(fields)})])"
-    typ, data = connection.uid("FETCH", b",".join(uids).decode(), items)
-    return [
-        Mail(when, _addresses(header, fields))
-        for when, header in _fetched(data)
-        if when >= since
-    ]
+    for start in range(0, len(uids), BATCH_SIZE):
+        batch = uids[start : start + BATCH_SIZE]
+        typ, data = connection.uid("FETCH", b",".join(batch).decode(), items)
+        for when, header in _fetched(data):
+            if when >= since:
+                yield Mail(when, _addresses(header, fields))
+        print(f"{what}: {start + len(batch)} of {len(uids)} messages", file=sys.stderr, flush=True)
 
 
 def _addresses(header: bytes, fields: tuple[str, ...]) -> tuple[str, ...]:
@@ -176,9 +186,13 @@ def _addresses(header: bytes, fields: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(a.strip().lower() for _, a in getaddresses(values) if a.strip()))
 
 
-def _events(mail: Mail, direction: Literal["sent", "received"]) -> list[Event]:
-    identities = (address_identity(address)[0] for address in mail.addresses)
-    return [Event(identity, CHANNEL, direction, mail.when) for identity in identities if identity]
+def _events(
+    mail: Mail, direction: Literal["sent", "received"], identities: Collection[str]
+) -> list[Event]:
+    found = (address_identity(address)[0] for address in mail.addresses)
+    return [
+        Event(i, CHANNEL, direction, mail.when) for i in found if i is not None and i in identities
+    ]
 
 
 def _fetched(data: list[Any]) -> list[tuple[datetime, bytes]]:

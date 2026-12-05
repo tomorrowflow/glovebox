@@ -194,7 +194,8 @@ class Handler(socketserver.StreamRequestHandler):
                     fields = header.group("fields")
                     block = header_block(item, [name.title() for name in fields.split()])
                     parts.append(
-                        b"BODY[HEADER.FIELDS (%s)] {%d}\r\n%s" % (fields.encode(), len(block), block)
+                        b"BODY[HEADER.FIELDS (%s)] {%d}\r\n%s"
+                        % (fields.encode(), len(block), block)
                     )
                 elif requested.upper() != "UID":  # a body, or what a sidecar may not ask for
                     body = BODY_SENTINEL.encode()

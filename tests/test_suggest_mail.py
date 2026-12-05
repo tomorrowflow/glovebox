@@ -17,7 +17,15 @@ from tests.suggest_fixtures import (
     converse,
     sidecar_config,
 )
-from tests.suggest_imap import PASSWORD, USER, FakeImap, Folder, imap_serving, message
+from tests.suggest_imap import (
+    BODY_SENTINEL,
+    PASSWORD,
+    USER,
+    FakeImap,
+    Folder,
+    imap_serving,
+    message,
+)
 
 ELLA = "ella@example.test"
 TOM = "tom@example.test"
@@ -25,9 +33,7 @@ ANNA = "anna@example.test"
 SENT = "\\Sent"
 
 
-def suggest(
-    db: Path, contacts: Path, config: Path, *args: str
-) -> subprocess.CompletedProcess[str]:
+def suggest(db: Path, contacts: Path, config: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return operator(db, "label", "suggest", str(contacts), "--config", str(config), *args)
 
 
@@ -136,8 +142,12 @@ def test_a_source_entry_that_cannot_be_used_stops_the_run_before_anything_is_rea
     db = gate_db(tmp_path)
     contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
     login = str(imap_login(tmp_path))
-    good = {"kind": "imap", "source": "imaps://imap.example.test", "credentials": login}
-    bad_entries = [
+    good: dict[str, object] = {
+        "kind": "imap",
+        "source": "imaps://imap.example.test",
+        "credentials": login,
+    }
+    bad_entries: list[dict[str, object]] = [
         {"kind": "imessage"},
         {**good, "source": ""},
         {"kind": "imap", "source": good["source"]},
@@ -196,3 +206,112 @@ def test_a_person_who_never_wrote_back_is_not_proposed_however_often_they_were_w
         result = suggest(db, contacts, config, "--yes")
 
     assert [row[1] for row in plan_rows(result)] == ["Tom Berg"]
+
+
+def test_only_header_fields_and_dates_are_fetched_and_no_body_is_ever_taken_in(
+    tmp_path: Path,
+) -> None:
+    db = gate_db(tmp_path)
+    sent = Folder("Sent", [message(1, at_age(0), to=[ELLA])], special_use=SENT)
+    inbox = Folder("INBOX", [message(1, at_age(3), sender=ELLA)])
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    with imap_serving([sent, inbox]) as fake:
+        config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
+
+        result = suggest(db, contacts, config, "--yes")
+
+    assert set(fake.commands) <= {"LOGIN", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"}
+    assert fake.listed == ['(SPECIAL-USE) "" "*"']
+    assert sorted(set(fake.fetch_items)) == [
+        "BODY.PEEK[HEADER.FIELDS (From)]",
+        "BODY.PEEK[HEADER.FIELDS (To Cc)]",
+        "INTERNALDATE",
+    ]
+    assert BODY_SENTINEL not in result.stdout + result.stderr
+
+
+def test_the_server_is_read_in_batches_of_a_thousand_and_progress_is_shown_per_folder(
+    tmp_path: Path,
+) -> None:
+    db = gate_db(tmp_path)
+    strangers = [
+        message(uid, at_age(10), to=[f"stranger{uid}@example.test"]) for uid in range(1, 2301)
+    ]
+    mine = [message(2300 + age, at_age(age), to=[ELLA]) for age in (1, 2, 3)]
+    sent = Folder("Sent", [*strangers, *mine], special_use=SENT)
+    inbox = Folder("INBOX", [message(1, at_age(5), sender=ELLA)])
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    with imap_serving([sent, inbox]) as fake:
+        config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
+
+        result = suggest(db, contacts, config, "--yes")
+
+    assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
+    assert fake.fetches == [("Sent", 1000), ("Sent", 1000), ("Sent", 303), ("INBOX", 1)]
+    assert [line for line in result.stderr.splitlines() if "Sent folder" in line] == [
+        "imap mailbox.org, Sent folder: 1000 of 2303 messages",
+        "imap mailbox.org, Sent folder: 2000 of 2303 messages",
+        "imap mailbox.org, Sent folder: 2303 of 2303 messages",
+    ]
+    assert "imap mailbox.org, INBOX: 1 of 1 messages" in result.stderr.splitlines()
+
+
+def test_only_events_of_people_in_the_address_book_are_kept_and_dated_by_the_server(
+    tmp_path: Path,
+) -> None:
+    db = gate_db(tmp_path)
+    sent = Folder(
+        "Sent",
+        [
+            message(1, at_age(0), to=[ELLA, "stranger@example.test"]),
+            message(2, at_age(1), to=["other@example.test"]),
+            message(3, at_age(2), to=[f"Ella Aaltonen <{ELLA.upper()}>"]),
+        ],
+        special_use=SENT,
+    )
+    inbox = Folder(
+        "INBOX",
+        [
+            message(1, at_age(3), sender=ELLA),
+            message(2, at_age(4), sender="newsletter@example.test"),
+        ],
+    )
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    with imap_serving([sent, inbox]) as fake:
+        config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
+
+        result = suggest(db, contacts, config, "--yes")
+
+    assert any(
+        line.startswith("source 1 (imap mailbox.org): 3 events dated 2026-01-07 to 2026-01-10,")
+        for line in result.stdout.splitlines()
+    )
+
+
+def test_a_refused_login_fails_that_source_only_and_the_password_is_never_shown(
+    tmp_path: Path,
+) -> None:
+    db = gate_db(tmp_path)
+    messages = Messages(tmp_path / "chat.db")
+    converse(messages, ELLA, sent=[0, 1, 2], received=[3])
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    wrong = tmp_path / "wrong.credentials"
+    wrong.write_text(f"{USER}\nnot-the-password-4711\n", encoding="utf-8")
+    wrong.chmod(0o600)
+    with imap_serving([Folder("Sent", special_use=SENT), Folder("INBOX")]) as fake:
+        config = sidecar_config(
+            tmp_path,
+            db,
+            imap_source(fake, wrong),
+            {"kind": "imessage", "path": str(messages.path)},
+        )
+
+        result = suggest(db, contacts, config, "--yes")
+
+    assert result.returncode == 0, result.stderr
+    assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
+    failed = [line for line in result.stdout.splitlines() if line.startswith("source 1 ")]
+    assert failed == ["source 1 (imap mailbox.org): FAILED, the server refused the login"]
+    assert fake.commands == ["LOGIN", "LOGOUT"]
+    assert "not-the-password-4711" not in result.stdout + result.stderr
+    assert PASSWORD not in result.stdout + result.stderr
