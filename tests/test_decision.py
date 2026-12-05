@@ -18,7 +18,7 @@ import pytest
 from glovebox import inference
 from glovebox.classification import ClassifierUnavailable, Topic
 from glovebox.classifier_config import Endpoint
-from glovebox.decision import DecisionClassifier
+from glovebox.decision import DecisionClassifier, questions
 from tests.decision_standin import PATH, DecisionStandin, deciding
 from tests.hostile import assert_no_corpus
 from tests.test_inference import (
@@ -227,7 +227,8 @@ def sent_questions(server: DecisionStandin) -> dict[str, Any]:
 TOPIC0 = {**ANSWERS, "topic": "topic0"}
 # ASCII characters per token at which the stand-in is as strict as the gate's own estimate.
 STRICT = 2
-# A cut item keeps at least this many characters (300 tokens of the gate's estimate are 600).
+# A cut item that had the preferred room keeps at least this many characters (the 300 tokens
+# are 600 half tokens and 600 ASCII characters; the questions of a test leave less than that).
 MIN_KEPT = 400
 
 
@@ -308,9 +309,40 @@ def test_topics_in_a_script_that_takes_a_token_a_character_fit_the_context_too()
     assert server.states() == ["Subject s\n\nbody"]
 
 
+def one_unit_of_room() -> tuple[list[Topic], int]:
+    """Topics, and a context whose room for the item after their bare names is one half token,
+    which holds an ASCII character and not a CJK one."""
+
+    def units(text: str) -> int:
+        return sum(1 if char.isascii() else 2 for char in text)
+
+    topics = list(TOPIC_LIST)
+    if units(json.dumps(questions(topics, 0), ensure_ascii=False)) % 2 == 0:
+        topics[-1] = Topic(topics[-1].id, topics[-1].name + "!", topics[-1].description)
+    bare = units(json.dumps(questions(topics, 0), ensure_ascii=False))
+    return topics, (bare + 1) // 2 + 100
+
+
+def test_a_character_that_costs_more_than_the_room_left_is_not_sent_as_an_empty_item() -> None:
+    topics, context = one_unit_of_room()
+    with deciding(ANSWERS, context=context) as server:
+        with pytest.raises(ClassifierUnavailable):
+            decision(server.url).decide("日本語" * 100, topics)
+
+    assert server.seen == []
+
+
+def test_the_one_half_token_that_is_left_holds_an_ascii_character() -> None:
+    topics, context = one_unit_of_room()
+    with deciding(ANSWERS, context=context) as server:
+        assert decision(server.url).decide("Subject s\n\nbody", topics) == ANSWERS
+
+    assert server.states() == ["S"]
+
+
 def test_names_that_leave_less_than_the_preferred_room_still_get_the_item_that_fits() -> None:
-    # 32 topics with 60-character names leave 147 tokens of 2048 once every description is gone:
-    # less than the 300 the item is given when it can be, more than none.
+    # 32 topics with names of about 60 characters leave about 100 tokens of 2048 once every
+    # description is gone: less than the 300 the item is given when it can be, more than none.
     topics = described_topics(32, description_chars=0, name="N" * 60)
     item = LONG_ITEM
     with deciding(TOPIC0, context=2048, chars_per_token=STRICT) as server:

@@ -124,7 +124,7 @@ def _fitted_questions(
     for cap in DESCRIPTION_CAPS:
         asked = questions(topics, cap)
         room = budget - _units(json.dumps(asked, ensure_ascii=False))
-        if room >= needed:
+        if room > 0 and room >= needed:
             return asked, room
     if room <= 0:
         raise ValueError("the questions fill the model's context")
@@ -157,8 +157,9 @@ class DecisionClassifier(JsonPoster):
         What goes to the model is fitted to its context: the topics' descriptions are shortened
         before the item is, and the item is cut to what is left and still decided. A question it
         answered with anything else is left out. Raises ClassifierUnavailable when the call
-        fails, when the topics' bare names leave no room at all for the item, or when none of the
-        answers is a listed option (an empty reply included), so the result is never empty.
+        fails, when the topics' bare names leave no room for even the item's first character, or
+        when none of the answers is a listed option (an empty reply included), so the result is
+        never empty.
         """
         return self._guarded(lambda: self._ask(text, topics))
 
@@ -186,9 +187,11 @@ class DecisionClassifier(JsonPoster):
     def _ask(self, text: str, topics: Sequence[Topic]) -> dict[str, str]:
         budget = (self._context() - TEMPLATE_TOKENS) * UNITS_PER_TOKEN
         asked, room = _fitted_questions(topics, budget, text)
-        body = json.dumps(
-            {"model": self._model, "state": _prefix(text, room), "questions": asked}
-        ).encode()
+        state = _prefix(text, room)
+        if text and not state:
+            # The room is smaller than the item's first character: nothing of it can be read.
+            raise ValueError("the first character of the item does not fit the model's context")
+        body = json.dumps({"model": self._model, "state": state, "questions": asked}).encode()
         data = self._post(body, JSON_HEADERS)
         answers = json.loads(data)["answers"]
         if not isinstance(answers, dict):
