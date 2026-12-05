@@ -43,6 +43,38 @@ iCloud adds an `Original-recipient: rfc822;…` header to the messages it delive
 
 The stand-in reproduces the mis-sized literal (`Mail.added_header`, `Mail.unsizable`), and the tests show that the read succeeds, that a message that cannot be sized at all is one skip, and that no fetch is without `PEEK` and no flag changed. How iCloud sizes a whole-message fetch is **not** known from the stand-in: step 2 of the acceptance run below is where that is confirmed.
 
+## How a read works
+
+A read is **incremental** (GLB-1.53). Fetching every message of the window at every tool call took 213 s for the 2,049 messages of the operator's 30 days (see "Measured on iCloud"), where logging in and searching took about a second, so a read now fetches only what the gate does not have:
+
+1. `EXAMINE` the inbox, and `UID SEARCH SINCE` the window (a day early, as before). The UIDs found are named with the mailbox's `UIDVALIDITY`, `UIDVALIDITY:UID`, the key the gate's item handles are made from.
+2. The gate says which of those keys it already holds for this account: every stored item of the account counts, whatever its classification and whatever classifier configuration it was made under. For those messages, and no others, flags-only `UID FETCH … (FLAGS)` commands, in batches of up to 1,000 known UIDs (the 2,049 stored messages of the iCloud test inbox take three), refresh the read state; the batching keeps each command line bounded: a message marked read or unread in another client shows so at the next read. Nothing else about a stored message is fetched again by a read: a delivered message does not change, so its sender, thread, time and attachments stay as they were stored. A **change of classifier configuration therefore does not make a read fetch any text again**: the stored items are served `pending` at once, and the background classifier fetches the text it needs (below).
+3. The text of every other message is fetched, newest first, as before (metadata, then `BODY.PEEK[]` whole or as a range, a hundred messages to a command). A message received before the window (the day `SINCE` starts early) is dropped by its time before its text is asked for.
+4. A stored message the server no longer lists, or whose time has left the window, drops out, as before.
+
+A new `UIDVALIDITY` changes every key, so nothing is known and the whole window is read, as at the first read; the items stored under the old one drop out. A message the gate could not understand (`skipped_items`) is not stored, so it is fetched, and skipped, at every read.
+
+The two readers of the mailbox skip different messages, and only the second looks at classification:
+
+- **A read (a tool call)** skips every stored item, as above. It never needs the text of a stored item, because it never classifies (ADR 0002).
+- **The background classifier** (`Tool._fetch_mailbox`, `answered=True`) skips a stored item only if it is classified under the account's current classifier configuration. The text is not stored (ADR 0004), so it fetches the text of the items that wait (not yet classified, `unavailable`, or classified under another configuration) itself, and of no others: a message classified earlier is never fetched again for it, and after a configuration change it fetches the text of the items to be classified again. Until it has been through the 2,049 messages of a first read, each of its passes reads the waiting ones' text again. A pass that runs out of time keeps the newest messages it fetched and classifies them, and the next pass fetches the rest.
+
+**A first read that runs out of time keeps what it fetched.** The first read of a large mailbox can still be longer than `GLOVEBOX_MAILBOX_READ_DEADLINE_SECONDS` (default 120 s, which is also all OpenClaw waits for a tool call). It ends as before, `stale` with `source_unavailable`, but the messages it had fetched, the newest first, are stored, and the next read continues with the rest. That holds in every retry path, not only between batches: a batch the library cannot parse, a batch whose text breaks the connection (iCloud's mis-sized literal) and a batch with a literal longer than its `RFC822.SIZE` says are each read again a message at a time, and each message is kept the moment its text is read, not when the batch ends. A retry omits the messages already kept, and the literal cap and the read-only commands are as above. The deadline is therefore not raised for a first read; reading 2,049 messages at the measured pace takes two to three calls, and every one after them is a refresh of flags. (The alternative, a documented one-off higher deadline, would leave the first agent question waiting beyond what the client waits; this one never makes a read wait.) What a failed read kept is stored without removing the stored messages it did not come to: a message deleted meanwhile drops out at the next read that completes, and the account stays `stale` until one does.
+
+Only the four commands of the read-only guarantee are sent (`EXAMINE`, `UID SEARCH`, `UID FETCH` with `FLAGS` or peeking items, `LOGOUT`), and none sets `\Seen`. `CONDSTORE`/`QRESYNC`, which would let a server say what changed since the last read, are not used: the operator's servers may not offer them, and the flags-only fetches that refresh a month of messages are a few small commands.
+
+## Measured on iCloud
+
+The isolated acceptance gate on the Mac mini (GLB-1.39, 2026-12-05, checkout `864be8d`): an INBOX of 112,894 messages, 2,049 of them in the 30-day window; login 0.7 s, `SEARCH` 1.1 s.
+
+| Read | Before (every read fetches the window) | After (incremental) |
+|------|----------------------------------------|---------------------|
+| First, default 120 s limit | `stale`, nothing kept | `stale`, the newest messages kept, the next read continues |
+| First, limit 1800 s | 213 s, `current`, `skipped_items` 0 | to be measured |
+| Second, nothing changed | 210 s | to be measured (target: well under 30 s) |
+
+The "after" column is the operator's measurement on the gate (step 6 below); the stand-in tests show what the read asks the server for (no text, flags-only fetches), not how long iCloud takes to answer it.
+
 ## Acceptance on the real iCloud mailbox (operator-only)
 
 Run once at merge, **in an isolated gate: a scratch database, another port, and a checkout of your own**, with the real account. If the account cannot be set up, record the source as `blocked` with the reason.
@@ -52,3 +84,4 @@ Run once at merge, **in an isolated gate: a scratch database, another port, and 
 3. Send yourself a mail and call `list_items` again: it appears, `unread`.
 4. Note which messages are unread in the Mail app, call `list_items`, `count_items` and `group_items` several times, and confirm **every message that was unread is still unread**.
 5. Confirm that `read_only_enforcement` is `gateway`.
+6. Time the incremental read (GLB-1.53): call `list_items` until the account is `current` (with the default limit a large inbox takes several calls, each `stale` one keeping what it fetched), then time one more call with nothing changed, and one after marking a message read in the Mail app (it shows `read`). Record the seconds in "Measured on iCloud". The second call should be well under 30 s.

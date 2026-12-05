@@ -20,7 +20,7 @@ from glovebox.access import Access, Account
 from glovebox.classification import QuarantinedClassifier
 from glovebox.classifier_config import ClassifierConfig
 from glovebox.credentials import CredentialsError
-from glovebox.sources import CALENDAR_KINDS, SourceError, SourceMailbox
+from glovebox.sources import CALENDAR_KINDS, SourceError, SourceIncomplete, SourceMailbox
 from glovebox.store import PreparedItem, Store, WaitingItem
 
 logger = logging.getLogger(__name__)
@@ -176,6 +176,10 @@ class BackgroundClassifier:
             now = self._clock()
             try:
                 mailbox = self._fetch(account, now)
+            except SourceIncomplete as incomplete:
+                # A source too large to read in one go still hands over the newest items'
+                # text: the pass classifies those, and the next one fetches the rest.
+                mailbox = incomplete.mailbox
             except (CredentialsError, SourceError):
                 logger.warning("account %s background fetch failed", account.name)
                 return None

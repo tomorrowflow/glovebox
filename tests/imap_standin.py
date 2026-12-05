@@ -298,6 +298,14 @@ class ImapStandIn:
         self.scheme = "imap"
         self.commands: list[str] = []
         self.fetches: list[str] = []  # the data items of every fetch, as sent
+        self.requests: list[tuple[list[int], str]] = []  # the UIDs and data items of every fetch
+        self.uidvalidity = UIDVALIDITY
+        # Drop the connection at the next text request of at most `cut_texts_up_to` messages once
+        # `cut_texts_after` of them have been served (None: never), which ends a read after a
+        # known number of fetches whatever the speed of the machine.
+        self.cut_texts_after: int | None = None
+        self.cut_texts_up_to = 1_000_000
+        self.texts_served = 0
         self.connections = 0
         self.fetch_delay = 0.0  # seconds every fetch takes to be answered
         self.released = threading.Event()  # set when the test is over: ends stalls at once
@@ -392,7 +400,7 @@ class Handler(socketserver.StreamRequestHandler):
                 self.send(
                     b"* %d EXISTS" % len(standin.mails),
                     b"* FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)",
-                    b"* OK [UIDVALIDITY %d] ok" % UIDVALIDITY,
+                    b"* OK [UIDVALIDITY %d] ok" % standin.uidvalidity,
                     b"* OK [UIDNEXT %d] ok" % (max((m.uid for m in standin.mails), default=0) + 1),
                     b"%s OK [%s] %s done " % (tag.encode(), mode, verb.encode()) + NOISE,
                 )
@@ -430,8 +438,21 @@ class Handler(socketserver.StreamRequestHandler):
         numbers, _, wanted = arguments.partition(" ")
         items = fetch_items(wanted)
         standin.fetches.append(" ".join(items))
+        asked = [m.uid for m in uid_set(numbers, standin.mails)]
+        standin.requests.append((asked, " ".join(items)))
         if standin.fault == "fetch_drop":
             return True
+        if (
+            standin.cut_texts_after is not None
+            and any(BODY_ITEM.match(item) for item in items)
+            and len(asked) <= standin.cut_texts_up_to
+        ):
+            # The read is cut off here, at a known point and not by a clock: the connection
+            # goes as the time limit's does, and the next read has the same number to be served.
+            if standin.texts_served >= standin.cut_texts_after:
+                standin.texts_served = 0
+                return True
+            standin.texts_served += 1
         if standin.fault == "text_drop" and any(BODY_ITEM.match(item) for item in items):
             return True  # the metadata is answered, the text is where the connection dies
         if standin.fault == "stall":

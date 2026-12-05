@@ -782,7 +782,8 @@ def test_a_read_over_tls_checks_the_servers_certificate(
         monkeypatch.setenv("SSL_CERT_FILE", str(certificate[0]))  # now the default store has it
         found = imapmail.read_inbox(location, login, WINDOW_START)
 
-    assert len(found.messages) == 5 and found.skipped == 0
+    # The fifth message, the server's for the day but older than the window, is left out.
+    assert len(found.messages) == 4 and found.skipped == 0
     assert set(standin.commands) <= READ_COMMANDS
 
 
@@ -945,7 +946,7 @@ def test_a_connection_that_never_gets_set_up_is_cut_off_at_the_time_limit(
         standin.fault = None
         if scheme == "imap":  # the plain stand-in cannot answer a TLS handshake
             recovered = imapmail.read_inbox(location, login, WINDOW_START)
-            assert len(recovered.messages) == 5
+            assert len(recovered.messages) == 4
 
     assert elapsed < 5
 
