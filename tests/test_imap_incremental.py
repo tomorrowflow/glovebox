@@ -1,7 +1,7 @@
 """Acceptance tests of the incremental IMAP read (GLB-1.53).
 
 A read fetches the text only of the messages the gate has not stored yet and refreshes the
-read state of the others with one `FLAGS` fetch. Everything is observed through tool calls from
+read state of the others with flags-only fetches. Everything is observed through tool calls from
 a real client; the IMAP stand-in records what it was asked, by UID. Most tests turn the
 classifier off: with a classifier to ask, the background classifier reads the source too.
 """

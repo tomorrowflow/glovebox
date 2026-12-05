@@ -9,7 +9,7 @@ and nowhere else. Recipients, names, filenames, MIME parameters and every other 
 never read out of the message (ADR 0004). Nothing is copied: the mail is read where it is.
 
 A read is incremental. The caller says which messages of the window it already holds (`known`,
-by UIDVALIDITY and UID): only their `FLAGS` are fetched again, in one command, and the text of
+by UIDVALIDITY and UID): only their `FLAGS` are fetched again, a thousand UIDs to a command, and the text of
 the others is fetched, newest first. A message does not change once it is delivered, so what
 the gate stored of a known one stays true except its read state. A read that fails after it has
 fetched some messages hands them on (`IncompleteRead`), so that a first read of a mailbox too
@@ -417,7 +417,7 @@ def read_inbox(
     """The inbox window: messages received on or after `since` (UTC), to the minute.
 
     A message whose key is among those `known` says it holds is not fetched: only its read
-    state is, with the others of the window in one `FLAGS` fetch (`InboxRead.refreshed`). A key
+    state is, with the others of the window in flags-only fetches (`InboxRead.refreshed`). A key
     is the UIDVALIDITY and the UID, so that a renumbered mailbox has no known message. The rest
     are fetched in full, newest first.
 
@@ -503,7 +503,7 @@ class Session:
         return sorted(found)
 
     def flags(self, uids: Sequence[int]) -> dict[int, bool]:
-        """Whether each message the server answered for is read: one fetch of the flags and
+        """Whether each message the server answered for is read: a fetch of the flags and
         nothing else."""
         found: dict[int, dict[bytes, Any]] = self._client.fetch(uids, FLAG_ITEMS)
         return {uid: _is_read(data) for uid, data in found.items()}
