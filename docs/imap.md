@@ -73,7 +73,7 @@ The isolated acceptance gate on the Mac mini (GLB-1.39, 2026-12-05, checkout `86
 | First, limit 1800 s | 213 s, `current`, `skipped_items` 0 | to be measured |
 | Second, nothing changed | 210 s | to be measured (target: well under 30 s) |
 
-The "after" column is the operator's measurement on the gate (step 6 below); the stand-in tests show what the read asks the server for (no text, only flags-only fetches), not how long iCloud takes to answer it.
+The "after" column is the operator's measurement on the gate (step 6 below); the stand-in tests show what the read asks the server for (no text, flags-only fetches), not how long iCloud takes to answer it.
 
 ## Acceptance on the real iCloud mailbox (operator-only)
 
