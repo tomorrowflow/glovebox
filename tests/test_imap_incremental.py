@@ -11,6 +11,7 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from mcp import Client
 
@@ -234,3 +235,53 @@ async def test_the_classifier_is_given_the_text_of_the_items_that_wait_and_of_no
     # The read fetches the new message, and so does the classifier, for the one item waiting.
     assert text_fetches(standin, asked) == [4, 4]
     assert [item["classification_status"] for item in second["items"]] == ["classified"] * 4
+
+
+@pytest.mark.anyio
+async def test_a_change_of_classifier_configuration_does_not_make_the_stored_messages_new(
+    start_gate: GateStarter, tmp_path: Path, classifier_off: dict[str, str]
+) -> None:
+    """The messages stay known: only the classifier, which needs the text to classify them
+    again, fetches it, and a read does not."""
+    setup = Setup(tmp_path)
+    setup.rule("Body", GOOD)
+    with imap_serving(inbox()) as standin:
+        with serving(start_gate, tmp_path, standin, classifier_off) as gate:
+            async with agent_client(gate) as client:
+                first = await read(client)
+        asked = len(standin.requests)
+        with start_gate(  # the same database, restarted with another classifier configuration
+            accounts={ACCOUNT: standin.url}, kinds={ACCOUNT: "imap"}, extra_env=setup.env()
+        ) as gate:
+            async with agent_client(gate) as client:
+                second = await read(client)
+
+    assert [item["classification_status"] for item in first["items"]] == ["unavailable"] * 3
+    assert [item["classification_status"] for item in second["items"]] == ["classified"] * 3
+    assert text_fetches(standin, asked) == [1, 2, 3]  # once, by the classifier
+    assert [item["item_handle"] for item in second["items"]] == [
+        item["item_handle"] for item in first["items"]
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_mailbox_too_large_for_one_read_is_classified_over_several(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """The classifier's own fetch of the text that waits runs out of time too, and keeps what
+    it got: it is never stuck at the same newest messages."""
+    setup = Setup(tmp_path)
+    setup.rule("Body", GOOD)
+    with imap_serving(inbox(250)) as standin:
+        standin.fetch_delay = 0.2
+        env = {**setup.env(), DEADLINE_VAR: "1"}
+        with serving(start_gate, tmp_path, standin, env) as gate:
+            async with agent_client(gate) as client:
+                for _ in range(40):
+                    answer = await call_at_once(client, COUNT_TOOL, classification_status="pending")
+                    if answer["error"] == "none" and answer["count"] == "0":
+                        break
+                    await anyio.sleep(0.5)
+                listing = await call_at_once(client, COUNT_TOOL, classification_status="classified")
+
+    assert listing["count"] == "250"

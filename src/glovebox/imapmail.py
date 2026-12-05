@@ -151,7 +151,7 @@ class Fetched:
     """One batch as the server answered it."""
 
     found: dict[int, tuple[dict[bytes, Any], Any]]  # by UID: the metadata and the raw bytes
-    before: int  # messages answered for that were received before the window, and are left out
+    too_old: int  # messages answered for that were received before the window, and are left out
 
 
 class IncompleteRead(MailboxError):
@@ -427,19 +427,22 @@ def read_inbox(
         raise _outage(failure, budget, kept) from None
 
 
-def _outage(failure: Exception, budget: Budget, kept: "_Kept") -> MailboxError:
+def _outage(failure: Exception, budget: Budget, kept: _Kept) -> MailboxError:
     """What a failed read raises. Anything but a MailboxError is the edge of the library and
     of a server: a refused or dropped connection, a timeout, a TLS failure, a response the
     library cannot parse, a structure that is nested too deeply. All are an unreadable source,
     and none may say anything more."""
-    if kept.messages:
-        return IncompleteRead(kept.read())
+    outage: MailboxError
     if isinstance(failure, MailboxError):
-        return failure
-    if isinstance(failure, LoginError):
+        outage = failure
+    elif isinstance(failure, LoginError):
         # A login cut off by the time limit is a stall, not a refusal.
-        return MailboxError() if budget.spent() else MailboxBlocked()
-    return MailboxError()
+        outage = MailboxError() if budget.spent() else MailboxBlocked()
+    else:
+        outage = MailboxError()
+    if kept.messages and not isinstance(outage, MailboxBlocked):
+        return IncompleteRead(kept.read())
+    return outage
 
 
 class Session:
@@ -498,7 +501,7 @@ class Session:
         found: dict[int, dict[bytes, Any]] = self._client.fetch(uids, FLAG_ITEMS)
         return {uid: _is_read(data) for uid, data in found.items()}
 
-    def fetch(self, uids: Sequence[int], since: datetime) -> "Fetched":
+    def fetch(self, uids: Sequence[int], since: datetime) -> Fetched:
         """For each message the server answered for: its flags, received time and structure,
         and its raw bytes (None if the answer held none). A message received before `since`
         is only counted, and its text is not asked for.
@@ -515,7 +518,7 @@ class Session:
         ranged = [uid for uid in found if uid not in whole]
         raw = {**self._texts(whole, whole=True), **self._texts(ranged, whole=False)}
         messages = {uid: (data, raw.get(uid)) for uid, data in found.items()}
-        return Fetched(messages, before=len(answered) - len(found))
+        return Fetched(messages, too_old=len(answered) - len(found))
 
     def _texts(self, uids: Sequence[int], whole: bool) -> dict[int, Any]:
         if not uids:
@@ -617,7 +620,7 @@ def _fetch(
         return found, unreadable
     messages: list[InboxMessage] = []
     # Asked for, and neither answered nor left out for its time.
-    unreadable = len(uids) - len(fetched.found) - fetched.before
+    unreadable = len(uids) - len(fetched.found) - fetched.too_old
     for uid, (data, raw) in fetched.found.items():
         message = _message(f"{session.validity}:{uid}", data, raw)
         if message is None:

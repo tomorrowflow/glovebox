@@ -92,7 +92,9 @@ STATUSES = get_args(ClassificationStatus)
 ITEM_COLUMN_COUNT = 21  # the columns of the items table, in the order it declares them
 # The values one statement is given for an `in (...)`, well below any limit.
 SQL_VARIABLES = 500
-# `classification_status` in the rows `commit_mailbox` reads of the stored items.
+# `config_digest` and `classification_status` in the rows `commit_mailbox` reads of the stored
+# items.
+CONFIG_COLUMN = 2
 STATUS_COLUMN = 12
 
 # Where an item's labels are read from, at every call: the operator's labels are tables of
@@ -250,11 +252,27 @@ class Store:
                 [(status, handle, account) for handle, status in prepared.refreshed.items()],
             )
             database.execute("delete from items where received < ?", (window_start,))
-            waiting = int(
+            # A held item whose classification was made under another configuration is
+            # classified again, as any item is at a read: it waits, and its text is fetched by
+            # the background classifier.
+            stale = [
+                handle
+                for handle in prepared.refreshed
+                if handle in stored and stored[handle][CONFIG_COLUMN] != config_digest
+            ]
+            database.executemany(
+                "update items set topic = ?, reply_needed = ?, action_requested = ?,"
+                " deadline = ?, item_kind = ?, urgency = ?, amount = ?, currency = ?,"
+                " proposed_times = ?, classification_status = ?, config_digest = ?"
+                " where item_handle = ?",
+                [(*_classification_values(unanswered), config_digest, handle) for handle in stale],
+            )
+            waiting = len(stale) if unanswered.status == "pending" else 0
+            waiting += int(
                 sum(
                     stored[handle][STATUS_COLUMN] == "pending"
                     for handle in prepared.refreshed
-                    if handle in stored
+                    if handle in stored and handle not in stale
                 )
             )
             for prepared_item in prepared.items:
@@ -279,16 +297,7 @@ class Store:
                         minute(item.received),
                         item.read_status,
                         int(item.has_attachments),
-                        classification.topic,
-                        classification.reply_needed,
-                        classification.action_requested,
-                        classification.deadline,
-                        classification.item_kind,
-                        classification.urgency,
-                        classification.amount,
-                        classification.currency,
-                        _encode_times(classification.proposed_times),
-                        classification.status,
+                        *_classification_values(classification),
                         prepared_item.content_digest,
                         config_digest,
                         contact_digest(key, _contact_identity_of(item)),
@@ -312,31 +321,33 @@ class Store:
         *,
         answered: bool = False,
     ) -> set[str]:
-        """The upstream IDs among `upstream_ids` that the account has a stored item for, whose
-        classification stands under `config_digest`: what a source need not hand over again
-        but for the read status. With `answered`, only those whose classification is made: an
-        item that waits for the classifier is one whose text is still needed (ADR 0002)."""
+        """The upstream IDs among `upstream_ids` that the account has a stored item for: what a
+        source need not hand over again but for the read status. With `answered`, only those
+        whose classification is made under `config_digest`: an item that waits for the
+        classifier, or is to be classified again under another configuration, is one whose text
+        is still needed (ADR 0002)."""
         with self._reader() as database:
             handles = _item_handles(
                 database, _meta_key(database, "handle_key"), account, upstream_ids
             )
             by_handle = {handle: upstream for upstream, handle in handles.items()}
             wanted = list(by_handle)
-            current: set[str] = set()
+            held: set[str] = set()
             for start in range(0, len(wanted), SQL_VARIABLES):
                 chunk = wanted[start : start + SQL_VARIABLES]
                 rows = database.execute(
-                    "select item_handle from items where account_handle = ? and config_digest = ?"
+                    "select item_handle from items where account_handle = ?"
                     + (
+                        " and config_digest = ?"
                         " and classification_status not in ('pending', 'unavailable')"
                         if answered
                         else ""
                     )
                     + f" and item_handle in ({', '.join('?' * len(chunk))})",
-                    (account, config_digest, *chunk),
+                    (account, *((config_digest,) if answered else ()), *chunk),
                 )
-                current.update(by_handle[row[0]] for row in rows)
-        return current
+                held.update(by_handle[row[0]] for row in rows)
+        return held
 
     def waiting_items(self, account: str, config_digest: str) -> list[WaitingItem]:
         """The account's stored items that have no answer under the current classifier
@@ -768,6 +779,22 @@ def _stored_classification(
         currency,
         _decode_times(proposed_times),
         status,
+    )
+
+
+def _classification_values(classification: Classification) -> tuple[object, ...]:
+    """A classification as the columns of `SEMANTIC_COLUMNS` hold it, in their order."""
+    return (
+        classification.topic,
+        classification.reply_needed,
+        classification.action_requested,
+        classification.deadline,
+        classification.item_kind,
+        classification.urgency,
+        classification.amount,
+        classification.currency,
+        _encode_times(classification.proposed_times),
+        classification.status,
     )
 
 
