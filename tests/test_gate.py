@@ -26,7 +26,15 @@ from mcp import Client, types
 from mcp.shared.exceptions import MCPError
 
 from glovebox.tool import SPECS
-from tests.client import ALL_TOOLS, COUNT_TOOL, GROUP_TOOL, LIST_TOOL, READ_TOOLS, agent_client
+from tests.client import (
+    ALL_TOOLS,
+    COUNT_TOOL,
+    GROUP_TOOL,
+    LIST_TOOL,
+    READ_TOOLS,
+    agent_client,
+    until_classified,
+)
 from tests.conftest import GateStarter, RunningGate
 from tests.hostile import (
     CORPUS,
@@ -123,7 +131,9 @@ def without_unsynced_account(structured: dict[str, Any] | None) -> dict[str, Any
 
 
 async def read_items(gate: RunningGate) -> list[dict[str, object]]:
+    """The items of one read, once the background classifier has been through them."""
     async with agent_client(gate) as client:
+        await until_classified(client)
         result = await client.call_tool(LIST_TOOL)
     assert result.is_error is False
     return result_items(result)

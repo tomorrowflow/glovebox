@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from mcp import Client
 
-from tests.client import COUNT_TOOL, GROUP_TOOL, LIST_TOOL, agent_client
+from tests.client import COUNT_TOOL, GROUP_TOOL, LIST_TOOL, agent_client, until_classified
 from tests.conftest import GateStarter, RunningGate
 from tests.hostile import CORPUS, assert_no_corpus, hostile_mail_fixture, observe_gate
 from tests.test_gate import MINUTE, write_fixture
@@ -99,7 +99,21 @@ LABELS = {received: label for label, received in RECEIVED.items()}
 
 
 async def call(client: Client, tool: str, **arguments: object) -> dict[str, Any]:
-    """One tool call; whatever it returns has the shape of a fixed result."""
+    """One tool call; whatever it returns has the shape of a fixed result.
+
+    A read answers at once, with `pending` for the items the background classifier has not
+    reached. Most tests are about something else, so a list that holds such items is read
+    again once the classifier is through; `call_at_once` is the call itself.
+    """
+    structured = await call_at_once(client, tool, **arguments)
+    items = structured.get("items", [])
+    if any(item["classification_status"] == "pending" for item in items):
+        await until_classified(client)
+        structured = await call_at_once(client, tool, **arguments)
+    return structured
+
+
+async def call_at_once(client: Client, tool: str, **arguments: object) -> dict[str, Any]:
     result = await client.call_tool(tool, arguments)
     assert result.content == []
     structured = result.structured_content

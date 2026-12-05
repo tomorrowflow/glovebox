@@ -25,8 +25,9 @@ from glovebox.access import (
     Grant,
 )
 from glovebox.availability import look_ahead_range, overlapping, windows
+from glovebox.background import BackgroundClassifier
 from glovebox.calendars import open_calendar
-from glovebox.classification import QuarantinedClassifier
+from glovebox.classification import PENDING, UNAVAILABLE, QuarantinedClassifier
 from glovebox.classifier_config import ClassifierConfig
 from glovebox.credentials import CredentialsError
 from glovebox.formats import LOOK_AHEAD_DAYS
@@ -63,6 +64,7 @@ from glovebox.sources import (
     CALENDAR_KINDS,
     SourceBlocked,
     SourceError,
+    SourceMailbox,
     SyncStatus,
     open_source,
 )
@@ -270,6 +272,32 @@ class ReadTool:
         self._topic_ids = [topic.id for topic in config.topics]
         self._config = config
         self._sync = threading.Lock()
+        self._background = BackgroundClassifier(
+            store,
+            access,
+            clock,
+            classifier_for,
+            config,
+            self._fetch_mailbox,
+            self._sync,
+        )
+
+    def start_background(self) -> None:
+        """Start the classifier that works on the items a read left `pending`."""
+        self._background.start()
+
+    def stop_background(self) -> None:
+        self._background.stop()
+
+    def _fetch_mailbox(self, account: Account, now: datetime) -> SourceMailbox:
+        return open_source(
+            account.kind,
+            account.source,
+            account.credentials,
+            self._imessage_max_silence,
+            self._mailbox_read_deadline,
+            self._whatsapp_max_silence,
+        ).fetch(window_start(now), now)
 
     async def definitions(self, principal: str | None) -> list[types.Tool]:
         """The tools the caller's token may use, and no others."""
@@ -351,31 +379,24 @@ class ReadTool:
         with self._sync:
             now = self._clock()
             fetched, failed = self._read_accounts(
-                selected,
-                lambda account: open_source(
-                    account.kind,
-                    account.source,
-                    account.credentials,
-                    self._imessage_max_silence,
-                    self._mailbox_read_deadline,
-                    self._whatsapp_max_silence,
-                ).fetch(window_start(now), now),
+                selected, lambda account: self._fetch_mailbox(account, now)
             )
+            waiting = 0
             for account, mailbox in fetched:
-                # Each item is classified on its own, outside any database transaction;
-                # one that is unchanged since its last classification is not classified
-                # again. The account's own inference settings are part of what a stored
-                # classification depends on, and decide which backend answers for it.
+                # A read never classifies: an item keeps what is stored for its text and the
+                # account's classifier configuration (its own inference settings are part of
+                # it), and any other is `pending` until the background classifier has been
+                # to it. Without a classifier to ask, the answer is known: `unavailable`.
                 config_digest = self._config.digest(account.name)
-                classifier = self._classifier_for(account.name)
-                prepared = self._store.prepare_mailbox(account.handle, mailbox, now, config_digest)
-                classifications = [
-                    item.cached or classifier.classify(item.item.text, now)
-                    for item in prepared.items
-                ]
-                self._store.commit_mailbox(
-                    account.kind, prepared, classifications, config_digest, now
+                answers = self._classifier_for(account.name).answers
+                prepared = self._store.prepare_mailbox(account.handle, mailbox, now)
+                waiting += self._store.commit_mailbox(
+                    account.kind, prepared, config_digest, now, PENDING if answers else UNAVAILABLE
                 )
+            if waiting:
+                # Once every account of the read is stored, so that the newest item of all of
+                # them is the first one classified.
+                self._background.wake()
             for account, status in failed:
                 self._store.mark_unsynced(account.handle, account.kind, status)
             handles = [account.handle for account in selected]

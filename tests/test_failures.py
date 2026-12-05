@@ -291,12 +291,14 @@ async def test_an_account_whose_credentials_file_became_open_is_blocked_and_reco
 
 @pytest.mark.anyio
 async def test_one_failing_account_is_named_and_does_not_affect_another_token(
-    start_gate: GateStarter,
+    start_gate: GateStarter, classifier_off: dict[str, str]
 ) -> None:
     with broken_source(small_fixture()) as alice, broken_source(bob_fixture()) as bob:
         accounts = {"alice": alice.url, "bob": bob.url}
         with start_gate(
-            accounts=accounts, tokens={"both": ["alice", "bob"], "a": ["alice"]}
+            accounts=accounts,
+            tokens={"both": ["alice", "bob"], "a": ["alice"]},
+            extra_env=classifier_off,
         ) as gate:
             async with agent_client(gate, token=gate.tokens["both"]) as both:
                 well = await call(both, COUNT_TOOL)

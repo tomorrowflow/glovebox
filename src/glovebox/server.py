@@ -9,8 +9,10 @@ by accident.
 """
 
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from importlib.metadata import version
+from typing import Any
 
 from mcp import types
 from mcp.server import Server, ServerRequestContext
@@ -114,6 +116,22 @@ def transport_security(allowed_hosts: Sequence[str]) -> TransportSecuritySetting
     )
 
 
+def serve_with_background_classifier(app: Starlette, tool: ReadTool) -> None:
+    """Run the background classifier for as long as the app serves, inside its lifespan."""
+    serving = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(scope: Starlette) -> AsyncIterator[Any]:
+        tool.start_background()
+        try:
+            async with serving(scope) as state:
+                yield state
+        finally:
+            tool.stop_background()
+
+    app.router.lifespan_context = lifespan
+
+
 def create_app(settings: Settings | None = None) -> Starlette:
     settings = settings or Settings.from_env(os.environ)
     configured = load_classifier_config(settings.classifier_config)
@@ -135,5 +153,6 @@ def create_app(settings: Settings | None = None) -> Starlette:
     app = create_server(tool).streamable_http_app(
         transport_security=transport_security(settings.allowed_hosts)
     )
+    serve_with_background_classifier(app, tool)
     app.add_middleware(AgentTokenMiddleware, access=access)
     return app

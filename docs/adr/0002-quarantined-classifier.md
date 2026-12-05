@@ -17,6 +17,7 @@ Mail triage needs judgments that deterministic parsing cannot make: topic, reply
 - No summaries, quotations, generated topic names or explanations cross the gate.
 - Semantic fields are untrusted judgments and never authorize an action. Injection can steer the classifier within the allowed vocabulary (ADR 0001, non-claim a).
 - Classifications are cached until the item's content or the operator configuration changes.
+- A read never waits for the classifier. An item with no classification for its text under the current configuration (new, changed, or stale after a change of the topic list or of inference settings) is served at once with the semantic fields `unknown` and the classification status `pending`, a closed value of its own: `pending` says nobody has asked yet, `unavailable` that the classifier was asked and could not answer, or is off. A background worker in the gate process classifies what is pending, newest first across all accounts and one item at a time, and stores each result as it is made, so a restart loses at most one item. It re-fetches the text from the source (ADR 0004) and nothing new crosses the gate: the inputs, the outputs and the validation are the same (`docs/inference.md`).
 
 Inference is local by default. External inference requires explicit per-account operator configuration, especially for work mail, and there is no automatic cloud fallback. Classifier inputs and raw classifier outputs are excluded from logs.
 
@@ -38,4 +39,5 @@ The classifier can be two quarantined models with one owner per field, chosen by
 ## Consequences
 
 - Local inference has resource costs on the gateway host; the spec acknowledges them without prescribing hardware.
+- Classification takes as long as the model takes per item, however many items there are (about two hours for the first pass over production's 30-day windows at 9 seconds an item). An agent reads `pending` and `classification_status` as what they are: the classification is not there yet, and a filter on a semantic field does not match an item until it is.
 - Classification quality is a separate concern from text isolation and is tested separately (ADR 0006).

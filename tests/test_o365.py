@@ -197,14 +197,17 @@ async def test_a_message_received_after_the_first_read_shows_up_on_the_next(
 
 @pytest.mark.anyio
 async def test_every_page_of_a_large_window_is_read(
-    start_gate: GateStarter, microsoft: Microsoft, signed_in: Path
+    start_gate: GateStarter,
+    microsoft: Microsoft,
+    signed_in: Path,
+    classifier_off: dict[str, str],
 ) -> None:
     microsoft.page_size = 7
     microsoft.messages = [
         graph_message(f"m{index}", f"bob@{WORK}", f"2026-01-05T08:{index:02d}:00Z")
         for index in range(30)
     ]
-    with work_gate(start_gate, microsoft) as gate:
+    with work_gate(start_gate, microsoft, extra_env=classifier_off) as gate:
         async with agent_client(gate) as client:
             count = await call(client, COUNT_TOOL)
 
@@ -258,10 +261,13 @@ async def test_the_account_reports_that_read_only_is_enforced_by_the_provider(
 
 @pytest.mark.anyio
 async def test_the_gate_asks_only_for_read_permission_and_only_ever_reads(
-    start_gate: GateStarter, microsoft: Microsoft, signed_in: Path
+    start_gate: GateStarter,
+    microsoft: Microsoft,
+    signed_in: Path,
+    classifier_off: dict[str, str],
 ) -> None:
     unread = [m["isRead"] for m in microsoft.messages]
-    with work_gate(start_gate, microsoft) as gate:
+    with work_gate(start_gate, microsoft, extra_env=classifier_off) as gate:
         async with agent_client(gate) as client:
             tools = (await client.list_tools()).tools
             await call(client, ACCOUNTS_TOOL)
@@ -333,11 +339,14 @@ async def test_a_token_with_other_read_permissions_is_used(
 
 @pytest.mark.anyio
 async def test_a_cached_access_token_is_reused_while_it_lasts(
-    start_gate: GateStarter, microsoft: Microsoft, tmp_path: Path
+    start_gate: GateStarter,
+    microsoft: Microsoft,
+    tmp_path: Path,
+    classifier_off: dict[str, str],
 ) -> None:
     microsoft.expires_in = 3600
     add_account(tmp_path, microsoft, sign_in(microsoft, tmp_path))
-    with work_gate(start_gate, microsoft) as gate:
+    with work_gate(start_gate, microsoft, extra_env=classifier_off) as gate:
         async with agent_client(gate) as client:
             await call(client, COUNT_TOOL)
             await call(client, COUNT_TOOL)
@@ -349,9 +358,12 @@ async def test_a_cached_access_token_is_reused_while_it_lasts(
 
 @pytest.mark.anyio
 async def test_a_rotated_refresh_token_is_saved_so_the_login_outlives_the_old_one(
-    start_gate: GateStarter, microsoft: Microsoft, signed_in: Path
+    start_gate: GateStarter,
+    microsoft: Microsoft,
+    signed_in: Path,
+    classifier_off: dict[str, str],
 ) -> None:
-    with work_gate(start_gate, microsoft) as gate:
+    with work_gate(start_gate, microsoft, extra_env=classifier_off) as gate:
         async with agent_client(gate) as client:
             counts = [(await call(client, COUNT_TOOL))["count"] for _ in range(3)]
 
@@ -395,13 +407,21 @@ async def test_tokens_reach_no_channel_log_or_database(
     ["consent_withdrawn", "interaction_required", "consent_required", "unauthorized_client"],
 )
 async def test_missing_or_withdrawn_consent_blocks_the_account_and_no_other(
-    start_gate: GateStarter, microsoft: Microsoft, signed_in: Path, tmp_path: Path, fault: str
+    start_gate: GateStarter,
+    microsoft: Microsoft,
+    signed_in: Path,
+    tmp_path: Path,
+    classifier_off: dict[str, str],
+    fault: str,
 ) -> None:
     other = write_fixture(tmp_path / "other.json", small_fixture())
     accounts: dict[str, Path | str] = {"work": microsoft.graph, "home": other}
     kinds = {"work": O365}
     with start_gate(
-        accounts=accounts, kinds=kinds, tokens={"both": ["work", "home"], "home": ["home"]}
+        accounts=accounts,
+        kinds=kinds,
+        tokens={"both": ["work", "home"], "home": ["home"]},
+        extra_env=classifier_off,
     ) as gate:
         async with agent_client(gate, gate.tokens["both"]) as both:
             well = await call(both, COUNT_TOOL)

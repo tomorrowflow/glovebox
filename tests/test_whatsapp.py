@@ -133,10 +133,12 @@ async def test_messages_are_mapped_to_the_messenger_item_fields(start_gate: Gate
 
 @pytest.mark.anyio
 async def test_the_gate_only_ever_reads_the_bridge_with_get_and_has_no_pairing_tool(
-    start_gate: GateStarter,
+    start_gate: GateStarter, classifier_off: dict[str, str]
 ) -> None:
     with bridge_serving(triage()) as bridge:
-        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": WHATSAPP}) as gate:
+        with start_gate(
+            accounts={"chat": bridge.url}, kinds={"chat": WHATSAPP}, extra_env=classifier_off
+        ) as gate:
             async with agent_client(gate) as client:
                 tools = (await client.list_tools()).tools
                 await call(client, ACCOUNTS_TOOL)

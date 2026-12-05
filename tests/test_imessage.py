@@ -257,10 +257,12 @@ async def test_an_account_reports_that_read_only_is_enforced_by_the_gateway(
 
 @pytest.mark.anyio
 async def test_the_gate_only_ever_reads_the_bridge_with_get(
-    start_gate: GateStarter, tmp_path: Path
+    start_gate: GateStarter, classifier_off: dict[str, str]
 ) -> None:
     with bridge_serving(triage()) as bridge:
-        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": IMESSAGE}) as gate:
+        with start_gate(
+            accounts={"chat": bridge.url}, kinds={"chat": IMESSAGE}, extra_env=classifier_off
+        ) as gate:
             async with agent_client(gate) as client:
                 tools = (await client.list_tools()).tools
                 await call(client, ACCOUNTS_TOOL)
@@ -516,9 +518,11 @@ async def test_a_token_reaches_only_the_imessage_accounts_it_covers(
                     for entry in (await call(client, ACCOUNTS_TOOL))["accounts"]
                 ]
                 asked_for_mine = await call(client, LIST_TOOL, account_handle=handle)
+            # No token so far covers `theirs` and reads it, and the background classifier only
+            # goes to an account a read has left items in.
+            theirs_requests = len(theirs.requests)
             async with agent_client(gate, token=gate.tokens["both"]) as client:
                 both = await call(client, COUNT_TOOL)
-        theirs_requests = len(theirs.requests)
 
     assert len(served(only_mine)) == 4
     # Another account's handle selects nothing, exactly as one that does not exist does.
@@ -526,7 +530,7 @@ async def test_a_token_reaches_only_the_imessage_accounts_it_covers(
     assert served(asked_for_mine) == [] and asked_for_mine["accounts"] == []
     assert both["count"] == "5"
     # A token that does not cover an account never causes it to be read.
-    assert theirs_requests == 1  # only the call of the token that covers both
+    assert theirs_requests == 0
 
 
 # --- the hostile corpus through the bridge -------------------------------------------------------

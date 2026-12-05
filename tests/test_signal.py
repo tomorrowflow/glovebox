@@ -154,9 +154,13 @@ async def test_an_account_reports_that_read_only_is_enforced_by_the_gateway(
 
 
 @pytest.mark.anyio
-async def test_the_gate_only_ever_reads_the_bridge_with_get(start_gate: GateStarter) -> None:
+async def test_the_gate_only_ever_reads_the_bridge_with_get(
+    start_gate: GateStarter, classifier_off: dict[str, str]
+) -> None:
     with bridge_serving(chats()) as bridge:
-        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+        with start_gate(
+            accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}, extra_env=classifier_off
+        ) as gate:
             async with agent_client(gate) as client:
                 tools = (await client.list_tools()).tools
                 await call(client, ACCOUNTS_TOOL)

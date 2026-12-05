@@ -102,13 +102,21 @@ SEMANTIC_COLUMNS = (
 
 @dataclass(frozen=True)
 class PreparedItem:
-    """An in-window item with its handle, a keyed digest of its text and, if a classification
-    stored for exactly this text under the current configuration can be reused, that one."""
+    """An in-window item with its handle and a keyed digest of its text."""
 
     item_handle: str
     item: SourceItem
     content_digest: str
-    cached: Classification | None
+
+
+@dataclass(frozen=True)
+class WaitingItem:
+    """A stored item that waits for a classification, with the digest of the text it was
+    stored for: the text to classify is the one with this digest."""
+
+    item_handle: str
+    received: str
+    content_digest: str
 
 
 @dataclass(frozen=True)
@@ -141,15 +149,13 @@ class Store:
             return _meta_key(database, "cursor_key")
 
     def prepare_mailbox(
-        self, account: str, mailbox: SourceMailbox, synced_at: datetime, config_digest: str
+        self, account: str, mailbox: SourceMailbox, synced_at: datetime
     ) -> PreparedMailbox:
-        """Give each in-window item its handle and find which classifications can be reused.
+        """Give each in-window item its handle and a keyed digest of its text.
 
-        Mail outside the rolling window at `synced_at` is not ingested. A stored
-        classification is reusable when the item's text and the classifier configuration
-        (`config_digest`) are what they were when it was made, and it was an answer: an
-        `unavailable` one is tried again. Nothing is changed here but the handle registry.
-        An account the operator removed in the meantime has no items to prepare.
+        Mail outside the rolling window at `synced_at` is not ingested. Nothing is changed
+        here but the handle registry. An account the operator removed in the meantime has
+        no items to prepare.
         """
         window_start, window_end = window(synced_at)
         with self._transaction() as database:
@@ -158,6 +164,45 @@ class Store:
                 return PreparedMailbox(account, [], mailbox.skipped)
             key = _meta_key(database, "handle_key")
             content_key = _meta_key(database, "content_key")
+            items = [
+                PreparedItem(
+                    _handle(database, key, "item", account, item.upstream_id),
+                    item,
+                    _content_digest(content_key, item.text),
+                )
+                for item in mailbox.items
+                if window_start <= minute(item.received) <= window_end
+            ]
+        return PreparedMailbox(account, items, mailbox.skipped)
+
+    def commit_mailbox(
+        self,
+        kind: str,
+        prepared: PreparedMailbox,
+        config_digest: str,
+        synced_at: datetime,
+        unanswered: Classification,
+    ) -> int:
+        """Make the account's stored items match one complete fetch, in one transaction.
+
+        An item keeps the classification stored for exactly its text under the current
+        classifier configuration (`config_digest`), whatever its status: that is the
+        background classifier's work, found again however many reads came between, and a read
+        never makes a classification. Any other item is stored as `unanswered`, which is
+        `pending` for an account that has a classifier to ask. Items of any account that have
+        left the window are dropped. The account is current, or incomplete if the source held
+        items that could not be understood. An account the operator removed in the meantime
+        is not written to.
+
+        Returns how many items now wait for the classifier.
+        """
+        window_start, _ = window(synced_at)
+        account = prepared.account
+        with self._transaction() as database:
+            known = database.execute("select 1 from accounts where handle = ?", (account,))
+            if known.fetchone() is None:
+                return 0
+            key = _meta_key(database, "handle_key")
             stored = {
                 row[0]: row
                 for row in database.execute(
@@ -166,45 +211,20 @@ class Store:
                     (account,),
                 )
             }
-            items: list[PreparedItem] = []
-            for item in mailbox.items:
-                if not window_start <= minute(item.received) <= window_end:
-                    continue
-                handle = _handle(database, key, "item", account, item.upstream_id)
-                digest = _content_digest(content_key, item.text)
-                items.append(
-                    PreparedItem(
-                        handle, item, digest, _reusable(stored.get(handle), digest, config_digest)
-                    )
-                )
-        return PreparedMailbox(account, items, mailbox.skipped)
-
-    def commit_mailbox(
-        self,
-        kind: str,
-        prepared: PreparedMailbox,
-        classifications: Sequence[Classification],
-        config_digest: str,
-        synced_at: datetime,
-    ) -> None:
-        """Make the account's stored items match one complete fetch, in one transaction.
-
-        `classifications` holds one entry per prepared item, in order. Items of any
-        account that have left the window are dropped. The account is current, or
-        incomplete if the source held items that could not be understood. An account the
-        operator removed in the meantime is not written to.
-        """
-        window_start, _ = window(synced_at)
-        account = prepared.account
-        with self._transaction() as database:
-            known = database.execute("select 1 from accounts where handle = ?", (account,))
-            if known.fetchone() is None:
-                return
-            key = _meta_key(database, "handle_key")
             database.execute("delete from items where account_handle = ?", (account,))
             database.execute("delete from items where received < ?", (window_start,))
-            for prepared_item, classification in zip(prepared.items, classifications, strict=True):
+            waiting = 0
+            for prepared_item in prepared.items:
                 item = prepared_item.item
+                classification = (
+                    _stored_classification(
+                        stored.get(prepared_item.item_handle),
+                        prepared_item.content_digest,
+                        config_digest,
+                    )
+                    or unanswered
+                )
+                waiting += classification.status == "pending"
                 database.execute(
                     f"insert or replace into items values ({', '.join('?' * ITEM_COLUMN_COUNT)})",
                     (
@@ -237,6 +257,55 @@ class Store:
                 " (account_handle, source_kind, status, last_sync, skipped)"
                 " values (?, ?, ?, ?, ?)",
                 (account, kind, status, minute(synced_at), prepared.skipped),
+            )
+        return waiting
+
+    def waiting_items(self, account: str, config_digest: str) -> list[WaitingItem]:
+        """The account's stored items that have no answer under the current classifier
+        configuration: not asked yet, not answered, or answered under another configuration.
+        Newest first, the order they are worth classifying in."""
+        with self._reader() as database:
+            rows = database.execute(
+                "select item_handle, received, content_digest from items where account_handle = ?"
+                " and (classification_status in ('pending', 'unavailable') or config_digest != ?)"
+                " order by received desc, item_handle",
+                (account, config_digest),
+            ).fetchall()
+        return [WaitingItem(*row) for row in rows]
+
+    def store_classification(
+        self,
+        item: PreparedItem,
+        config_digest: str,
+        classification: Classification,
+    ) -> None:
+        """Store one item's classification, on its own, so that no one waits for the rest.
+
+        Only the item as it was classified is written to: if a read has since stored another
+        text under the handle, or the item has left the window or the account is gone, the
+        classification answers for something no longer there and is dropped.
+        """
+        with self._transaction() as database:
+            database.execute(
+                "update items set topic = ?, reply_needed = ?, action_requested = ?,"
+                " deadline = ?, item_kind = ?, urgency = ?, amount = ?, currency = ?,"
+                " proposed_times = ?, classification_status = ?, config_digest = ?"
+                " where item_handle = ? and content_digest = ?",
+                (
+                    classification.topic,
+                    classification.reply_needed,
+                    classification.action_requested,
+                    classification.deadline,
+                    classification.item_kind,
+                    classification.urgency,
+                    classification.amount,
+                    classification.currency,
+                    _encode_times(classification.proposed_times),
+                    classification.status,
+                    config_digest,
+                    item.item_handle,
+                    item.content_digest,
+                ),
             )
 
     def commit_calendar(
@@ -599,13 +668,16 @@ def _content_digest(key: bytes, text: str) -> str:
     return hmac.new(key, text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
 
 
-def _reusable(row: Any, content_digest: str, config_digest: str) -> Classification | None:
-    """The classification in a stored item row, if it answers for this text and configuration."""
+def _stored_classification(
+    row: Any, content_digest: str, config_digest: str
+) -> Classification | None:
+    """The classification in a stored item row, if it was made for this text and configuration,
+    whatever its status: `pending` and `unavailable` are kept as they are."""
     if row is None or (row[1], row[2]) != (content_digest, config_digest):
         return None
     topic, reply_needed, action_requested, deadline, item_kind, urgency = row[3:9]
     amount, currency, proposed_times, status = row[9:13]
-    if status not in STATUSES or status == "unavailable":
+    if status not in STATUSES:
         return None
     return Classification(
         topic,

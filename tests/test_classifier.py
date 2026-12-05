@@ -33,7 +33,14 @@ from glovebox.classification import (
 )
 from glovebox.classifier_config import parse_classifier_config
 from glovebox.config import ConfigError
-from tests.client import COUNT_TOOL, GROUP_TOOL, LIST_TOOL, TOPICS_TOOL, agent_client
+from tests.client import (
+    COUNT_TOOL,
+    GROUP_TOOL,
+    LIST_TOOL,
+    TOPICS_TOOL,
+    agent_client,
+    until_classified,
+)
 from tests.conftest import GateStarter, RunningGate, clean_environment, operator
 from tests.hostile import CORPUS, assert_no_corpus, hostile_mail_fixture, observe_gate
 from tests.schema import closed_schema_problems
@@ -169,7 +176,14 @@ async def call(client: Client, tool: str, **arguments: object) -> dict[str, Any]
 
 
 async def list_items(client: Client, **filters: object) -> list[dict[str, Any]]:
-    """Every matching item, oldest first, across the pages."""
+    """Every matching item, oldest first, across the pages, once the background classifier has
+    been through them all."""
+    await until_classified(client)
+    return await list_now(client, **filters)
+
+
+async def list_now(client: Client, **filters: object) -> list[dict[str, Any]]:
+    """Every matching item, oldest first, across the pages, as the read finds them."""
     items: list[dict[str, Any]] = []
     cursor = None
     while True:
@@ -923,7 +937,9 @@ async def test_an_unavailable_classification_is_tried_again_not_cached(
             [down] = await list_items(client)
             [still_down] = await list_items(client)
     assert down["classification_status"] == still_down["classification_status"] == "unavailable"
-    assert len(setup.calls()) == 2
+    # A read asks no one: the second one serves what the first try left, and the item is tried
+    # again by the background classifier after its retry wait (`tests/test_background.py`).
+    assert len(setup.calls()) == 1
 
     setup.rules.clear()
     setup.rule("body", GOOD)

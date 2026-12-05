@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import anyio
 import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
@@ -22,6 +23,22 @@ READ_TOOLS = [LIST_TOOL, COUNT_TOOL, GROUP_TOOL]
 # The tools that read calendar events.
 CALENDAR_TOOLS = [AVAILABILITY_TOOL, EVENTS_TOOL, OVERLAPS_TOOL]
 ALL_TOOLS = [ACCOUNTS_TOOL, *READ_TOOLS, TOPICS_TOOL, *CALENDAR_TOOLS]
+
+
+async def until_classified(client: Client, timeout: float = 20) -> None:
+    """Wait until the background classifier has been through every item the token reads.
+
+    A read answers at once with `pending` for the items it has not classified yet, so a test
+    that looks at what the classifier made reads again until none is pending.
+    """
+    deadline = anyio.current_time() + timeout
+    while True:
+        result = await client.call_tool(COUNT_TOOL, {"classification_status": "pending"})
+        counted = result.structured_content or {}
+        if counted.get("count", "0") == "0":
+            return
+        assert anyio.current_time() < deadline, "items are still pending"
+        await anyio.sleep(0.05)
 
 
 @asynccontextmanager
