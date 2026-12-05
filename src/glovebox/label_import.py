@@ -11,6 +11,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from glovebox.access import Access
 from glovebox.formats import LABEL_RULE, is_label
 from glovebox.labels import (
     PHONE_NUMBER,
@@ -61,9 +62,14 @@ class Plan:
     entries: tuple[Entry, ...]  # by identity
     skipped: tuple[Skipped, ...]  # in the order of the file
 
-    def changes(self) -> list[tuple[str, str]]:
-        """The (identity, label) pairs to write: what is new or relabeled."""
-        return [(entry.identity, entry.label) for entry in self.entries if entry.changed]
+    def selection(self) -> list[tuple[str, tuple[str, ...]]]:
+        """What to write, as `write_labels` takes it: each label with the identities that are
+        new or relabeled under it."""
+        grouped: dict[str, list[str]] = {}
+        for entry in self.entries:
+            if entry.changed:
+                grouped.setdefault(entry.label, []).append(entry.identity)
+        return [(label, tuple(identities)) for label, identities in grouped.items()]
 
     def lines(self) -> list[str]:
         """The plan as the operator reads it: one line per contact, then the skipped entries."""
@@ -79,7 +85,7 @@ def plan_import(cards: Sequence[Card], existing: Mapping[str, str]) -> Plan:
     skipped: list[Skipped] = []
     claims: dict[str, dict[str, list[str]]] = {}  # identity -> label -> the cards that name it
     for number, card in enumerate(cards, start=1):
-        shown_card = f"card {number}" + (f' "{_shown(card.name)}"' if card.name else "")
+        shown_card = f"card {number}" + (f' "{shown(card.name)}"' if card.name else "")
         reason = _card_problem(card)
         if reason is not None:
             skipped.append(Skipped(shown_card, reason))
@@ -87,11 +93,11 @@ def plan_import(cards: Sequence[Card], existing: Mapping[str, str]) -> Plan:
         label = normalized_label(card.name or "")
         if not card.emails and not card.numbers:
             skipped.append(Skipped(shown_card, NOTHING_USABLE))
-        values = [(text, *_address_identity(text)) for text in card.emails]
-        values += [(text, *_number_identity(text)) for text in card.numbers]
+        values = [(text, *address_identity(text)) for text in card.emails]
+        values += [(text, *number_identity(text)) for text in card.numbers]
         for text, identity, problem in values:
             if identity is None:
-                skipped.append(Skipped(shown_card, f"{problem}: {_shown(text)}"))
+                skipped.append(Skipped(shown_card, f"{problem}: {shown(text)}"))
             elif shown_card not in (named := claims.setdefault(identity, {}).setdefault(label, [])):
                 named.append(shown_card)
     entries = []
@@ -108,6 +114,15 @@ def plan_import(cards: Sequence[Card], existing: Mapping[str, str]) -> Plan:
     return Plan(tuple(entries), tuple(skipped))
 
 
+def write_labels(access: Access, selected: Sequence[tuple[str, Sequence[str]]]) -> int:
+    """Label every identity under its label, in one transaction (all or none), and return how
+    many identities were labeled. It is the one write path of `label import` and of
+    `label suggest`; it never removes a label."""
+    pairs = [(identity, label) for label, identities in selected for identity in identities]
+    access.set_contact_labels(pairs)
+    return len(pairs)
+
+
 def _card_problem(card: Card) -> str | None:
     if card.problem is not None:
         return card.problem
@@ -116,7 +131,7 @@ def _card_problem(card: Card) -> str | None:
     return None if is_label(normalized_label(card.name)) else NOT_A_LABEL
 
 
-def _address_identity(text: str) -> tuple[str | None, str]:
+def address_identity(text: str) -> tuple[str | None, str]:
     """The canonical mailbox key `label add` would use for this address, or None and why not."""
     address = _without_scheme(text, "mailto:")
     if address != text.strip():
@@ -127,11 +142,16 @@ def _address_identity(text: str) -> tuple[str | None, str]:
     return identity, ""
 
 
-def _number_identity(text: str) -> tuple[str | None, str]:
+def number_text(text: str) -> str:
+    """The number as written, without a `tel:` URI wrapper (vCard 4.0) and its parameters
+    (`;ext=`), and without the "(0)" that some write after the country code: it is not dialed
+    from abroad and is no part of the key."""
+    return _without_scheme(text, "tel:").split(";", 1)[0].replace("(0)", "")
+
+
+def number_identity(text: str) -> tuple[str | None, str]:
     """The E.164 key the messenger sources use for this number, or None and why not."""
-    # A `tel:` URI (vCard 4.0) may carry parameters (`;ext=`); the "(0)" that some write after
-    # the country code is not dialed from abroad and is no part of the key.
-    number = _without_scheme(text, "tel:").split(";", 1)[0].replace("(0)", "")
+    number = number_text(text)
     if not PHONE_NUMBER.fullmatch(number):
         return None, NOT_A_NUMBER
     if not number.startswith("+"):
@@ -147,7 +167,7 @@ def _without_scheme(text: str, scheme: str) -> str:
     return stripped[len(scheme) :] if stripped.lower().startswith(scheme) else stripped
 
 
-def _shown(text: str) -> str:
+def shown(text: str) -> str:
     """`text` for the operator's terminal: cut short, and with every character that is not
     printable (a control or an escape code from a hostile card) written as an escape."""
     cut = text if len(text) <= SHOWN_NAME_LENGTH else text[:SHOWN_NAME_LENGTH] + "..."

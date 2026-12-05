@@ -1,0 +1,178 @@
+"""`glovebox label suggest`: read the sources, rank the address book, show the plan, and write
+the labels the operator confirms.
+
+The plan goes to the operator's terminal and nowhere else: names, addresses and numbers appear
+only there. The existing labels are read from the gate's database opened read-only, and the
+write goes through `label_import.write_labels`, after an interactive "yes" or `--yes`.
+"""
+
+import shlex
+import sqlite3
+from collections.abc import Callable, Sequence
+from contextlib import closing
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import TextIO
+
+from glovebox.access import Access
+from glovebox.label_import import shown, write_labels
+from glovebox.suggest import imessage, whatsapp
+from glovebox.suggest.config import SourceConfig, load_config
+from glovebox.suggest.events import SourceRead, SuggestError
+from glovebox.suggest.numbers import country_code
+from glovebox.suggest.people import people_of, resolve, with_whatsapp_ids
+from glovebox.suggest.ranking import Ranked, rank
+from glovebox.vcard import Card, parse_cards
+
+DEFAULT_TOP = 100
+MAX_TOP = 250
+READERS: dict[str, Callable[[SourceConfig, datetime], SourceRead]] = {
+    "imessage": imessage.read_events,
+    "whatsapp": whatsapp.read_events,
+}
+
+
+def run(
+    contacts: Path,
+    config_path: Path,
+    *,
+    top: int,
+    region: str | None,
+    yes: bool,
+    now: datetime,
+    out: TextIO,
+    stdin: TextIO,
+) -> int:
+    config = load_config(config_path)
+    if top < 1:
+        raise SuggestError("--top is at least 1")
+    code = country_code(region) if region is not None else None
+    if top > MAX_TOP:
+        print(f"--top is capped at {MAX_TOP}", file=out)
+        top = MAX_TOP
+    cards = _cards_of(contacts)
+    labels = _existing_labels(config.gate_db)
+    window = timedelta(days=365 * config.window_years)
+    reads = [READERS[source.kind](source, now - window) for source in config.sources]
+
+    people, skipped_names = people_of(cards, code)
+    known_ids = frozenset(id_ for read in reads for id_ in read.known_ids)
+    resolution = resolve(with_whatsapp_ids(people, known_ids), labels)
+    ranked, matched = rank(
+        resolution.people, (event for read in reads for event in read.events), now, window
+    )
+    eligible = [entry for entry in ranked if entry.eligible]
+    proposals = [entry for entry in eligible if not entry.person.labeled]
+    chosen = proposals[:top]
+
+    for line in _plan_lines(chosen, proposals, top, [e for e in eligible if e.person.labeled]):
+        print(line, file=out)
+    print("", file=out)
+    counts = [
+        ("cards read", len(cards)),
+        ("cards matched", matched),
+        ("cards skipped (the name is not a valid label)", skipped_names),
+        ("already labeled", f"{resolution.already_labeled} identities"),
+        ("duplicate identities dropped", resolution.duplicates),
+        ("unmatched messenger IDs", sum(read.unmatched for read in reads)),
+    ]
+    for name, count in counts:
+        print(f"{name}: {count}", file=out)
+    for read in reads:
+        print(_source_line(read), file=out)
+    print("", file=out)
+
+    selected = [
+        (entry.person.label, tuple(identity.value for identity in entry.person.new))
+        for entry in chosen
+    ]
+    identities = sum(len(values) for _, values in selected)
+    status = _confirmed_write(config.gate_db, selected, len(chosen), identities, yes, out, stdin)
+    print(f"to delete the address book you exported: rm {shlex.quote(str(contacts))}", file=out)
+    return status
+
+
+def _confirmed_write(
+    gate_db: Path,
+    selected: Sequence[tuple[str, Sequence[str]]],
+    people: int,
+    identities: int,
+    yes: bool,
+    out: TextIO,
+    stdin: TextIO,
+) -> int:
+    if not identities:
+        print("nothing to write", file=out)
+        return 0
+    if not yes:
+        out.write(f"write {identities} label(s) for {people} contact(s)? [y/N] ")
+        out.flush()
+        if stdin.readline().strip().lower() not in ("y", "yes"):
+            print("nothing written", file=out)
+            return 1
+    print(f"wrote {write_labels(Access(gate_db), selected)} label(s)", file=out)
+    return 0
+
+
+def _plan_lines(
+    chosen: Sequence[Ranked], proposals: Sequence[Ranked], top: int, labeled: Sequence[Ranked]
+) -> list[str]:
+    lines = []
+    for position, entry in enumerate(chosen, start=1):
+        fields = [
+            str(position),
+            entry.person.label,
+            f"{entry.score:.2f}",
+            f"{entry.contact_days} contact days",
+            ",".join(entry.channels),
+            f"{len(entry.person.new)} identities",
+        ]
+        rewritten = [shown(i.value) for i in entry.person.new if i.kind == "rewritten"]
+        whatsapp = [shown(i.value) for i in entry.person.new if i.kind == "whatsapp"]
+        if rewritten:
+            fields.append(f"rewritten: {', '.join(rewritten)}")
+        if whatsapp:
+            fields.append(f"whatsapp: {', '.join(whatsapp)}")
+        lines.append("\t".join(fields))
+    if len(proposals) > len(chosen):
+        lines.append(
+            f"cut line: rank {len(chosen)} scores {chosen[-1].score:.2f}; "
+            f"{len(proposals) - len(chosen)} more are eligible, the next scores "
+            f"{proposals[len(chosen)].score:.2f}"
+        )
+    else:
+        lines.append(f"all {len(chosen)} eligible people fit under --top {top}")
+    if labeled:
+        lines += ["", "already labeled, not proposed:"]
+        lines += [f"  {entry.person.label}\t{entry.score:.2f}" for entry in labeled]
+    return lines
+
+
+def _source_line(read: SourceRead) -> str:
+    if not read.events:
+        return f"{read.kind}: 0 events, read in {read.seconds:.1f} s"
+    first = min(event.when for event in read.events).date()
+    last = max(event.when for event in read.events).date()
+    return (
+        f"{read.kind}: {len(read.events)} events, {first} to {last}, read in {read.seconds:.1f} s"
+    )
+
+
+def _cards_of(contacts: Path) -> list[Card]:
+    try:
+        cards = parse_cards(contacts.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError):
+        raise SuggestError("the vCard file cannot be read as a UTF-8 text file") from None
+    if not cards:
+        raise SuggestError("the vCard file holds no vCard")
+    return cards
+
+
+def _existing_labels(gate_db: Path) -> dict[str, str]:
+    """The labels the gate holds, read through a connection that cannot write."""
+    try:
+        with closing(sqlite3.connect(f"{gate_db.absolute().as_uri()}?mode=ro", uri=True)) as db:
+            rows = db.execute("select identity, label from contact_labels").fetchall()
+    except sqlite3.Error:
+        raise SuggestError("the gate database cannot be read: check `gate_db`") from None
+    return {str(identity): str(label) for identity, label in rows}

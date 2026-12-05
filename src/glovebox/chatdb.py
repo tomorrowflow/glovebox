@@ -170,7 +170,7 @@ def read_messages(
     if max_silence is not None:
         # A readable file proves only that it can be opened. Messages that stops syncing
         # leaves it readable, so an account with no sign of life is not `current`.
-        last_activity = _time_of(newest)
+        last_activity = time_of(newest)
         if last_activity is None or now - last_activity > max_silence:
             raise ChatDbSilent
     total = int(rows[0][-1]) if rows else 0
@@ -185,7 +185,7 @@ def read_messages(
 
 def _message_of(row: tuple[object, ...]) -> ChatMessage | None:
     guid, sender, chat, date, is_read, attachments, text, body = row
-    received = _time_of(date)
+    received = time_of(date)
     if (
         not isinstance(guid, str)
         or not guid
@@ -210,7 +210,8 @@ def _message_of(row: tuple[object, ...]) -> ChatMessage | None:
     )
 
 
-def _time_of(date: object) -> datetime | None:
+def time_of(date: object) -> datetime | None:
+    """A UTC time from a message's `date` (nanoseconds or seconds since 2001-01-01)."""
     if not isinstance(date, int | float) or isinstance(date, bool):
         return None
     seconds = date / 1_000_000_000 if date > NANOSECOND_DATES else date

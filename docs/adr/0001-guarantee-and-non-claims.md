@@ -34,6 +34,10 @@ A **live address-book source stays out**: no CardDAV or iCloud account is read b
 
 **Non-claim.** The operator's review of the plan is what makes the labels theirs, so a name the operator does not read before confirming is a name they vouched for. The plan shows every name that will be written; a long address book exported whole is the operator's risk, which the guide advises against (export a group or chosen contacts).
 
+### Addendum: suggesting labels from message metadata (GLB-1.54)
+
+`glovebox label suggest` ([contact-labels guide](../contact-labels.md)) is an offline command of the operator's command line, in its own module (`src/glovebox/suggest/`), with no part in the gate: `server.py`, the source registry and the gate's read path do not change. It reads the **metadata** (who, which direction, when; never text) of the sources named in the operator's own `0600` config file, directly, as an explicit exception to "no new adapters" that holds for this command only and never for the gate. It **proposes** a ranked plan on the operator's terminal and the operator **confirms** (interactively, or with `--yes` after reading it); labels are written through the same path as `label import`, only ever added. Events stay in memory; nothing is logged, cached or written apart from the confirmed labels.
+
 ## Considered Options
 
 - **Claim blanket prompt-injection immunity.** Rejected: no reviewed source establishes it, and schema typing alone cannot prove it.

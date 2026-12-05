@@ -39,3 +39,37 @@ What is skipped, with the reason shown:
 - an address or number that appears in cards with different names (`Mom` and `Dad` sharing a landline): it is labeled for none of them, since either name would be a guess.
 
 An import never removes a label. A contact that is already labeled is shown as `same` or `relabel` and replaced only if you confirm. The write is one transaction: all of it or none.
+
+## Suggesting whom to label from your messages
+
+An address book of 1,500 cards labels far too many people. `glovebox label suggest` proposes the few you actually write to, from the metadata of your own message sources, and writes labels only after you read the plan and confirm it. It is an offline command you start by hand: it is not part of the gate, reads nothing through it and runs on no schedule.
+
+```sh
+glovebox label suggest "~/Documents/glovebox-sidecar/iCloud Contacts.vcf" \
+    --config ~/Documents/glovebox-sidecar/sidecar.json --default-region DE
+```
+
+Options: `--top N` (default 100, at most 250), `--default-region CC` (read a number with no country code as dialed in that region: `DE`, `AT`, `CH`, `NL`, `BE`, `FR`, `GB`) and `--yes` (write after showing the plan, without asking).
+
+**The config file** is JSON that you write, and the command refuses it unless its mode is `0600`:
+
+```json
+{
+  "gate_db": "~/glovebox.db",
+  "window_years": 3,
+  "sources": [
+    {"kind": "imessage", "path": "~/Library/Messages/chat.db"},
+    {"kind": "whatsapp", "path": "~/.wacli/wacli.db"}
+  ]
+}
+```
+
+`gate_db` is the gate's database: it is opened read-only to read the labels that exist, and written only through the write path of `label import`, after you confirm. `window_years` defaults to 3. The sources come only from this file; the gate's accounts are never read. The terminal needs Full Disk Access to read `chat.db`.
+
+**What is read.** For each message, who it went to or came from, which way and when. Never its text, a name, a caption or a file. iMessage: chats with exactly one handle only. WhatsApp: `@s.whatsapp.net` chats only. A group chat never counts, and the events stay in memory for the run.
+
+**How people are ranked.** One person is one card; the events of all its addresses and numbers count together. A *contact day* is a distinct channel and calendar day (UTC) on which you sent the person a message. Each contact day inside the window scores `0.5 ** (age_days / 365)`, so a day a year ago counts half, and the score is their sum. A person is eligible with at least 3 contact days and at least one message received from them in the window. The best `--top` eligible people are proposed.
+
+**Identities.** Addresses and numbers are spelled as `label add` spells them. With `--default-region`, `0170 1234567` becomes `+491701234567` and `0049 …` becomes `+49…`, for matching only; the plan marks every rewritten number and the label is stored under the rewritten one. For each number in international form the WhatsApp ID `<digits>@s.whatsapp.net` is labeled too, but only when that ID occurs in `wacli.db`. WhatsApp chats under an `@lid` or other ID cannot be matched to a number and are only counted as unmatched. An address or number on two cards is dropped from both and counted; one that already has a label is left alone and counted; a person whose identities all have labels is listed as already labeled and not proposed. Labels are only ever added.
+
+**The plan** goes to your terminal only: rank, label, score, contact days, channels, number of identities, rewritten numbers and added WhatsApp IDs, then the score at the cut line, then counts (cards read and matched, already labeled, duplicates dropped, unmatched messenger IDs, and per source the events read, the period they cover and how long the read took). At the end it prints the `rm` line for the vCard; delete it.
