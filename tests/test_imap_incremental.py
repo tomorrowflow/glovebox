@@ -6,6 +6,7 @@ a real client; the IMAP stand-in records what it was asked, by UID. Most tests t
 classifier off: with a classifier to ask, the background classifier reads the source too.
 """
 
+import dataclasses
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -210,6 +211,37 @@ async def test_a_first_read_that_runs_out_of_time_keeps_what_it_fetched_and_the_
     asked = text_fetches(standin)
     assert set(asked[:100]) == set(range(151, 251))
     assert [asked.count(uid) for uid in range(151, 251)] == [1] * 100
+
+
+@pytest.mark.anyio
+async def test_a_read_that_runs_out_of_time_in_the_message_by_message_retry_keeps_what_it_got(
+    start_gate: GateStarter, tmp_path: Path, classifier_off: dict[str, str]
+) -> None:
+    """A batch the library cannot parse is retried a message at a time. The messages that
+    retry has read when the time is up are kept like those of a finished batch, so the next
+    read does not fetch their text again."""
+    mails = inbox(12)
+    mails[0] = dataclasses.replace(mails[0], structure=b"(((((")  # the batch cannot be parsed
+    with imap_serving(mails) as standin:
+        standin.fetch_delay = 0.1  # a message of the retry takes 0.2 s, the read has 1 s
+        env = {**classifier_off, DEADLINE_VAR: "1"}
+        with serving(start_gate, tmp_path, standin, env) as gate:
+            async with agent_client(gate) as client:
+                answers = []
+                for _ in range(10):
+                    answers.append(await call_at_once(client, COUNT_TOOL))
+                    if answers[-1]["error"] == "none":
+                        break
+
+    assert answers[0]["error"] == "source_unavailable"
+    assert answers[-1]["error"] == "none"
+    assert answers[-1]["count"] == "11"  # all but the one the library cannot parse
+    assert account_of(answers[-1])["skipped_items"] == "1"
+    # A message is asked for again only if the time ran out while it was being fetched: at
+    # most one for each read that did.
+    asked = text_fetches(standin)
+    assert set(asked) == set(range(2, 13))
+    assert len(asked) <= len(set(asked)) + len(answers) - 1
 
 
 @pytest.mark.anyio

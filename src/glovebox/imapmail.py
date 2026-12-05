@@ -584,9 +584,7 @@ def _read(
             kept.refreshed.update({keys[uid]: read for uid, read in session.flags(batch).items()})
         new = [uid for uid in reversed(wanted) if keys[uid] not in have]  # the newest first
         for start in range(0, len(new), BATCH_SIZE):
-            messages, unreadable = _fetch(session, new[start : start + BATCH_SIZE], since, budget)
-            kept.messages.extend(messages)
-            kept.skipped += unreadable
+            _fetch(session, new[start : start + BATCH_SIZE], since, budget, kept)
     # A read that ran out of time on its last command, or on the logout whose failure the
     # client swallows, is no success either.
     budget.check()
@@ -594,15 +592,16 @@ def _read(
 
 
 def _fetch(
-    session: Session, uids: Sequence[int], since: datetime, budget: Budget
-) -> tuple[list[InboxMessage], int]:
-    """A batch of messages and the number that could not be understood.
+    session: Session, uids: Sequence[int], since: datetime, budget: Budget, kept: _Kept
+) -> None:
+    """Add a batch of messages to `kept`, and count those that could not be understood.
 
     A response the library cannot take is retried a message at a time, so that one malformed
     message costs one skip and not the batch. Text that breaks the connection (iCloud's
     mis-sized literal) is retried on a new connection the same way; a connection that went
     away, or a server that cannot answer for the messages at all, is an outage and ends the
-    read.
+    read. Each message goes into `kept` as soon as it is read, so that a retry that runs out
+    of time hands on the messages it has read.
     """
     budget.check()
     try:
@@ -610,24 +609,19 @@ def _fetch(
     except (ProtocolError, UnreadableText):
         budget.check()  # a cut-off connection can look like a malformed response
         if len(uids) == 1:
-            return [], 1
-        found: list[InboxMessage] = []
-        unreadable = 0
+            kept.skipped += 1
+            return
         for uid in uids:
-            one, skipped = _fetch(session, [uid], since, budget)
-            found.extend(one)
-            unreadable += skipped
-        return found, unreadable
-    messages: list[InboxMessage] = []
+            _fetch(session, [uid], since, budget, kept)
+        return
     # Asked for, and neither answered nor left out for its time.
-    unreadable = len(uids) - len(fetched.found) - fetched.too_old
+    kept.skipped += len(uids) - len(fetched.found) - fetched.too_old
     for uid, (data, raw) in fetched.found.items():
         message = _message(f"{session.validity}:{uid}", data, raw)
         if message is None:
-            unreadable += 1
+            kept.skipped += 1
         else:
-            messages.append(message)
-    return messages, unreadable
+            kept.messages.append(message)
 
 
 def _message(key: str, data: dict[bytes, Any], raw: Any) -> InboxMessage | None:
