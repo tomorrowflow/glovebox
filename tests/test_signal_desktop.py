@@ -184,6 +184,7 @@ def test_an_unrecognized_schema_fails_closed_and_the_run_goes_on_without_it(
     db = tmp_path / "glovebox.db"
     operator(db, "label", "list")
     desktop = SignalDesktop(tmp_path, schema=SCHEMA.replace("sent_at", "sentAt"))
+    desktop.build()  # a database with the altered schema, for the source to find and refuse
     messages = Messages(tmp_path / "chat.db")
     converse(messages, ELLA, sent=[0, 1, 2], received=[3])
     config = sidecar_config(

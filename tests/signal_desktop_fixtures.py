@@ -140,12 +140,16 @@ class SignalDesktop:
         """Drop the columns a message's text lives in: a query that names one fails."""
         self._run("alter table messages drop column body;\nalter table messages drop column json;")
 
-    def _run(self, sql: str) -> None:
-        """Run `sql` on the database as the operator's tool would, with no log of the call. The
-        database is made, with the real `sqlcipher`, by the first statement that needs it."""
+    def build(self) -> None:
+        """Make the database now, with the schema the fixture was given and the real `sqlcipher`.
+        A statement that needs the database does it first, if nothing has."""
         if not self._built:
             self._built = True
             self._execute(self._schema)
+
+    def _run(self, sql: str) -> None:
+        """Run `sql` on the database as the operator's tool would, with no log of the call."""
+        self.build()
         self._execute(sql)
 
     def _execute(self, sql: str) -> None:
