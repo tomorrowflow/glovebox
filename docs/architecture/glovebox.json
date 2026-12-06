@@ -39,8 +39,8 @@
     {"id": "uvicorn>auth", "file": "src/glovebox/server.py", "line": 73, "note": "add_middleware makes the token check the outermost layer of the app."},
     {"id": "auth>mcp", "file": "src/glovebox/auth.py", "line": 31},
     {"id": "mcp>tool", "file": "src/glovebox/server.py", "line": 51},
-    {"id": "tool>source", "file": "src/glovebox/tool.py", "line": 381},
-    {"id": "tool>store", "file": "src/glovebox/tool.py", "line": 410},
+    {"id": "tool>source", "file": "src/glovebox/tool.py", "line": 305},
+    {"id": "tool>store", "file": "src/glovebox/refresh.py", "line": 105},
     {"id": "tool>validator", "file": "src/glovebox/tool.py", "line": 338},
     {"id": "main>uvicorn", "file": "src/glovebox/cli.py", "line": 314}
   ]

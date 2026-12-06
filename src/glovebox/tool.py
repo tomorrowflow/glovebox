@@ -27,9 +27,8 @@ from glovebox.access import (
 from glovebox.availability import look_ahead_range, overlapping, windows
 from glovebox.background import BackgroundClassifier
 from glovebox.calendars import open_calendar
-from glovebox.classification import PENDING, UNAVAILABLE, QuarantinedClassifier
+from glovebox.classification import QuarantinedClassifier
 from glovebox.classifier_config import ClassifierConfig
-from glovebox.credentials import CredentialsError
 from glovebox.formats import LOOK_AHEAD_DAYS
 from glovebox.imapmail import DEFAULT_READ_DEADLINE
 from glovebox.output import (
@@ -60,14 +59,11 @@ from glovebox.query import (
     encode_cursor,
     query_digest,
 )
+from glovebox.refresh import MailboxRefresh, read_accounts
 from glovebox.sources import (
     CALENDAR_KINDS,
     ItemSource,
-    SourceBlocked,
-    SourceError,
-    SourceIncomplete,
     SourceMailbox,
-    SyncStatus,
     open_source,
 )
 from glovebox.store import Store, window_start
@@ -270,7 +266,6 @@ class ReadTool:
         self._store = store
         self._access = access
         self._clock = clock
-        self._classifier_for = classifier_for
         self._topic_ids = [topic.id for topic in config.topics]
         self._config = config
         self._sync = threading.Lock()
@@ -282,6 +277,9 @@ class ReadTool:
             config,
             self._fetch_mailbox,
             self._sync,
+        )
+        self._refresh = MailboxRefresh(
+            store, config, classifier_for, self._read_mailbox, self._background.wake
         )
 
     def start_background(self) -> None:
@@ -299,23 +297,8 @@ class ReadTool:
     def _read_mailbox(self, account: Account, now: datetime) -> SourceMailbox:
         """The account's source as a read needs it: the items the gate already holds are not
         fetched again by a source that can leave them out (their text is not needed to answer,
-        and the background classifier fetches the text of those that wait). What a read got
-        to before its source failed is kept, so that the next read continues from there."""
-        try:
-            return self._open(account, answered=False).fetch(window_start(now), now)
-        except SourceIncomplete as incomplete:
-            prepared = self._store.prepare_mailbox(account.handle, incomplete.mailbox, now)
-            waiting = self._store.commit_mailbox(
-                account.kind,
-                prepared,
-                self._config.digest(account.name),
-                now,
-                PENDING if self._classifier_for(account.name).answers else UNAVAILABLE,
-                complete=False,
-            )
-            if waiting:
-                self._background.wake()
-            raise
+        and the background classifier fetches the text of those that wait)."""
+        return self._open(account, answered=False).fetch(window_start(now), now)
 
     def _open(self, account: Account, answered: bool) -> ItemSource:
         config_digest = self._config.digest(account.name)
@@ -410,27 +393,7 @@ class ReadTool:
 
         with self._sync:
             now = self._clock()
-            fetched, failed = self._read_accounts(
-                selected, lambda account: self._read_mailbox(account, now)
-            )
-            waiting = 0
-            for account, mailbox in fetched:
-                # A read never classifies: an item keeps what is stored for its text and the
-                # account's classifier configuration (its own inference settings are part of
-                # it), and any other is `pending` until the background classifier has been
-                # to it. Without a classifier to ask, the answer is known: `unavailable`.
-                config_digest = self._config.digest(account.name)
-                answers = self._classifier_for(account.name).answers
-                prepared = self._store.prepare_mailbox(account.handle, mailbox, now)
-                waiting += self._store.commit_mailbox(
-                    account.kind, prepared, config_digest, now, PENDING if answers else UNAVAILABLE
-                )
-            if waiting:
-                # Once every account of the read is stored, so that the newest item of all of
-                # them is the first one classified.
-                self._background.wake()
-            for account, status in failed:
-                self._store.mark_unsynced(account.handle, account.kind, status)
+            failed = self._refresh.refresh(selected, now)
             handles = [account.handle for account in selected]
             accounts = self._store.account_sync(handles)
             if failed:
@@ -485,7 +448,7 @@ class ReadTool:
 
         with self._sync:
             now = self._clock()
-            fetched, failed = self._read_accounts(
+            fetched, failed = read_accounts(
                 selected,
                 lambda account: open_calendar(
                     account.kind, account.source, account.credentials, self._mailbox_read_deadline
@@ -550,31 +513,6 @@ class ReadTool:
         digest = query_digest(name, filters, selector)
         paging = Paging(self._store.cursor_key(), grant.token_id, digest, 0)
         return paging if cursor is None else paging.resume(cursor)
-
-    def _read_accounts[T](
-        self, accounts: Sequence[Account], read: Callable[[Account], T]
-    ) -> tuple[list[tuple[Account, T]], list[tuple[Account, SyncStatus]]]:
-        """Read each account's source, and tell which could not be read and how it stands.
-
-        Every account is tried, so the result tells how each one stands.
-        """
-        fetched: list[tuple[Account, T]] = []
-        failed: list[tuple[Account, SyncStatus]] = []
-        for account in accounts:
-            try:
-                fetched.append((account, read(account)))
-            except CredentialsError as error:
-                # The message is fixed text; the account name is the operator's own label.
-                # A credentials file that cannot be used is access that is not granted.
-                logger.warning("account %s sync failed: blocked: %s", account.name, error)
-                failed.append((account, "blocked"))
-            except SourceBlocked:
-                logger.warning("account %s sync failed: blocked", account.name)
-                failed.append((account, "blocked"))
-            except SourceError:
-                logger.warning("account %s sync failed: stale", account.name)
-                failed.append((account, "stale"))
-        return fetched, failed
 
 
 def _permitted_spec(name: str, operations: frozenset[str]) -> ToolSpec | None:
