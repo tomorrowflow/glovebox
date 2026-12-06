@@ -5,7 +5,8 @@ is read to the end is a complete fetch; one that fails part way hands over what 
 (`SourceIncomplete`), and that is stored as a partial fetch so that the next read continues
 from there. Both are prepared and committed here with the same classifier policy, and the
 background classifier is woken once there is work for it. The background worker only reads
-text and never writes through this path.
+text and never writes through this path. `read_accounts`, the rule that turns a source failure
+into an account's sync status, is shared with the calendar read.
 """
 
 import logging
@@ -49,6 +50,8 @@ def read_accounts[T](
 
 
 class MailboxRefresh:
+    """Stores what the sources of a read's mailbox accounts gave, complete or partial."""
+
     def __init__(
         self,
         store: Store,
