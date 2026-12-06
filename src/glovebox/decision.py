@@ -224,7 +224,10 @@ class DecisionClassifier(JsonPoster):
             ratio = _too_long_ratio(refusal)
             if ratio is None:
                 raise
-        shorter = state[: int(len(state) * ratio * REFIT_MARGIN)]
+        # The count is the whole prompt's and the questions are not cut: the ratio is taken of
+        # the prompt's characters, and what the questions use of them is not the item's.
+        fixed = len(json.dumps(asked, ensure_ascii=False))
+        shorter = state[: max(0, int((len(state) + fixed) * ratio * REFIT_MARGIN) - fixed)]
         if not shorter:
             raise ClassifierRefused from None
         try:

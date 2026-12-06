@@ -199,11 +199,39 @@ def test_the_retry_keeps_the_start_of_the_item_and_most_of_what_fits() -> None:
     assert len(second) > 8192 // 2
 
 
+def test_the_questions_are_part_of_the_measured_prompt_and_the_retry_leaves_room_for_them() -> None:
+    # Questions that take a good part of the context (the estimate leaves them their room, and
+    # a dense item the rest): cutting only the item's share of the ratio would leave it over.
+    topics = described_topics(30, 100)
+    with deciding(ANSWERS, context=8192, chars_per_token=DENSE) as server:
+        decision(server.url).decide(DENSE_ITEM, topics)
+
+    first, second = server.states()
+    assert 0 < len(second) < len(first)
+    assert len(json.dumps(sent_questions(server))) > 2500
+
+
+def test_questions_that_alone_take_more_than_the_measured_room_leave_the_item_refused() -> None:
+    message = "prompt 0 has 100000 tokens; expected 1–100 (input is never truncated)"
+    with scripted(400, json.dumps({"error": message}).encode()) as server:
+        with pytest.raises(ClassifierRefused):
+            decision(server.url).decide(DENSE_ITEM, TOPIC_LIST)
+
+    # Not a cut from the end of the item, and no second call without room for it.
+    assert server.hits == ["POST", "POST"]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "prompt 0 has 11050 tokens; expected 1–8192 (input is never truncated)",
+        "prompt has 11050 tokens; expected 1-8192 (input is never truncated)",
+    ],
+)
 def test_an_item_that_still_does_not_fit_is_refused_after_one_more_try_and_not_logged_here(
-    caplog: pytest.LogCaptureFixture,
+    message: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    message = "prompt 0 has 11050 tokens; expected 1–8192 (input is never truncated)"
     with scripted(400, json.dumps({"error": message}).encode()) as server:
         with pytest.raises(ClassifierRefused) as raised:
             decision(server.url).decide("SECRETITEM " + DENSE_ITEM, TOPIC_LIST)
