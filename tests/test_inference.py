@@ -829,7 +829,9 @@ def error_with_stalled_body(status: int) -> Iterator[str]:
 
 
 @pytest.mark.parametrize("status", [400, 500])
-def test_a_chat_call_that_is_refused_does_not_wait_for_the_body_of_the_error(status: int) -> None:
+def test_a_chat_call_that_is_refused_does_not_wait_for_the_body_of_the_error(
+    status: int, caplog: pytest.LogCaptureFixture
+) -> None:
     """The error body is read for the decision model's 400 and nowhere else (decision.py)."""
     with error_with_stalled_body(status) as url:
         started = time.monotonic()
@@ -838,6 +840,7 @@ def test_a_chat_call_that_is_refused_does_not_wait_for_the_body_of_the_error(sta
         elapsed = time.monotonic() - started
 
     assert elapsed < BODY_STALL_SECONDS / 2
+    assert f"local inference failed: HTTP {status}" in caplog.text
 
 
 def test_a_keep_alive_chunked_reply_is_read_whole() -> None:
