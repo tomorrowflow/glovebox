@@ -34,7 +34,7 @@ CHAT_PATH = "/v1/chat/completions"
 TIMEOUT_SECONDS = 60
 MAX_REPLY_BYTES = 256 * 1024
 READ_PIECE_BYTES = 16 * 1024
-# How much of an error reply is kept, for a caller that reads what a server refused for.
+# How much of a `400` reply is kept, for the decision backend, which reads what Ollama refused for.
 MAX_ERROR_BYTES = 1024
 MAX_REPLY_TOKENS = 384
 JSON_HEADERS: Mapping[str, str] = {"Content-Type": "application/json"}
@@ -98,7 +98,8 @@ Answer with one JSON object and nothing else, with these keys:
 
 class BadStatus(Exception):
     """The server answered with a status other than 200. The status is safe to log; `reply`, the
-    start of the error body, is for a caller to read and never to log (it may quote the request)."""
+    start of the body of a `400` a caller asked to read (`read_refusal`), is for it to parse and
+    never to log (it may quote the request)."""
 
     def __init__(self, status: int, reply: bytes = b"") -> None:
         super().__init__(status)
@@ -146,9 +147,17 @@ class JsonPoster:
             logger.warning("%s inference failed: %s", self._label, detail)
             raise ClassifierUnavailable from None
 
-    def _post(self, body: bytes, headers: Mapping[str, str], path: str | None = None) -> bytes:
+    def _post(
+        self,
+        body: bytes,
+        headers: Mapping[str, str],
+        path: str | None = None,
+        read_refusal: bool = False,
+    ) -> bytes:
         """The reply body of one POST, to `path` on the same server (the backend's own path
-        by default), which is back within TIMEOUT_SECONDS in all.
+        by default), which is back within TIMEOUT_SECONDS in all. A caller that asks for it
+        with `read_refusal` gets the start of the body of a `400` on the `BadStatus`; any other
+        error status is raised as soon as it is read, without waiting for the body.
 
         A socket timeout bounds one wait, and a server that sends a byte now and then never
         trips it, in the body or in the middle of a header or a chunk-size line. So the
@@ -166,7 +175,9 @@ class JsonPoster:
 
         def work() -> None:
             try:
-                outcome.append(self._exchange(target, body, headers, deadline, sockets))
+                outcome.append(
+                    self._exchange(target, body, headers, deadline, sockets, read_refusal)
+                )
             except BaseException as error:
                 outcome.append(error)
             finally:
@@ -192,6 +203,7 @@ class JsonPoster:
         headers: Mapping[str, str],
         deadline: float,
         sockets: list[socket.socket],
+        read_refusal: bool,
     ) -> bytes:
         """One POST and its whole reply. Before every send and read the socket's timeout is set
         to what is left of the deadline, and the body is read in pieces (`read1` returns as
@@ -231,11 +243,12 @@ class JsonPoster:
             arm(sock)
             response = connection.getresponse()
             if response.status != http.HTTPStatus.OK:
-                arm(sock)
-                try:
-                    reply = response.read(MAX_ERROR_BYTES)
-                except (OSError, http.client.HTTPException):
-                    reply = b""  # the status is what counts; a body that cannot be read is none
+                reply = b""
+                if read_refusal and response.status == http.HTTPStatus.BAD_REQUEST:
+                    arm(sock)
+                    # The status is what counts: a body that cannot be read is none.
+                    with contextlib.suppress(OSError, http.client.HTTPException):
+                        reply = response.read(MAX_ERROR_BYTES)
                 raise BadStatus(response.status, reply)
             pieces: list[bytes] = []
             size = 0

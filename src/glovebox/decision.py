@@ -219,7 +219,7 @@ class DecisionClassifier(JsonPoster):
         text that takes a token or less a character: links, base64, tracking URLs).
         ClassifierRefused when the shorter one is refused as well."""
         try:
-            return self._post(self._body(state, asked), JSON_HEADERS)
+            return self._post(self._body(state, asked), JSON_HEADERS, read_refusal=True)
         except BadStatus as refusal:
             ratio = _too_long_ratio(refusal)
             if ratio is None:
@@ -231,7 +231,7 @@ class DecisionClassifier(JsonPoster):
         if not shorter:
             raise ClassifierRefused from None
         try:
-            return self._post(self._body(shorter, asked), JSON_HEADERS)
+            return self._post(self._body(shorter, asked), JSON_HEADERS, read_refusal=True)
         except BadStatus as refusal:
             if _too_long_ratio(refusal) is None:
                 raise
