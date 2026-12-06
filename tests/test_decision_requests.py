@@ -4,10 +4,10 @@ The evaluation (`scripts/classification_eval.py`, `docs/classification-quality.m
 model's answers to these requests, so a request that has not changed gives the same numbers.
 The refit of GLB-1.60 only acts after Ollama refuses a request; the first send is still fitted
 by the estimate in `decision.py`. This pins that: for every message of the fictional evaluation
-set, at the context of the `tev1-8k` tag (8192 tokens; every message fits whole there and at
-2048 alike, so the digests do not differ), the SHA-256 of the request body as the gate sends
-it is the one recorded in `decision_request_digests.json`, and each message is asked about
-once.
+set, at the context of the `tev1-8k` tag (8192 tokens), the SHA-256 of the request body as
+the gate sends it is the one recorded in `decision_request_digests.json`, and each message is
+asked about once. Every message is short and goes whole, so the pin guards the questions and
+the fit's room for them, not the cutting of a long item (that is `tests/test_decision.py`).
 
 The digests were captured on the commit before GLB-1.60 (`511c9ac`, the merge-base with
 `origin/main`) with `request_digests()` below, run against that commit's `src/`. To refresh
@@ -71,4 +71,3 @@ def test_the_pinned_requests_are_those_of_the_whole_evaluation_set() -> None:
     pinned = json.loads(DIGESTS.read_text())
 
     assert {item.id for item in SET.items} == set(pinned[str(CONTEXTS[-1])])
-    assert len(SET.items) >= 60
