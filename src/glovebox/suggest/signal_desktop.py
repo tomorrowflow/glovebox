@@ -38,7 +38,7 @@ from glovebox.suggest.events import Event, SourceRead, SuggestError
 KIND = "signal_desktop"
 CHANNEL = "signal"
 KEYCHAIN_ITEM = "Signal Safe Storage"
-SCHEMA_SKIPPED = "Signal Desktop schema not recognized, skipped"
+SCHEMA_NOT_RECOGNIZED = "Signal Desktop schema not recognized, skipped"
 # Chromium's macOS safeStorage: v10 + AES-128-CBC, key = PBKDF2-HMAC-SHA1(password, "saltysalt",
 # 1003 iterations, 16 bytes), IV = 16 spaces, PKCS7 padding.
 ENCRYPTED_PREFIX = b"v10"
@@ -103,7 +103,7 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
         if any(
             not needed <= columns.get(table, set()) for table, needed in REQUIRED_COLUMNS.items()
         ):
-            raise SuggestError(SCHEMA_SKIPPED)
+            raise SuggestError(SCHEMA_NOT_RECOGNIZED)
         rows = _sqlcipher(database, key, EVENTS_QUERY.format(since=int(since.timestamp() * 1000)))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

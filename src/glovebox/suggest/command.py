@@ -34,7 +34,7 @@ DEFAULT_TOP = 100
 MAX_TOP = 250
 Reader = Callable[[SourceConfig, datetime], SourceRead]
 # What each kind needs of its entry in the config, checked for every source before any is read:
-# a source that cannot be read is skipped, but an entry that is wrong is the operator's to fix.
+# a source that cannot be read fails alone, but an entry that is wrong is the operator's to fix.
 CHECKS: dict[str, Callable[[SourceConfig], object]] = {
     "imessage": SourceConfig.path,
     "whatsapp": SourceConfig.path,

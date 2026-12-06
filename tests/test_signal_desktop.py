@@ -41,7 +41,7 @@ from tests.suggest_fixtures import (
 
 ELLA = "+491701111111"
 TOM = "+491702222222"
-SCHEMA_SKIPPED = "Signal Desktop schema not recognized, skipped"
+SCHEMA_NOT_RECOGNIZED = "Signal Desktop schema not recognized, skipped"
 
 
 @pytest.fixture
@@ -196,8 +196,12 @@ def run_beside_a_working_source(
 
 
 def assert_failed_alone(result: subprocess.CompletedProcess[str], message: str) -> None:
-    """The plan names the source and why it failed, and the other source still proposes."""
+    """The plan names the source and why it failed, the other source still proposes, and no key,
+    password or message text is anywhere in what was printed."""
     assert result.returncode == 0, result.stderr
+    output = result.stdout + result.stderr
+    assert not any(secret in output for secret in (KEY, OTHER_KEY, PASSWORD, ENCRYPTED_KEY))
+    assert SENTINEL not in output
     assert f"source 1 (signal_desktop): FAILED, {message}" in result.stdout.splitlines()
     rows = [line.split("\t") for line in result.stdout.splitlines() if line[:1].isdigit()]
     assert [row[1] for row in rows] == ["Ella Aaltonen"]
@@ -212,7 +216,7 @@ def test_an_unrecognized_schema_fails_closed_and_the_run_goes_on_without_it(
 
     result = run_beside_a_working_source(tmp_path, desktop, scratch)
 
-    assert_failed_alone(result, SCHEMA_SKIPPED)
+    assert_failed_alone(result, SCHEMA_NOT_RECOGNIZED)
     assert list(scratch.iterdir()) == []
 
 
@@ -230,7 +234,7 @@ def test_a_schema_with_a_missing_column_is_refused_before_any_event_is_asked_for
     monkeypatch.setattr(signal_desktop, "_copy_database", lambda *_: tmp_path / "db.sqlite")
     monkeypatch.setattr(signal_desktop, "_sqlcipher", sqlcipher)
 
-    with pytest.raises(SuggestError, match=SCHEMA_SKIPPED):
+    with pytest.raises(SuggestError, match=SCHEMA_NOT_RECOGNIZED):
         read(desktop, monkeypatch)
 
     assert asked == [signal_desktop.SCHEMA_QUERY]
@@ -268,8 +272,6 @@ def test_a_key_that_does_not_open_the_database_fails_that_source_and_leaves_no_f
     assert_failed_alone(result, "Signal Desktop's database could not be opened with its key")
     assert desktop.calls("sqlcipher")  # the folder was made and used
     assert list(scratch.iterdir()) == []
-    output = result.stdout + result.stderr
-    assert KEY not in output and OTHER_KEY not in output and SENTINEL not in output
 
 
 def test_a_keychain_that_gives_no_password_fails_that_source_before_any_copy(
