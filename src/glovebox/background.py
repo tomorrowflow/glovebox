@@ -91,17 +91,25 @@ class BackgroundClassifier:
             self._wake.clear()
             try:
                 retry = self._classify_waiting()
+                refused_due = self._refused_due_in()
             except Exception as error:
-                # The database could not be read: the thread must not die with it.
+                # The database could not be read: the thread must not die with it. A refused
+                # item's backoff may be over by now, and the next pass must not follow at once.
                 logger.error("background classification failed: %s", type(error).__name__)
-                retry = True
+                retry, refused_due = True, None
             # Idle until a read leaves items waiting, or, if some could not be answered, until
             # they are due another try; items the model refused are due when their backoff ends.
             waits = [self._retry.total_seconds()] if retry else []
-            if self._refused_until:
-                due = min(self._refused_until.values()) - self._clock()
-                waits.append(max(0.0, due.total_seconds()))
+            if refused_due is not None:
+                waits.append(refused_due)
             self._wake.wait(min(waits, default=None))
+
+    def _refused_due_in(self) -> float | None:
+        """Seconds until the first refused item is due another try (0 if it already is), or
+        None if no item is held back."""
+        if not self._refused_until:
+            return None
+        return max(0.0, (min(self._refused_until.values()) - self._clock()).total_seconds())
 
     def _classify_waiting(self) -> bool:
         """One pass: classify what waits, always the newest item of all the accounts, until
