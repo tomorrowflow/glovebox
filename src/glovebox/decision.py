@@ -15,16 +15,17 @@ its own), and nothing logged but the backend's name and a status or an exception
 of any kind is `ClassifierUnavailable`.
 """
 
+import http
 import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from glovebox.classification import Topic
+from glovebox.classification import ClassifierRefused, Topic
 from glovebox.classifier_config import Endpoint
 from glovebox.formats import TOPIC_OTHER
-from glovebox.inference import JSON_HEADERS, JsonPoster
+from glovebox.inference import JSON_HEADERS, BadStatus, JsonPoster
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,12 @@ DEFAULT_NUM_CTX = 2048
 # about that; an emoji or a rare character can cost more, and so can a long run of digits or
 # base64). A cost is kept in half tokens, `units`, so that it stays a whole number.
 UNITS_PER_TOKEN = 2
+# What Ollama answers (`400`) to a prompt over `num_ctx`: "prompt 0 has 11050 tokens; expected
+# 1–8192 (input is never truncated)". The count is the measure the estimate lacks.
+TOO_LONG = re.compile(r"has (\d+) tokens; expected 1[–-](\d+)")
+# The share of the measured room an item that was refused is cut to, so that the cut does not
+# end a token or two over (the questions around it are not cut, so this is also slack for them).
+REFIT_MARGIN = 0.9
 # Room kept, in tokens, for the model's own prompt template around the questions and the item.
 TEMPLATE_TOKENS = 100
 # The most of an item the questions must leave room for, in tokens, before the topics'
@@ -159,7 +166,8 @@ class DecisionClassifier(JsonPoster):
         answered with anything else is left out. Raises ClassifierUnavailable when the call
         fails, when the topics' bare names leave no room for even the item's first character, or
         when none of the answers is a listed option (an empty reply included), so the result is
-        never empty.
+        never empty. An item Ollama refuses as too long is sent once more, cut by the ratio it
+        measured; ClassifierRefused when that is refused too.
         """
         return self._guarded(lambda: self._ask(text, topics))
 
@@ -191,8 +199,7 @@ class DecisionClassifier(JsonPoster):
         if text and not state:
             # The room is smaller than the item's first character: nothing of it can be read.
             raise ValueError("the first character of the item does not fit the model's context")
-        body = json.dumps({"model": self._model, "state": state, "questions": asked}).encode()
-        data = self._post(body, JSON_HEADERS)
+        data = self._post_fitted(state, asked)
         answers = json.loads(data)["answers"]
         if not isinstance(answers, dict):
             raise TypeError("answers is not an object")
@@ -205,6 +212,46 @@ class DecisionClassifier(JsonPoster):
             # An empty reply, or one with no listed option: nothing was decided.
             raise ValueError("no answer is a listed option")
         return accepted
+
+    def _post_fitted(self, state: str, asked: dict[str, Any]) -> bytes:
+        """The reply to the question about `state`, which is sent a second time, cut by the
+        ratio Ollama measured, when Ollama refuses it as too long (the estimate is wrong for
+        text that takes a token or less a character: links, base64, tracking URLs).
+        ClassifierRefused when the shorter one is refused as well."""
+        try:
+            return self._post(self._body(state, asked), JSON_HEADERS)
+        except BadStatus as refusal:
+            ratio = _too_long_ratio(refusal)
+            if ratio is None:
+                raise
+        shorter = state[: int(len(state) * ratio * REFIT_MARGIN)]
+        if not shorter:
+            raise ClassifierRefused from None
+        try:
+            return self._post(self._body(shorter, asked), JSON_HEADERS)
+        except BadStatus as refusal:
+            if _too_long_ratio(refusal) is None:
+                raise
+            raise ClassifierRefused from None
+
+    def _body(self, state: str, asked: dict[str, Any]) -> bytes:
+        return json.dumps({"model": self._model, "state": state, "questions": asked}).encode()
+
+
+def _too_long_ratio(refusal: BadStatus) -> float | None:
+    """The share of the prompt Ollama would take, `expected / has`, from its 400 "prompt 0 has
+    11050 tokens; expected 1–8192"; None for any other reply, or one that says the prompt is not
+    too long."""
+    if refusal.status != http.HTTPStatus.BAD_REQUEST:
+        return None
+    try:
+        found = TOO_LONG.search(json.loads(refusal.reply)["error"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    if found is None:
+        return None
+    has, expected = int(found.group(1)), int(found.group(2))
+    return expected / has if has > expected > 0 else None
 
 
 def _option_of(answer: object) -> str | None:

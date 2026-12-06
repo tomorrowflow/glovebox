@@ -6,9 +6,10 @@ tells which texts it was asked about, and in what order.
 """
 
 import json
+import logging
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import TracebackType
@@ -18,7 +19,13 @@ import pytest
 
 from glovebox.access import Access
 from glovebox.background import BackgroundClassifier
-from glovebox.classification import PENDING, ClassifierUnavailable, QuarantinedClassifier, Topic
+from glovebox.classification import (
+    PENDING,
+    ClassifierRefused,
+    ClassifierUnavailable,
+    QuarantinedClassifier,
+    Topic,
+)
 from glovebox.classifier_config import parse_classifier_config
 from glovebox.query import Filters
 from glovebox.sources import SourceItem, SourceMailbox
@@ -224,6 +231,81 @@ def test_items_the_classifier_could_not_answer_are_asked_again_after_the_retry_w
             time.sleep(0.02)
         flaky.down = False
         wait_for("classified")
+    finally:
+        worker.stop()
+
+
+class Oversized:
+    """A backend that refuses the item "huge" as too long for its model, however often it is
+    asked, and cannot answer for "down", and counts how often each was asked."""
+
+    def __init__(self) -> None:
+        self.calls = {"huge": 0, "down": 0}
+
+    def classify(self, text: str, topics: Sequence[Topic]) -> str:
+        self.calls[text] += 1
+        raise ClassifierRefused if text == "huge" else ClassifierUnavailable
+
+
+def test_an_item_the_model_refused_as_too_long_is_not_asked_again_every_retry_wait(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In process, to shorten the retry wait and to move the clock. The item the model cannot
+    take is beside one it merely cannot answer, whose retries show that passes are running."""
+    moment = [datetime(2026, 1, 10, 12, tzinfo=UTC)]
+    store = Store(tmp_path / "glovebox.db")
+    access = Access(tmp_path / "glovebox.db")
+    account = access.add_account("fixture", "fixture_mail", "unused")
+    config = parse_classifier_config({"topics": TOPICS, "inference": {"backend": "stub"}})
+    backend = Oversized()
+    classifier = QuarantinedClassifier(backend, config.topics, config.deadline_range)
+    received = datetime(2026, 1, 5, 9, tzinfo=UTC)
+    source = SourceMailbox(
+        "alice",
+        [
+            SourceItem("m1", "bob", "t1", received, "unread", False, text="huge"),
+            SourceItem("m2", "bob", "t2", received, "unread", False, text="down"),
+        ],
+    )
+    prepared = store.prepare_mailbox(account.handle, source, moment[0])
+    store.commit_mailbox("fixture_mail", prepared, config.digest("fixture"), moment[0], PENDING)
+    worker = BackgroundClassifier(
+        store,
+        access,
+        lambda: moment[0],
+        lambda _name: classifier,
+        config,
+        lambda _account, _now: source,
+        threading.Lock(),
+        retry=timedelta(seconds=0.02),
+        refused_retry=timedelta(days=1),
+    )
+
+    def wait_for(condition: Callable[[], bool], what: str) -> None:
+        deadline = time.monotonic() + 15
+        while not condition():
+            assert time.monotonic() < deadline, f"never: {what}"
+            time.sleep(0.01)
+
+    caplog.set_level(logging.WARNING)
+    worker.start()
+    try:
+        wait_for(lambda: backend.calls["down"] >= 5, "five passes that ask about the other item")
+        worker.wake()  # a read left items waiting
+        wait_for(lambda: backend.calls["down"] >= 8, "more passes")
+        assert backend.calls["huge"] == 1
+        # Stored as any item the classifier could not answer, and logged once, with no text.
+        statuses = {
+            row["classification_status"]
+            for row in store.list_items(
+                [account.handle], moment[0], Filters(), "received_asc", 9, 0
+            )
+        }
+        assert statuses == {"unavailable"}
+        assert [r.getMessage() for r in caplog.records].count("classifier refused the item") == 1
+
+        moment[0] += timedelta(days=1, minutes=1)  # the backoff is over
+        wait_for(lambda: backend.calls["huge"] == 2, "the item is asked about once more")
     finally:
         worker.stop()
 

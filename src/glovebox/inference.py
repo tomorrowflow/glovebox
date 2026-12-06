@@ -34,6 +34,8 @@ CHAT_PATH = "/v1/chat/completions"
 TIMEOUT_SECONDS = 60
 MAX_REPLY_BYTES = 256 * 1024
 READ_PIECE_BYTES = 16 * 1024
+# How much of an error reply is kept, for a caller that reads what a server refused for.
+MAX_ERROR_BYTES = 1024
 MAX_REPLY_TOKENS = 384
 JSON_HEADERS: Mapping[str, str] = {"Content-Type": "application/json"}
 
@@ -95,11 +97,13 @@ Answer with one JSON object and nothing else, with these keys:
 
 
 class BadStatus(Exception):
-    """The server answered with a status other than 200. The status is safe to log."""
+    """The server answered with a status other than 200. The status is safe to log; `reply`, the
+    start of the error body, is for a caller to read and never to log (it may quote the request)."""
 
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, reply: bytes = b"") -> None:
         super().__init__(status)
         self.status = status
+        self.reply = reply
 
 
 def instructions(topics: Sequence[Topic]) -> str:
@@ -227,7 +231,12 @@ class JsonPoster:
             arm(sock)
             response = connection.getresponse()
             if response.status != http.HTTPStatus.OK:
-                raise BadStatus(response.status)
+                arm(sock)
+                try:
+                    reply = response.read(MAX_ERROR_BYTES)
+                except (OSError, http.client.HTTPException):
+                    reply = b""  # the status is what counts; a body that cannot be read is none
+                raise BadStatus(response.status, reply)
             pieces: list[bytes] = []
             size = 0
             # The response closes itself, and the connection with it, once it has been read.

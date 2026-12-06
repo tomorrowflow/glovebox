@@ -12,7 +12,7 @@ import json
 import logging
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Final, Literal, Protocol, get_args
@@ -63,6 +63,12 @@ class ClassifierUnavailable(Exception):
     """The classifier cannot answer right now. It carries no detail on purpose."""
 
 
+class ClassifierRefused(ClassifierUnavailable):
+    """The classifier will not take this item's text, and asking again with the same text and
+    configuration changes nothing: it is too long for the model even after it was cut to the
+    length the model measured."""
+
+
 class Classifier(Protocol):
     def classify(self, text: str, topics: Sequence[Topic]) -> str:
         """The classifier's raw proposal for one item: text in, text out.
@@ -78,6 +84,8 @@ class Classification:
 
     `amount` and `currency` exist only for an `invoice` and `proposed_times` only for an
     `appointment_request`; for any other item they are None, which is served as absent.
+    `refused` marks an `unavailable` item the classifier will never take as it is (not stored:
+    the worker keeps it back for a while instead of asking again every minute).
     """
 
     topic: str
@@ -90,6 +98,7 @@ class Classification:
     currency: str | None  # an invoice's currency, or `unknown`
     proposed_times: Times | None  # minute timestamps soonest first, or `unknown`
     status: ClassificationStatus
+    refused: bool = False
 
 
 def _without_answer(status: ClassificationStatus) -> Classification:
@@ -99,6 +108,7 @@ def _without_answer(status: ClassificationStatus) -> Classification:
 
 
 UNAVAILABLE = _without_answer("unavailable")
+REFUSED = replace(UNAVAILABLE, refused=True)
 PENDING = _without_answer("pending")
 INVALID = _without_answer("invalid")
 
@@ -145,6 +155,9 @@ class QuarantinedClassifier:
             return UNAVAILABLE
         try:
             raw = self._backend.classify(text, self._topics)
+        except ClassifierRefused:
+            logger.warning("classifier refused the item")
+            return REFUSED
         except ClassifierUnavailable:
             logger.warning("classifier unavailable")
             return UNAVAILABLE

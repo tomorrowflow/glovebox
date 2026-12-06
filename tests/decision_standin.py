@@ -91,7 +91,7 @@ class DecisionStandin(ThreadingHTTPServer):
                 tokens = prompt_tokens(document["state"], document["questions"], chars_per_token)
                 if context is not None and tokens > context:
                     message = (
-                        f"prompt has {tokens} tokens; expected 1–{context} "
+                        f"prompt 0 has {tokens} tokens; expected 1–{context} "
                         "(input is never truncated)"
                     )
                     self._send(400, json.dumps({"error": message}).encode())

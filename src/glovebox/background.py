@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 
 # How long the worker waits before it asks again about items the classifier could not answer.
 RETRY_AFTER = timedelta(seconds=60)
+# How long an item the model refused as too long even after it was cut is left alone: asking
+# again changes nothing until the model or the item does (a restart asks once more).
+REFUSED_RETRY_AFTER = timedelta(days=1)
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,7 @@ class BackgroundClassifier:
         fetch: Callable[[Account, datetime], SourceMailbox],
         sync: AbstractContextManager[bool],
         retry: timedelta = RETRY_AFTER,
+        refused_retry: timedelta = REFUSED_RETRY_AFTER,
     ) -> None:
         """`sync` is the lock that serializes the reads, each of which stores all its accounts
         under it. The worker holds it to read a source and to choose its next item, never
@@ -62,6 +66,9 @@ class BackgroundClassifier:
         self._fetch = fetch
         self._sync = sync
         self._retry = retry
+        self._refused_retry = refused_retry
+        # When each refused item (handle, text digest, configuration digest) is due another try.
+        self._refused_until: dict[tuple[str, str, str], datetime] = {}
         self._wake = threading.Event()
         self._stopped = threading.Event()
         self._thread = threading.Thread(target=self._run, name="classifier", daemon=True)
@@ -129,6 +136,8 @@ class BackgroundClassifier:
         """The newest item that waits in any account whose classifier answers and whose source
         was readable, and that this pass has not asked about."""
         newest: _Next | None = None
+        now = self._clock()
+        self._refused_until = {k: due for k, due in self._refused_until.items() if due > now}
         for account in accounts:
             classifier = self._classifier_for(account.name)
             if account.handle in unreadable or not classifier.answers:
@@ -140,6 +149,8 @@ class BackgroundClassifier:
                     waiting
                     for waiting in self._store.waiting_items(account.handle, config_digest)
                     if (waiting.item_handle, waiting.content_digest) not in tried
+                    and (waiting.item_handle, waiting.content_digest, config_digest)
+                    not in self._refused_until
                 ),
                 None,
             )
@@ -165,8 +176,13 @@ class BackgroundClassifier:
             if held is None or held.content_digest != waiting.content_digest:
                 return False  # gone from the source, or changed again since the read
         del texts[account.handle][waiting.item_handle]
-        classification = chosen.classifier.classify(held.item.text, self._clock())
+        now = self._clock()
+        classification = chosen.classifier.classify(held.item.text, now)
         self._store.store_classification(held, chosen.config_digest, classification)
+        if classification.refused:
+            key = (waiting.item_handle, waiting.content_digest, chosen.config_digest)
+            self._refused_until[key] = now + self._refused_retry
+            return False
         return classification.status == "unavailable"
 
     def _snapshot(self, account: Account, config_digest: str) -> dict[str, PreparedItem] | None:
