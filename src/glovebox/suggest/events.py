@@ -32,5 +32,3 @@ class SourceRead:
     # Set by a source that counts its chats: how many were matched to a number (`unmatched` is the
     # rest).
     matched: int | None = None
-    # Set when the source was left out of the run: what the operator is told instead of its events.
-    skipped: str | None = None

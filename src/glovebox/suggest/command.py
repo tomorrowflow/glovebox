@@ -224,13 +224,11 @@ def _source_line(
 ) -> str:
     """One source of the run: its place in the config (never its path) and the name the operator
     gave it, what it held and the period that was scanned, which is the window whether or not
-    anything was found in it; or why it could not be read or was left out."""
+    anything was found in it; or why it could not be read."""
     name = source.name()
     who = f"source {place} ({read.kind}{f' {name}' if name else ''})"
     if read.failure is not None:
         return f"{who}: FAILED, {read.failure}"
-    if read.skipped is not None:
-        return f"{who}: {read.skipped}"
     held = f"{len(read.events)} events"
     if read.events:
         first = min(event.when for event in read.events).date()

@@ -10,7 +10,8 @@ narrowed in four ways:
 - the database is read as a copy in a fresh `0700` folder, removed in a `finally`;
 - the `sqlcipher` command line is asked, after a schema check, for the chat, direction and time of
   each one-to-one message, and for no other column: `body` and `json` are never named;
-- a schema that is not the expected one fails closed: the source is skipped, the run goes on.
+- a schema that is not the expected one fails closed: the source fails, and the run goes on
+  without it, like any source that cannot be read.
 """
 
 import csv
@@ -102,7 +103,7 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
         if any(
             not needed <= columns.get(table, set()) for table, needed in REQUIRED_COLUMNS.items()
         ):
-            return SourceRead(KIND, [], time.monotonic() - started, skipped=SCHEMA_SKIPPED)
+            raise SuggestError(SCHEMA_SKIPPED)
         rows = _sqlcipher(database, key, EVENTS_QUERY.format(since=int(since.timestamp() * 1000)))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
