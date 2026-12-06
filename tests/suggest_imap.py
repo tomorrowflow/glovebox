@@ -1,7 +1,7 @@
 """A fake IMAP server for the sidecar's `imap` source (GLB-1.55).
 
 It keeps a list of folders, each with the messages a test gives it, and speaks only the part of
-IMAP the sidecar is allowed to use: `LOGIN`, `LIST (SPECIAL-USE)`, `EXAMINE`, `UID SEARCH SINCE`,
+IMAP the sidecar is allowed to use: `LOGIN`, `CAPABILITY`, `LIST`, `EXAMINE`, `UID SEARCH SINCE`,
 `UID FETCH` of `BODY.PEEK[HEADER.FIELDS (...)]` and `INTERNALDATE`, and `LOGOUT`. It records
 every command it receives, whatever it is, and what a fetch asked for, so that "the sidecar
 sends nothing else" is a fact about commands. A command it does not know, `SELECT` and `STORE`
@@ -41,6 +41,8 @@ class Folder:
     name: str
     messages: list[Message] = field(default_factory=list)
     special_use: str | None = None  # `\Sent`
+    flags: str | None = None  # the flags as the server sends them, whatever they are
+    quoted: bool = True  # whether the server puts the name in quotes
 
 
 class FakeImap:
@@ -52,6 +54,8 @@ class FakeImap:
         self.password = password
         self.port = 0
         self.scheme = "imap"
+        self.capabilities = "IMAP4rev1 SPECIAL-USE"  # as `CAPABILITY` answers them
+        self.refuse_selection = False  # `BAD Parse Error` to `LIST (SPECIAL-USE)`, as iCloud does
         # Some servers answer the date after the header block of a fetch, not before it.
         self.date_last = False
         self.commands: list[str] = []  # the verb of every command, `UID FETCH` as one
@@ -112,7 +116,7 @@ class Handler(socketserver.StreamRequestHandler):
 
     def handle(self) -> None:
         fake: FakeImap = self.server.fake
-        self.send(b"* OK [CAPABILITY IMAP4rev1 SPECIAL-USE] ready")
+        self.send(b"* OK ready")
         authenticated = False
         examined: Folder | None = None
         while True:
@@ -138,6 +142,8 @@ class Handler(socketserver.StreamRequestHandler):
                     self.send(reply + b" OK logged in")
             elif not authenticated:
                 self.send(reply + b" BAD login first")
+            elif verb == "CAPABILITY":
+                self.send(b"* CAPABILITY " + fake.capabilities.encode(), reply + b" OK done")
             elif verb == "LIST":
                 fake.listed.append(arguments)
                 self.list_folders(tag, arguments)
@@ -162,12 +168,18 @@ class Handler(socketserver.StreamRequestHandler):
     def list_folders(self, tag: str, arguments: str) -> None:
         fake: FakeImap = self.server.fake
         special_only = arguments.upper().startswith("(SPECIAL-USE)")
+        if special_only and fake.refuse_selection:
+            self.send(tag.encode() + b" BAD Parse Error")
+            return
         lines = []
         for folder in fake.folders:
             if special_only and folder.special_use is None:
                 continue  # RFC 6154: the selection option lists only the folders with a use
-            attributes = f"\\HasNoChildren {folder.special_use or ''}".strip()
-            lines.append(f'* LIST ({attributes}) "/" "{folder.name}"'.encode())
+            attributes = folder.flags
+            if attributes is None:
+                attributes = f"\\HasNoChildren {folder.special_use or ''}".strip()
+            name = f'"{folder.name}"' if folder.quoted else folder.name
+            lines.append(f'* LIST ({attributes}) "/" {name}'.encode())
         self.send(*lines, tag.encode() + b" OK done")
 
     def search(self, tag: str, arguments: str, folder: Folder) -> None:

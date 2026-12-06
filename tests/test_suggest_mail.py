@@ -25,6 +25,7 @@ from tests.suggest_imap import (
     USER,
     FakeImap,
     Folder,
+    Message,
     imap_serving,
     message,
 )
@@ -88,10 +89,94 @@ def test_sent_is_found_by_special_use_and_the_replies_come_from_the_inbox(tmp_pa
         ("Ella Aaltonen", "3 contact days", "imap")
     ]
     assert fake.commands == [
-        *("LOGIN", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH"),
+        *("LOGIN", "CAPABILITY", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH"),
         *("EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"),
     ]
     assert fake.examined == ["Sent Messages", "INBOX"]
+
+
+def sent_folder_found(tmp_path: Path, fake: FakeImap, *, expected: str) -> None:
+    """Runs the sidecar against `fake`, whose Sent folder holds the mail of Ella's replies, and
+    checks that the folder it read is `expected`."""
+    db = gate_db(tmp_path)
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
+
+    result = suggest(db, contacts, config, "--yes")
+
+    assert result.returncode == 0, result.stderr
+    assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
+    assert fake.examined == [expected, "INBOX"]
+
+
+def sent_mail() -> list[Message]:
+    return [message(uid, at_age(age), to=[ELLA]) for uid, age in enumerate((0, 1, 2), start=1)]
+
+
+def test_mailbox_org_names_sent_with_an_unmarked_flag_and_an_unquoted_name(tmp_path: Path) -> None:
+    # `LIST (SPECIAL-USE) "" "*"` on imap.mailbox.org answers `(\UnMarked \Sent) "/" Sent`.
+    def special(name: str, use: str, messages: list[Message] | None = None) -> Folder:
+        return Folder(
+            name, messages or [], special_use=use, flags=f"\\UnMarked {use}", quoted=False
+        )
+
+    folders = [
+        special("Junk", "\\Junk"),
+        special("Sent", SENT, sent_mail()),
+        special("Trash", "\\Trash"),
+        special("Drafts", "\\Drafts"),
+        Folder("INBOX", [message(1, at_age(3), sender=ELLA)]),
+    ]
+    with imap_serving(folders) as fake:
+        fake.capabilities = "IMAP4rev1 SPECIAL-USE LIST-EXTENDED"
+
+        sent_folder_found(tmp_path, fake, expected="Sent")
+
+    assert fake.listed == ['(SPECIAL-USE) "" "*"']
+
+
+def test_icloud_refuses_the_special_use_list_and_a_plain_list_names_sent(tmp_path: Path) -> None:
+    # iCloud answers `LIST (SPECIAL-USE) "" "*"` with `BAD Parse Error` and a plain list with
+    # `(\Sent) "/" "Sent Messages"`.
+    folders = [
+        Folder("INBOX", [message(1, at_age(3), sender=ELLA)], flags="\\HasNoChildren"),
+        Folder("Sent Messages", sent_mail(), flags="\\Sent"),
+        Folder("Trash", flags="\\Trash"),
+    ]
+    with imap_serving(folders) as fake:
+        fake.refuse_selection = True
+
+        sent_folder_found(tmp_path, fake, expected="Sent Messages")
+
+    assert fake.listed == ['(SPECIAL-USE) "" "*"', '"" "*"']
+
+
+def test_a_server_without_special_use_is_not_asked_for_it(tmp_path: Path) -> None:
+    folders = [
+        Folder("INBOX", [message(1, at_age(3), sender=ELLA)], flags="\\HasNoChildren"),
+        Folder("Sent Messages", sent_mail(), flags="\\Sent"),
+    ]
+    with imap_serving(folders) as fake:
+        fake.capabilities = "IMAP4rev1 UIDPLUS IDLE"
+        fake.refuse_selection = True
+
+        sent_folder_found(tmp_path, fake, expected="Sent Messages")
+
+    assert fake.listed == ['"" "*"']
+    assert fake.commands[:3] == ["LOGIN", "CAPABILITY", "LIST"]
+
+
+def test_a_plain_list_that_flags_no_sent_folder_fails_the_source(tmp_path: Path) -> None:
+    db = gate_db(tmp_path)
+    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    with imap_serving([Folder("INBOX"), Folder("Sent Items", flags="\\HasNoChildren")]) as fake:
+        fake.capabilities = "IMAP4rev1"
+        config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
+
+        result = suggest(db, contacts, config, "--yes")
+
+    assert "the server names no Sent folder: set `sent_folder` in the config" in result.stdout
+    assert fake.examined == []
 
 
 def test_a_configured_sent_folder_replaces_the_special_use_lookup(tmp_path: Path) -> None:
@@ -226,7 +311,8 @@ def test_only_header_fields_and_dates_are_fetched_and_no_body_is_ever_taken_in(
 
         result = suggest(db, contacts, config, "--yes")
 
-    assert set(fake.commands) <= {"LOGIN", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"}
+    allowed = {"LOGIN", "CAPABILITY", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"}
+    assert set(fake.commands) <= allowed
     assert fake.listed == ['(SPECIAL-USE) "" "*"']
     assert sorted(set(fake.fetch_items)) == [
         "BODY.PEEK[HEADER.FIELDS (From)]",
@@ -333,7 +419,7 @@ def test_an_imaps_source_is_read_over_tls_with_the_same_commands(tmp_path: Path)
     assert fake.url.startswith("imaps://")
     assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
     assert fake.commands == [
-        *("LOGIN", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH"),
+        *("LOGIN", "CAPABILITY", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH"),
         *("EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"),
     ]
 
