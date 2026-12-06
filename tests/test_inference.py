@@ -8,6 +8,7 @@ Error shapes a stand-in cannot make (an outage mid-reply, a redirect, a slow ans
 from a small scripted server. Nothing here says anything about a real model's quality.
 """
 
+import contextlib
 import http.client
 import io
 import json
@@ -794,6 +795,52 @@ def test_a_reply_that_keeps_trickling_in_is_cut_off_at_one_deadline_for_the_whol
     # whichever part of the reply is the one trickling.
     assert elapsed < 2.0
     assert_no_corpus({"log": caplog.text})
+
+
+BODY_STALL_SECONDS = 4.0
+
+
+@contextmanager
+def error_with_stalled_body(status: int) -> Iterator[str]:
+    """A server that sends an error status and its headers at once and the body only after
+    `BODY_STALL_SECONDS`."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(status)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.flush()
+            time.sleep(BODY_STALL_SECONDS)
+            with contextlib.suppress(OSError):
+                self.wfile.write(b"{}")
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("status", [400, 500])
+def test_a_chat_call_that_is_refused_does_not_wait_for_the_body_of_the_error(
+    status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The error body is read for the decision model's 400 and nowhere else (decision.py)."""
+    with error_with_stalled_body(status) as url:
+        started = time.monotonic()
+        with pytest.raises(ClassifierUnavailable):
+            InferenceClassifier(endpoint(url), "local").classify("t", TOPIC_LIST)
+        elapsed = time.monotonic() - started
+
+    assert elapsed < BODY_STALL_SECONDS / 2
+    assert f"local inference failed: HTTP {status}" in caplog.text
 
 
 def test_a_keep_alive_chunked_reply_is_read_whole() -> None:

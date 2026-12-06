@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from glovebox import inference
-from glovebox.classification import ClassifierUnavailable, Topic
+from glovebox.classification import ClassifierRefused, ClassifierUnavailable, Topic
 from glovebox.classifier_config import Endpoint
 from glovebox.decision import DecisionClassifier, questions
 from tests.decision_standin import PATH, DecisionStandin, deciding
@@ -167,7 +167,103 @@ def test_the_stand_in_refuses_a_prompt_over_its_context_as_ollama_does() -> None
         status, error = refused_by_ollama(server.url, LONG_ITEM)
 
     assert status == 400
-    assert error == "prompt has 5739 tokens; expected 1–2048 (input is never truncated)"
+    assert error == "prompt 0 has 5739 tokens; expected 1–2048 (input is never truncated)"
+
+
+# One token a character, as links, base64 and tracking URLs come close to: the gate's estimate
+# (two ASCII characters a token) lets this much through and Ollama refuses it.
+DENSE = 1.0
+DENSE_ITEM = "Subject links\n\n" + "https://t.example/c?u=Zm9v&x=" * 500  # 14,000 chars
+
+
+def test_an_item_ollama_refuses_as_too_long_is_cut_by_the_measured_ratio_and_sent_once_more(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    item = "SECRETITEM " + DENSE_ITEM
+    with deciding(ANSWERS, context=8192, chars_per_token=DENSE) as server:
+        assert decision(server.url).decide(item, TOPIC_LIST) == ANSWERS
+
+    first, second = server.states()
+    assert item.startswith(first) and first.startswith(second) and 0 < len(second) < len(first)
+    # The first call was refused as too long and is not logged as a failure.
+    assert "SECRETITEM" not in caplog.text and "HTTP 400" not in caplog.text
+
+
+def test_the_retry_keeps_the_start_of_the_item_and_most_of_what_fits() -> None:
+    with deciding(ANSWERS, context=8192, chars_per_token=DENSE) as server:
+        decision(server.url).decide(DENSE_ITEM, TOPIC_LIST)
+
+    _, second = server.states()
+    # The room is the context less the questions: the cut must keep a good share of it.
+    assert len(second) > 8192 // 2
+
+
+def test_the_questions_are_part_of_the_measured_prompt_and_the_retry_leaves_room_for_them() -> None:
+    # Questions that take a good part of the context (the estimate leaves them their room, and
+    # a dense item the rest): cutting only the item's share of the ratio would leave it over.
+    topics = described_topics(30, 100)
+    with deciding(ANSWERS, context=8192, chars_per_token=DENSE) as server:
+        decision(server.url).decide(DENSE_ITEM, topics)
+
+    first, second = server.states()
+    assert 0 < len(second) < len(first)
+    assert len(json.dumps(sent_questions(server))) > 2500
+
+
+def test_questions_that_alone_take_more_than_the_measured_room_leave_the_item_refused() -> None:
+    message = "prompt 0 has 100000 tokens; expected 1–100 (input is never truncated)"
+    with scripted(400, json.dumps({"error": message}).encode()) as server:
+        with pytest.raises(ClassifierRefused):
+            decision(server.url).decide(DENSE_ITEM, TOPIC_LIST)
+
+    # Not a cut from the end of the item, and no second call without room for it.
+    assert server.hits == ["POST", "POST"]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "prompt 0 has 11050 tokens; expected 1–8192 (input is never truncated)",
+        "prompt has 11050 tokens; expected 1-8192 (input is never truncated)",
+    ],
+)
+def test_an_item_that_still_does_not_fit_is_refused_after_one_more_try_and_not_logged_here(
+    message: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    with scripted(400, json.dumps({"error": message}).encode()) as server:
+        with pytest.raises(ClassifierRefused) as raised:
+            decision(server.url).decide("SECRETITEM " + DENSE_ITEM, TOPIC_LIST)
+
+    # The question about the context, the call, and the one more try with a shorter state.
+    assert server.hits == ["POST", "POST", "POST"]
+    # No "HTTP 400" line per try: the one line about the refusal is the caller's. (The stand-in
+    # refuses the question about the context too, which is logged as it always is.)
+    assert "HTTP" not in caplog.text
+    assert_no_corpus({"log": caplog.text, "exception": repr(raised.value)})
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        json.dumps({"error": "the model failed"}).encode(),
+        json.dumps({"error": "prompt 0 has 100 tokens; expected 1–8192"}).encode(),
+        b"not json",
+        b"",
+    ],
+)
+def test_a_400_that_is_not_about_the_length_is_unavailable_and_not_sent_again(
+    body: bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    with scripted(400, body) as server:
+        with pytest.raises(ClassifierUnavailable) as raised:
+            decision(server.url).decide("t", TOPIC_LIST)
+
+    assert not isinstance(raised.value, ClassifierRefused)
+    assert server.hits == ["POST", "POST"]
+    assert "HTTP 400" in caplog.text
 
 
 @pytest.mark.parametrize("context", [2048, 8192])
