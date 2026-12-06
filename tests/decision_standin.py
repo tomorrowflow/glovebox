@@ -73,7 +73,9 @@ class DecisionStandin(ThreadingHTTPServer):
         self.seen: list[dict[str, Any]] = []
         self.shown: list[dict[str, Any]] = []
         self.headers_seen: list[Mapping[str, str]] = []
+        self.raw_bodies: list[bytes] = []  # each decision request's body, byte for byte
         seen, shown, headers_seen = self.seen, self.shown, self.headers_seen
+        raw_bodies = self.raw_bodies
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
@@ -87,6 +89,7 @@ class DecisionStandin(ThreadingHTTPServer):
                     self._send(200, json.dumps({"parameters": parameters}).encode())
                     return
                 seen.append({"path": self.path, "body": document})
+                raw_bodies.append(request)
                 headers_seen.append(dict(self.headers.items()))
                 tokens = prompt_tokens(document["state"], document["questions"], chars_per_token)
                 if context is not None and tokens > context:
