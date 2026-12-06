@@ -10,7 +10,8 @@ narrowed in four ways:
 - the database is read as a copy in a fresh `0700` folder, removed in a `finally`;
 - the `sqlcipher` command line is asked, after a schema check, for the chat, direction and time of
   each one-to-one message, and for no other column: `body` and `json` are never named;
-- a schema that is not the expected one fails closed: the source is skipped, the run goes on.
+- a schema that is not the expected one fails closed: the source fails, and the run goes on
+  without it, like any source that cannot be read.
 """
 
 import csv
@@ -37,7 +38,7 @@ from glovebox.suggest.events import Event, SourceRead, SuggestError
 KIND = "signal_desktop"
 CHANNEL = "signal"
 KEYCHAIN_ITEM = "Signal Safe Storage"
-SCHEMA_SKIPPED = "Signal Desktop schema not recognized, skipped"
+SCHEMA_NOT_RECOGNIZED = "Signal Desktop schema not recognized, skipped"
 # Chromium's macOS safeStorage: v10 + AES-128-CBC, key = PBKDF2-HMAC-SHA1(password, "saltysalt",
 # 1003 iterations, 16 bytes), IV = 16 spaces, PKCS7 padding.
 ENCRYPTED_PREFIX = b"v10"
@@ -102,7 +103,7 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
         if any(
             not needed <= columns.get(table, set()) for table, needed in REQUIRED_COLUMNS.items()
         ):
-            return SourceRead(KIND, [], time.monotonic() - started, skipped=SCHEMA_SKIPPED)
+            raise SuggestError(SCHEMA_NOT_RECOGNIZED)
         rows = _sqlcipher(database, key, EVENTS_QUERY.format(since=int(since.timestamp() * 1000)))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

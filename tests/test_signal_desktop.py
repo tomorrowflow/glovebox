@@ -41,7 +41,7 @@ from tests.suggest_fixtures import (
 
 ELLA = "+491701111111"
 TOM = "+491702222222"
-SCHEMA_SKIPPED = "Signal Desktop schema not recognized, skipped"
+SCHEMA_NOT_RECOGNIZED = "Signal Desktop schema not recognized, skipped"
 
 
 @pytest.fixture
@@ -177,29 +177,67 @@ def test_a_message_before_the_window_is_not_read(
     assert [e.when for e in read(desktop, monkeypatch).events] == [at_age(1)]
 
 
-@requires_sqlcipher
-def test_an_unrecognized_schema_fails_closed_and_the_run_goes_on_without_it(
-    tmp_path: Path, scratch: Path
-) -> None:
+def run_beside_a_working_source(
+    tmp_path: Path, desktop: SignalDesktop, scratch: Path
+) -> subprocess.CompletedProcess[str]:
+    """`suggest` over the Signal Desktop source, listed first, and an iMessage source that works."""
     db = tmp_path / "glovebox.db"
     operator(db, "label", "list")
-    desktop = SignalDesktop(tmp_path, schema=SCHEMA.replace("sent_at", "sentAt"))
-    desktop.build()  # a database with the altered schema, for the source to find and refuse
     messages = Messages(tmp_path / "chat.db")
     converse(messages, ELLA, sent=[0, 1, 2], received=[3])
     config = sidecar_config(
         tmp_path,
         db,
-        {"kind": "imessage", "path": str(messages.path)},
         {"kind": "signal_desktop", "path": str(desktop.home)},
+        {"kind": "imessage", "path": str(messages.path)},
     )
     contacts = address_book(tmp_path, card("Ella Aaltonen", numbers=(ELLA,)))
+    return suggest(db, contacts, config, desktop, scratch)
 
-    result = suggest(db, contacts, config, desktop, scratch)
 
+def assert_failed_alone(result: subprocess.CompletedProcess[str], message: str) -> None:
+    """The plan names the source and why it failed, the other source still proposes, and no key,
+    password or message text is anywhere in what was printed."""
     assert result.returncode == 0, result.stderr
-    assert SCHEMA_SKIPPED in result.stdout
-    assert "Ella Aaltonen" in result.stdout  # the other source still proposes her
+    output = result.stdout + result.stderr
+    assert not any(secret in output for secret in (KEY, OTHER_KEY, PASSWORD, ENCRYPTED_KEY))
+    assert SENTINEL not in output
+    assert f"source 1 (signal_desktop): FAILED, {message}" in result.stdout.splitlines()
+    rows = [line.split("\t") for line in result.stdout.splitlines() if line[:1].isdigit()]
+    assert [row[1] for row in rows] == ["Ella Aaltonen"]
+
+
+@requires_sqlcipher
+def test_an_unrecognized_schema_fails_closed_and_the_run_goes_on_without_it(
+    tmp_path: Path, scratch: Path
+) -> None:
+    desktop = SignalDesktop(tmp_path, schema=SCHEMA.replace("sent_at", "sentAt"))
+    desktop.build()  # a database with the altered schema, for the source to find and refuse
+
+    result = run_beside_a_working_source(tmp_path, desktop, scratch)
+
+    assert_failed_alone(result, SCHEMA_NOT_RECOGNIZED)
+    assert list(scratch.iterdir()) == []
+
+
+def test_a_schema_with_a_missing_column_is_refused_before_any_event_is_asked_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
+) -> None:
+    """The same refusal without `sqlcipher`: the tool is replaced by a schema with no `sent_at`."""
+    desktop = SignalDesktop(tmp_path)
+    asked: list[str] = []
+
+    def sqlcipher(database: Path, key: str, sql: str) -> list[list[str]]:
+        asked.append(sql)
+        return [["messages", "conversationId"], ["messages", "type"], ["conversations", "id"]]
+
+    monkeypatch.setattr(signal_desktop, "_copy_database", lambda *_: tmp_path / "db.sqlite")
+    monkeypatch.setattr(signal_desktop, "_sqlcipher", sqlcipher)
+
+    with pytest.raises(SuggestError, match=SCHEMA_NOT_RECOGNIZED):
+        read(desktop, monkeypatch)
+
+    assert asked == [signal_desktop.SCHEMA_QUERY]
     assert list(scratch.iterdir()) == []
 
 
@@ -223,42 +261,43 @@ def test_the_temporary_folder_is_private_holds_no_text_in_clear_and_is_gone_afte
 
 
 @requires_sqlcipher
-def test_the_temporary_folder_is_gone_after_a_failure_too(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
+def test_a_key_that_does_not_open_the_database_fails_that_source_and_leaves_no_folder_or_key(
+    tmp_path: Path, scratch: Path
 ) -> None:
     desktop = SignalDesktop(tmp_path, database_key=OTHER_KEY)  # the key in `config.json` is not its
     desktop.conversation("ella", e164=ELLA)
 
-    with pytest.raises(SuggestError) as failure:
-        read(desktop, monkeypatch)
+    result = run_beside_a_working_source(tmp_path, desktop, scratch)
 
+    assert_failed_alone(result, "Signal Desktop's database could not be opened with its key")
     assert desktop.calls("sqlcipher")  # the folder was made and used
     assert list(scratch.iterdir()) == []
-    assert KEY not in str(failure.value) and SENTINEL not in str(failure.value)
 
 
-def test_a_keychain_that_gives_no_password_stops_the_source_before_any_copy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
+def test_a_keychain_that_gives_no_password_fails_that_source_before_any_copy(
+    tmp_path: Path, scratch: Path
 ) -> None:
     desktop = SignalDesktop(tmp_path, password=None)
 
-    with pytest.raises(SuggestError):
-        read(desktop, monkeypatch)
+    result = run_beside_a_working_source(tmp_path, desktop, scratch)
 
+    assert_failed_alone(
+        result, 'the Keychain gave no "Signal Safe Storage" password: allow the access when it asks'
+    )
     assert desktop.calls("sqlcipher") == [] and list(scratch.iterdir()) == []
     [call] = desktop.calls("security")
     assert call["argv"] == ["find-generic-password", "-s", "Signal Safe Storage", "-w"]
 
 
-def test_a_wrong_path_fails_before_the_keychain_is_asked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
+def test_a_wrong_path_fails_that_source_before_the_keychain_is_asked(
+    tmp_path: Path, scratch: Path
 ) -> None:
     desktop = SignalDesktop(tmp_path)
     (desktop.home / "config.json").unlink()
 
-    with pytest.raises(SuggestError):
-        read(desktop, monkeypatch)
+    result = run_beside_a_working_source(tmp_path, desktop, scratch)
 
+    assert_failed_alone(result, "Signal Desktop's `config.json` cannot be read: check `path`")
     assert desktop.calls("security") == []
 
 
