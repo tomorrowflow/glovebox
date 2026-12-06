@@ -166,6 +166,21 @@ def test_a_server_without_special_use_is_not_asked_for_it(tmp_path: Path) -> Non
     assert fake.commands[:3] == ["LOGIN", "CAPABILITY", "LIST"]
 
 
+def test_a_server_that_refuses_capability_is_read_as_one_without_special_use(
+    tmp_path: Path,
+) -> None:
+    folders = [
+        Folder("INBOX", [message(1, at_age(3), sender=ELLA)], flags="\\HasNoChildren"),
+        Folder("Sent Messages", sent_mail(), flags="\\Sent"),
+    ]
+    with imap_serving(folders) as fake:
+        fake.capabilities = None
+
+        sent_folder_found(tmp_path, fake, expected="Sent Messages")
+
+    assert fake.listed == ['"" "*"']
+
+
 def test_a_plain_list_that_flags_no_sent_folder_fails_the_source(tmp_path: Path) -> None:
     db = gate_db(tmp_path)
     contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))

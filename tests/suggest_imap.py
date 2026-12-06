@@ -54,7 +54,8 @@ class FakeImap:
         self.password = password
         self.port = 0
         self.scheme = "imap"
-        self.capabilities = "IMAP4rev1 SPECIAL-USE"  # as `CAPABILITY` answers them
+        # as `CAPABILITY` answers them; `None` for a server that answers it `BAD`
+        self.capabilities: str | None = "IMAP4rev1 SPECIAL-USE"
         self.refuse_selection = False  # `BAD Parse Error` to `LIST (SPECIAL-USE)`, as iCloud does
         # Some servers answer the date after the header block of a fetch, not before it.
         self.date_last = False
@@ -142,7 +143,9 @@ class Handler(socketserver.StreamRequestHandler):
                     self.send(reply + b" OK logged in")
             elif not authenticated:
                 self.send(reply + b" BAD login first")
-            elif verb == "CAPABILITY":
+            elif verb == "CAPABILITY" and fake.capabilities is None:
+                self.send(reply + b" BAD not understood")
+            elif verb == "CAPABILITY" and fake.capabilities is not None:
                 self.send(b"* CAPABILITY " + fake.capabilities.encode(), reply + b" OK done")
             elif verb == "LIST":
                 fake.listed.append(arguments)
