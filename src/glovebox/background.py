@@ -96,8 +96,12 @@ class BackgroundClassifier:
                 logger.error("background classification failed: %s", type(error).__name__)
                 retry = True
             # Idle until a read leaves items waiting, or, if some could not be answered, until
-            # they are due another try.
-            self._wake.wait(self._retry.total_seconds() if retry else None)
+            # they are due another try; items the model refused are due when their backoff ends.
+            waits = [self._retry.total_seconds()] if retry else []
+            if self._refused_until:
+                due = min(self._refused_until.values()) - self._clock()
+                waits.append(max(0.0, due.total_seconds()))
+            self._wake.wait(min(waits, default=None))
 
     def _classify_waiting(self) -> bool:
         """One pass: classify what waits, always the newest item of all the accounts, until

@@ -310,6 +310,44 @@ def test_an_item_the_model_refused_as_too_long_is_not_asked_again_every_retry_wa
         worker.stop()
 
 
+def test_when_only_refused_items_remain_the_worker_wakes_for_them_when_the_backoff_is_over(
+    tmp_path: Path,
+) -> None:
+    """Nothing else keeps the passes running: a worker that idled until the next read would
+    never ask about the item again. In process, on the real clock, with a short backoff."""
+    now = datetime.now(UTC)
+    store = Store(tmp_path / "glovebox.db")
+    access = Access(tmp_path / "glovebox.db")
+    account = access.add_account("fixture", "fixture_mail", "unused")
+    config = parse_classifier_config({"topics": TOPICS, "inference": {"backend": "stub"}})
+    backend = Oversized()
+    classifier = QuarantinedClassifier(backend, config.topics, config.deadline_range)
+    item = SourceItem("m1", "bob", "t1", now - timedelta(days=1), "unread", False, text="huge")
+    source = SourceMailbox("alice", [item])
+    prepared = store.prepare_mailbox(account.handle, source, now)
+    store.commit_mailbox("fixture_mail", prepared, config.digest("fixture"), now, PENDING)
+    worker = BackgroundClassifier(
+        store,
+        access,
+        lambda: datetime.now(UTC),
+        lambda _name: classifier,
+        config,
+        lambda _account, _now: source,
+        threading.Lock(),
+        retry=timedelta(minutes=10),
+        refused_retry=timedelta(seconds=0.3),
+    )
+
+    worker.start()
+    try:
+        deadline = time.monotonic() + 15
+        while backend.calls["huge"] < 2:
+            assert time.monotonic() < deadline, "the refused item was never asked about again"
+            time.sleep(0.02)
+    finally:
+        worker.stop()
+
+
 @pytest.mark.anyio
 async def test_with_the_classifier_off_the_first_read_already_says_unavailable(
     start_gate: GateStarter, tmp_path: Path, classifier_off: dict[str, str]
