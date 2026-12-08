@@ -136,7 +136,7 @@ def project_name(tier: str) -> str:
         return override
     if tier == "test":
         return TEST_PROJECT
-    return "glovebox-" + hashlib.sha1(str(REPO).encode()).hexdigest()[:8]
+    return "glovebox-" + hashlib.sha1(str(REPO).encode(), usedforsecurity=False).hexdigest()[:8]
 
 
 def platform_backend() -> str:
