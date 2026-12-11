@@ -8,9 +8,8 @@ and the operator's own account names, nothing else.
 
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import AbstractContextManager, closing
 from pathlib import Path
-from typing import Any
 
 import anyio
 import pytest
@@ -53,7 +52,7 @@ def counts(row: dict[str, str], columns: tuple[str, ...]) -> tuple[int, ...]:
     return tuple(int(row[column]) for column in columns)
 
 
-def fixture_gate(start_gate: GateStarter, tmp_path: Path) -> Any:
+def fixture_gate(start_gate: GateStarter, tmp_path: Path) -> AbstractContextManager[RunningGate]:
     """A gate with a mail account holding one item for each status (the pending one is the
     oldest, which the worker reaches last, and is held up for good), a messenger account with
     one classified item, and an account that nobody has read."""
