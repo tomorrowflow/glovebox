@@ -28,6 +28,10 @@ _Avoid_: ID, reference, pointer, upstream ID
 A short name the operator gives a contact or an account on the gate host (`glovebox label add`, `glovebox label import` from an exported vCard file the operator confirms, `glovebox label suggest` from a plan the operator confirms, `glovebox account label`), served as `sender_label` and `account_label`. Operator-authored, so a permitted field; never taken from a source and null where the operator named nothing (ADR 0001, addendum).
 _Avoid_: Display name, nickname, alias (a sender's own name for themselves never crosses the gate)
 
+**Answered**:
+A permitted field of an item, `yes`, `no` or `unknown`: whether the operator wrote in the item's thread in a later minute than the item was received (in a group, any message of theirs counts). It is derived, not judged: the gate reads the operator's own messages as where and when only (the thread handle and the sent minute, never text), keeps them for the 30-day window, derives `answered` at every read and never serves them as items. `unknown` where the source does not deliver the operator's own messages. A reply in another thread or on another channel leaves the item `no`.
+_Avoid_: Replied, handled, done (the gate cannot know that the operator dealt with it another way)
+
 **Sidecar**:
 An offline command of the operator's command line that stays out of the gate and runs only when the operator starts it. `glovebox label suggest` is one: it reads the metadata of the operator's own message sources (who, which direction, when; never text), ranks the people of a vCard by **contact days** (distinct channel and calendar day on which the operator wrote to the person, each scored `0.5 ** (age_days / 365)`), and proposes operator labels that the operator confirms.
 _Avoid_: Agent, worker, sync

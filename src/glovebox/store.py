@@ -43,6 +43,7 @@ from glovebox.sources import (
     ReadStatus,
     SourceItem,
     SourceMailbox,
+    SourceOutgoing,
     SyncStatus,
 )
 
@@ -105,6 +106,19 @@ ITEMS_WITH_LABELS = (
     " left join accounts on accounts.handle = items.account_handle"
 )
 
+# Whether the operator answered an item, derived at every read and never stored: `unknown` for an
+# account whose source does not deliver outgoing messages, else `yes` if the operator wrote in the
+# item's thread in a later minute than the item was received (any message of theirs in a group
+# does), and `no` if not. The filters and the served field use this one expression, so a list and
+# a count of the same filter agree.
+ANSWERED = (
+    "case when not coalesce((select outgoing_covered from sync_state"
+    " where sync_state.account_handle = items.account_handle), 0) then 'unknown'"
+    " when exists (select 1 from outgoing where outgoing.account_handle = items.account_handle"
+    " and outgoing.thread_handle = items.thread_handle and outgoing.sent > items.received)"
+    " then 'yes' else 'no' end"
+)
+
 # The columns of an item row that the classifier decides, with its status.
 SEMANTIC_COLUMNS = (
     "topic, reply_needed, action_requested, deadline, item_kind, urgency,"
@@ -138,6 +152,8 @@ class PreparedMailbox:
     skipped: int = 0  # items the source held that could not be understood
     # The read status of the stored items the source did not hand over again, by item handle.
     refreshed: dict[str, ReadStatus] = field(default_factory=dict)
+    # The operator's messages inside the window, or None if the source does not deliver them.
+    outgoing: list[SourceOutgoing] | None = None
 
 
 class Store:
@@ -193,6 +209,13 @@ class Store:
             items,
             mailbox.skipped,
             {handle: mailbox.refreshed[upstream] for upstream, handle in refreshed.items()},
+            None
+            if mailbox.outgoing is None
+            else [
+                message
+                for message in mailbox.outgoing
+                if window_start <= minute(message.sent) <= window_end
+            ],
         )
 
     def commit_mailbox(
@@ -303,13 +326,36 @@ class Store:
                         contact_digest(key, _contact_identity_of(item)),
                     ),
                 )
+            database.execute("delete from outgoing where sent < ?", (window_start,))
             if complete:
+                # The operator's messages are replaced as a whole, like the items: what the
+                # source no longer holds is gone, and a source that stopped delivering them
+                # leaves none behind.
+                database.execute("delete from outgoing where account_handle = ?", (account,))
+                database.executemany(
+                    "insert or ignore into outgoing values (?, ?, ?)",
+                    [
+                        (
+                            account,
+                            _handle(database, key, "thread", account, message.thread_key),
+                            minute(message.sent),
+                        )
+                        for message in prepared.outgoing or []
+                    ],
+                )
                 status: SyncStatus = "incomplete" if prepared.skipped else "current"
                 database.execute(
                     "insert or replace into sync_state"
-                    " (account_handle, source_kind, status, last_sync, skipped)"
-                    " values (?, ?, ?, ?, ?)",
-                    (account, kind, status, minute(synced_at), prepared.skipped),
+                    " (account_handle, source_kind, status, last_sync, skipped, outgoing_covered)"
+                    " values (?, ?, ?, ?, ?, ?)",
+                    (
+                        account,
+                        kind,
+                        status,
+                        minute(synced_at),
+                        prepared.skipped,
+                        int(prepared.outgoing is not None),
+                    ),
                 )
         return waiting
 
@@ -532,7 +578,7 @@ class Store:
             rows = database.execute(
                 "select item_handle, account_handle, items.source_kind, sender_handle,"
                 " thread_handle, received, read_status, has_attachments,"
-                f" {SEMANTIC_COLUMNS}, contact_labels.label, accounts.label"
+                f" {SEMANTIC_COLUMNS}, contact_labels.label, accounts.label, {ANSWERED}"
                 f" from {ITEMS_WITH_LABELS} where {where}"
                 f" order by {SORT_ORDERS[order]} limit ? offset ?",
                 (*parameters, limit, offset),
@@ -561,6 +607,7 @@ class Store:
                 "currency": row[15],
                 "proposed_times": _served_times(row[16], proposal_bounds),
                 "classification_status": row[17],
+                "answered": row[20],
             }
             for row in rows
         ]
@@ -738,6 +785,7 @@ def _where(accounts: Sequence[str], now: datetime, filters: Filters) -> tuple[st
         ("deadline >= ?", filters.deadline_from),
         ("deadline <= ?", filters.deadline_to),
         ("classification_status = ?", filters.classification_status),
+        (f"{ANSWERED} = ?", filters.answered),
     ]
     for condition, value in optional:
         if value is not None:

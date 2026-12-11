@@ -327,6 +327,7 @@ FILTER_PARAMETERS = (
     "item_kind",
     "urgency",
     "classification_status",
+    "answered",
 )
 
 # One well-formed call of each tool, with every filter unset.

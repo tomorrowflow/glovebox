@@ -78,6 +78,12 @@ CREDENTIALS_REQUIRED: frozenset[str] = frozenset(
 HTTP_SCHEMES = ("http", "https")
 IMAP_SCHEMES = ("imap", "imaps")
 
+# The keys of the messenger document that carry the operator's own messages: a message with
+# `from_me: true` is one (it is never an item), and `outgoing_included: true` at the top says
+# the source delivers all of them, which is what makes an item `answered` `no` and not `unknown`.
+FROM_ME: Final = "from_me"
+OUTGOING_INCLUDED: Final = "outgoing_included"
+
 MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
 FETCH_TIMEOUT_SECONDS = 10
 MAX_TEXT_CHARS = 16_000  # what the classifier is shown of one item; the rest is cut off
@@ -117,6 +123,15 @@ class SourceItem:
 
 
 @dataclass(frozen=True)
+class SourceOutgoing:
+    """One message of the operator, as the gate keeps it: where and when, never what. Only
+    `answered` is derived from it; it is never an item."""
+
+    thread_key: str  # the same key the thread of an incoming item has
+    sent: datetime  # UTC, truncated to the minute
+
+
+@dataclass(frozen=True)
 class SourceMailbox:
     account_key: str
     items: list[SourceItem]
@@ -124,6 +139,10 @@ class SourceMailbox:
     # Items the gate already holds and the source did not hand over again, by upstream ID: only
     # their read status, as the source has it now.
     refreshed: dict[str, ReadStatus] = field(default_factory=dict)
+    # The operator's own messages of the window. None: the source does not deliver them, so
+    # nothing can be said of whether an item was answered (`unknown`), which is not the same as
+    # an empty list (`no`, for every item).
+    outgoing: list[SourceOutgoing] | None = None
 
 
 class SourceIncomplete(SourceError):
@@ -316,17 +335,30 @@ def store_item(
     )
 
 
+def minute_of(moment: datetime) -> datetime:
+    return moment.replace(second=0, microsecond=0)
+
+
 def store_mailbox(
-    account_key: str, candidates: Iterable[SourceItem | None], skipped: int
+    account_key: str,
+    candidates: Iterable[SourceItem | None],
+    skipped: int,
+    sent: Iterable[SourceOutgoing],
 ) -> SourceMailbox:
-    """The items of a local store, the first of any repeated ID kept; a None is counted."""
+    """The items of a local store, the first of any repeated ID kept; a None is counted. `sent`
+    is every message of the operator the store holds: a local store always delivers them."""
     items: dict[str, SourceItem] = {}
     for item in candidates:
         if item is None:
             skipped += 1
         else:
             items.setdefault(item.upstream_id, item)
-    return SourceMailbox(account_key=account_key, items=list(items.values()), skipped=skipped)
+    return SourceMailbox(
+        account_key=account_key,
+        items=list(items.values()),
+        skipped=skipped,
+        outgoing=list(dict.fromkeys(sent)),
+    )
 
 
 class LocalOrBridgeSource(FixtureSource, ABC):
@@ -396,6 +428,7 @@ class WhatsAppSource(LocalOrBridgeSource):
                 for message in found.messages
             ),
             found.skipped,
+            [SourceOutgoing(sent.chat, minute_of(sent.sent)) for sent in found.sent],
         )
 
 
@@ -429,6 +462,7 @@ class IMessageSource(LocalOrBridgeSource):
                 for message in found.messages
             ),
             found.skipped,
+            [SourceOutgoing(sent.chat, minute_of(sent.sent)) for sent in found.sent],
         )
 
 
@@ -533,6 +567,7 @@ def parse_conversations(document: object) -> SourceMailbox:
     if not isinstance(account, str) or not account or not isinstance(conversations, list):
         raise SourceError
     items: dict[str, SourceItem] = {}
+    own: dict[SourceOutgoing, None] = {}
     skipped = 0
     for conversation in conversations:
         key = conversation.get("id") if isinstance(conversation, Mapping) else None
@@ -543,12 +578,27 @@ def parse_conversations(document: object) -> SourceMailbox:
             continue
         repeats: dict[tuple[object, object], int] = {}
         for message in messages:
-            item = parse_chat_message(key, message, repeats)
-            if item is None:
+            direction = message.get(FROM_ME, False) if isinstance(message, Mapping) else False
+            if direction is False:
+                item = parse_chat_message(key, message, repeats)
+                if item is None:
+                    skipped += 1
+                elif item.upstream_id not in items:
+                    items[item.upstream_id] = item
+                continue
+            # The operator's own message: only where and when. A flag that is not a real
+            # boolean does not establish that the message was received, so it is skipped.
+            sent = parse_received(message.get("sent")) if direction is True else None
+            if sent is None:
                 skipped += 1
-            elif item.upstream_id not in items:
-                items[item.upstream_id] = item
-    return SourceMailbox(account_key=account, items=list(items.values()), skipped=skipped)
+            else:
+                own[SourceOutgoing(key, sent)] = None
+    return SourceMailbox(
+        account_key=account,
+        items=list(items.values()),
+        skipped=skipped,
+        outgoing=list(own) if document.get(OUTGOING_INCLUDED) is True else None,
+    )
 
 
 def parse_chat_message(
