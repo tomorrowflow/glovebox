@@ -24,7 +24,7 @@ from typing import Any, get_args
 from glovebox import db
 from glovebox.availability import look_ahead_range
 from glovebox.calendars import BLOCKING_STATUSES, SourceCalendar, clip_to_look_ahead, look_ahead
-from glovebox.classification import UNKNOWN, Classification, Times
+from glovebox.classification import SEMANTIC_FIELDS, UNKNOWN, Classification, Times
 from glovebox.db import MINT_ATTEMPTS, new_handle
 from glovebox.fields import ClassificationStatus
 from glovebox.formats import (
@@ -88,8 +88,10 @@ GROUP_COLUMNS: dict[GroupBy, str] = {
     "classification_status": "classification_status",
 }
 STATUSES = get_args(ClassificationStatus)
+# How an unknown value is stored: the word itself, or for proposed times its JSON string.
+UNKNOWN_VALUES = (UNKNOWN, json.dumps(UNKNOWN))
 
-ITEM_COLUMN_COUNT = 21  # the columns of the items table, in the order it declares them
+ITEM_COLUMN_COUNT = 22  # the columns of the items table, in the order it declares them
 # The values one statement is given for an `in (...)`, well below any limit.
 SQL_VARIABLES = 500
 # `config_digest` and `classification_status` in the rows `commit_mailbox` reads of the stored
@@ -129,6 +131,18 @@ class WaitingItem:
     item_handle: str
     received: str
     content_digest: str
+
+
+@dataclass(frozen=True)
+class ClassificationOutcome:
+    """One stored item's classification as far as statistics need it. `invalid` is the fields
+    that failed validation, or None if the classification was stored before they were
+    recorded."""
+
+    account: str
+    status: str
+    unknown: frozenset[str]
+    invalid: tuple[str, ...] | None
 
 
 @dataclass(frozen=True)
@@ -232,8 +246,8 @@ class Store:
             stored = {
                 row[0]: row
                 for row in database.execute(
-                    f"select item_handle, content_digest, config_digest, {SEMANTIC_COLUMNS}"
-                    " from items where account_handle = ?",
+                    f"select item_handle, content_digest, config_digest, {SEMANTIC_COLUMNS},"
+                    " invalid_fields from items where account_handle = ?",
                     (account,),
                 )
             }
@@ -263,9 +277,17 @@ class Store:
             database.executemany(
                 "update items set topic = ?, reply_needed = ?, action_requested = ?,"
                 " deadline = ?, item_kind = ?, urgency = ?, amount = ?, currency = ?,"
-                " proposed_times = ?, classification_status = ?, config_digest = ?"
-                " where item_handle = ?",
-                [(*_classification_values(unanswered), config_digest, handle) for handle in stale],
+                " proposed_times = ?, classification_status = ?, invalid_fields = ?,"
+                " config_digest = ? where item_handle = ?",
+                [
+                    (
+                        *_classification_values(unanswered),
+                        _encode_invalid(unanswered.invalid_fields),
+                        config_digest,
+                        handle,
+                    )
+                    for handle in stale
+                ],
             )
             waiting = len(stale) if unanswered.status == "pending" else 0
             waiting += int(
@@ -301,6 +323,7 @@ class Store:
                         prepared_item.content_digest,
                         config_digest,
                         contact_digest(key, _contact_identity_of(item)),
+                        _encode_invalid(classification.invalid_fields),
                     ),
                 )
             if complete:
@@ -378,24 +401,38 @@ class Store:
             database.execute(
                 "update items set topic = ?, reply_needed = ?, action_requested = ?,"
                 " deadline = ?, item_kind = ?, urgency = ?, amount = ?, currency = ?,"
-                " proposed_times = ?, classification_status = ?, config_digest = ?"
-                " where item_handle = ? and content_digest = ?",
+                " proposed_times = ?, classification_status = ?, invalid_fields = ?,"
+                " config_digest = ? where item_handle = ? and content_digest = ?",
                 (
-                    classification.topic,
-                    classification.reply_needed,
-                    classification.action_requested,
-                    classification.deadline,
-                    classification.item_kind,
-                    classification.urgency,
-                    classification.amount,
-                    classification.currency,
-                    _encode_times(classification.proposed_times),
-                    classification.status,
+                    *_classification_values(classification),
+                    _encode_invalid(classification.invalid_fields),
                     config_digest,
                     item.item_handle,
                     item.content_digest,
                 ),
             )
+
+    def classification_outcomes(self) -> list[ClassificationOutcome]:
+        """What the classifier made of every stored item, for the operator's statistics: the
+        item's account, its status and which of its semantic fields are `unknown`. Nothing of
+        the item itself, and no tool serves it."""
+        with self._reader() as database:
+            rows = database.execute(
+                f"select account_handle, {SEMANTIC_COLUMNS}, invalid_fields from items"
+            ).fetchall()
+        return [
+            ClassificationOutcome(
+                account=row[0],
+                status=row[10],
+                unknown=frozenset(
+                    name
+                    for name, value in zip(SEMANTIC_FIELDS, row[1:10], strict=True)
+                    if (value is None if name == "deadline" else value in UNKNOWN_VALUES)
+                ),
+                invalid=_decode_invalid(row[11]),
+            )
+            for row in rows
+        ]
 
     def commit_calendar(
         self, account: str, kind: str, calendar: SourceCalendar, synced_at: datetime
@@ -765,7 +802,7 @@ def _stored_classification(
     if row is None or (row[1], row[2]) != (content_digest, config_digest):
         return None
     topic, reply_needed, action_requested, deadline, item_kind, urgency = row[3:9]
-    amount, currency, proposed_times, status = row[9:13]
+    amount, currency, proposed_times, status, invalid_fields = row[9:14]
     if status not in STATUSES:
         return None
     return Classification(
@@ -779,6 +816,7 @@ def _stored_classification(
         currency,
         _decode_times(proposed_times),
         status,
+        invalid_fields=_decode_invalid(invalid_fields),
     )
 
 
@@ -796,6 +834,16 @@ def _classification_values(classification: Classification) -> tuple[object, ...]
         _encode_times(classification.proposed_times),
         classification.status,
     )
+
+
+def _encode_invalid(fields: tuple[str, ...] | None) -> str | None:
+    """The fields that failed validation as stored: their names, comma-separated (none is the
+    empty string), or null for a classification made before they were recorded."""
+    return None if fields is None else ",".join(fields)
+
+
+def _decode_invalid(stored: str | None) -> tuple[str, ...] | None:
+    return None if stored is None else tuple(filter(None, stored.split(",")))
 
 
 def _encode_times(times: Times | None) -> str | None:

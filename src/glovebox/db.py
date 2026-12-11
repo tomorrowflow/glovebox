@@ -77,7 +77,8 @@ create table if not exists items (
     classification_status text not null,
     content_digest text not null,
     config_digest text not null,
-    contact_digest text not null
+    contact_digest text not null,
+    invalid_fields text
 );
 create index if not exists items_by_received on items (received desc, item_handle);
 create table if not exists events (
@@ -119,6 +120,11 @@ def prepare(path: Path) -> None:
             database.execute("alter table accounts add column label text")
         if "contact_digest" not in {row[1] for row in database.execute("pragma table_info(items)")}:
             database.execute("alter table items add column contact_digest text not null default ''")
+        # A database from before the fields that failed validation were recorded: the column is
+        # null for the classifications already stored, which then cannot say why a field is
+        # unknown (`glovebox classification stats` counts those apart).
+        if "invalid_fields" not in {row[1] for row in database.execute("pragma table_info(items)")}:
+            database.execute("alter table items add column invalid_fields text")
         # A database from before sync counts: add the column the schema now has.
         columns = {row[1] for row in database.execute("pragma table_info(sync_state)")}
         if "skipped" not in columns:

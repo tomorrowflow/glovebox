@@ -163,7 +163,17 @@ def test_a_chat_model_that_is_down_leaves_its_values_unknown_and_keeps_the_decis
         result = QuarantinedClassifier(backend, TOPIC_LIST, RANGE).classify("t", NOW)
 
     assert result == Classification(
-        "billing", "yes", "no", None, "notification", "low", None, None, None, "partial"
+        "billing",
+        "yes",
+        "no",
+        None,
+        "notification",
+        "low",
+        None,
+        None,
+        None,
+        "partial",
+        invalid_fields=("deadline",),
     )
 
 
