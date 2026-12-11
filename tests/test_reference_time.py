@@ -27,7 +27,7 @@ from tests.decision_standin import deciding
 from tests.test_classifier import GOOD, list_items, mailbox, served
 from tests.test_gate import write_fixture
 from tests.test_hybrid import ASKING
-from tests.test_inference import Operator, completion, seed_state, standin
+from tests.test_inference import Operator, Seen, completion, seed_state, standin
 
 # Received at 23:30 UTC, which is already the next day in Berlin and still the same day in
 # New York: "tomorrow" is a different date in each.
@@ -46,8 +46,8 @@ def message_at(received: str, body: str = ASK) -> dict[str, object]:
     }
 
 
-def system_of(request: object) -> str:
-    return str(request.json["messages"][0]["content"])  # type: ignore[attr-defined]
+def system_of(request: Seen) -> str:
+    return str(request.json["messages"][0]["content"])
 
 
 async def serve_one(
