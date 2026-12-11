@@ -683,8 +683,8 @@ async def test_rows_provably_outside_the_window_or_not_received_do_not_make_it_i
     store.receive("far-no-chat", "4915550101", "2025-01-01 18:00:00+00:00")
     store.damage("far-no-chat", "chat_jid", None)
     store.receive("status", "", "2026-01-06 09:00:00+00:00", chat="status@broadcast")
-    store.receive("own", "", "2026-01-06 09:00:00+00:00", sent_by_me=True)
-    store.damage("own", "timestamp", None)
+    # The operator's own messages are no items, and one whose time cannot be read is no longer
+    # left out silently: it may have answered an item (tests/test_answered.py).
     with start_gate(accounts={"chat": store.path}, kinds={"chat": WHATSAPP}) as gate:
         async with agent_client(gate) as client:
             listing = await call(client, LIST_TOOL)
