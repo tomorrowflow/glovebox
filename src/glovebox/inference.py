@@ -2,8 +2,9 @@
 
 Local inference is an existing runtime on the gateway host (docs/inference.md); external
 inference is the same call to a provider the operator named for an account. The call
-carries the topic list, the one item's text and nothing else: no tool, no credential of
-any source and no other item. A bearer token goes only to the server whose section of
+carries the topic list, the one item's text, the reference time (when the item was received
+and the operator's zone) and nothing else: no tool, no credential of any source and no
+other item. A bearer token goes only to the server whose section of
 the configuration names a key file (local or external), and only if the operator gave
 one. The reply's text is returned as it came: the validation of `classification.py` is
 the only thing that reads it.
@@ -24,7 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
-from glovebox.classification import ClassifierUnavailable, Topic
+from glovebox.classification import ClassifierUnavailable, Reference, Topic
 from glovebox.classifier_config import Endpoint
 from glovebox.credentials import CredentialsError, read_credentials
 
@@ -86,14 +87,25 @@ a person to the recipient, "other" if none fits, or "unknown" if you cannot tell
 - "currency": only if "item_kind" is "invoice": {CURRENCY_DEFINITION}
 - "proposed_times": only if "item_kind" is "appointment_request": {PROPOSED_TIMES_DEFINITION}
 
+{{reference}}
+
 Topics:
 {{topics}}"""
 
 EXTRACTION = f"""\
 You read one message for a few values. {UNTRUSTED_TEXT}
 
+{{reference}}
+
 Answer with one JSON object and nothing else, with these keys:
 {{keys}}"""
+
+
+# Where a relative date in the message is counted from. The gate makes it, from the item's
+# received time and the operator's zone, and it is added to the instructions, never to the text.
+REFERENCE_TIME = """\
+The message was received at {received} in the time zone {zone}. Count a relative date or \
+time in it ("tomorrow", "by Friday", "next week") from that moment, in that time zone."""
 
 
 class BadStatus(Exception):
@@ -107,17 +119,26 @@ class BadStatus(Exception):
         self.reply = reply
 
 
-def instructions(topics: Sequence[Topic]) -> str:
+def reference_time(reference: Reference) -> str:
+    """The received time in the operator's zone, with its offset, and the zone's name."""
+    received = reference.received.astimezone(reference.zone)
+    return REFERENCE_TIME.format(received=received.isoformat(), zone=reference.zone.key)
+
+
+def instructions(topics: Sequence[Topic], reference: Reference) -> str:
     listing = "\n".join(
         f"- {topic.id}: {topic.name}" + (f". {topic.description}" if topic.description else "")
         for topic in topics
     )
-    return INSTRUCTIONS.format(topics=listing or "(none)")
+    return INSTRUCTIONS.format(topics=listing or "(none)", reference=reference_time(reference))
 
 
-def extraction_instructions(fields: Sequence[str]) -> str:
+def extraction_instructions(fields: Sequence[str], reference: Reference) -> str:
     """The request for the values of `fields` alone, each one of `EXTRACTED`."""
-    return EXTRACTION.format(keys="\n".join(f'- "{field}": {EXTRACTED[field]}' for field in fields))
+    return EXTRACTION.format(
+        keys="\n".join(f'- "{field}": {EXTRACTED[field]}' for field in fields),
+        reference=reference_time(reference),
+    )
 
 
 class JsonPoster:
@@ -276,13 +297,13 @@ class InferenceClassifier(JsonPoster):
         self._key_file = endpoint.key_file
         self._no_thinking = endpoint.no_thinking
 
-    def classify(self, text: str, topics: Sequence[Topic]) -> str:
-        return self._guarded(lambda: self._ask(text, instructions(topics)))
+    def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
+        return self._guarded(lambda: self._ask(text, instructions(topics, reference)))
 
-    def extract(self, text: str, fields: Sequence[str]) -> str:
+    def extract(self, text: str, fields: Sequence[str], reference: Reference) -> str:
         """The model's raw reply to a request for these fields only, the others having been
         decided elsewhere (`hybrid.py`)."""
-        return self._guarded(lambda: self._ask(text, extraction_instructions(fields)))
+        return self._guarded(lambda: self._ask(text, extraction_instructions(fields, reference)))
 
     def _ask(self, text: str, system: str) -> str:
         request: dict[str, Any] = {

@@ -75,7 +75,7 @@ def hybrid(
 
 
 def classify(classifier: QuarantinedClassifier, text: str = "Subject s\n\nbody") -> Classification:
-    return classifier.classify(text, NOW)
+    return classifier.classify(text, NOW, NOW)
 
 
 def test_an_item_with_nothing_to_extract_is_classified_by_the_decision_model_alone(
@@ -160,7 +160,7 @@ def test_a_chat_model_that_is_down_leaves_its_values_unknown_and_keeps_the_decis
             DecisionClassifier(Endpoint(decision.url, "tev1:4b")),
             InferenceClassifier(Endpoint(closed_address(), "chat-model"), "local"),
         )
-        result = QuarantinedClassifier(backend, TOPIC_LIST, RANGE).classify("t", NOW)
+        result = QuarantinedClassifier(backend, TOPIC_LIST, RANGE).classify("t", NOW, NOW)
 
     assert result == Classification(
         "billing", "yes", "no", None, "notification", "low", None, None, None, "partial"
@@ -181,7 +181,7 @@ def test_a_chat_reply_that_does_not_give_what_was_asked_is_partial(
             DecisionClassifier(Endpoint(decision.url, "tev1:4b")),
             InferenceClassifier(Endpoint(local.url, "chat-model"), "local"),
         )
-        result = QuarantinedClassifier(backend, TOPIC_LIST, RANGE).classify("t", NOW)
+        result = QuarantinedClassifier(backend, TOPIC_LIST, RANGE).classify("t", NOW, NOW)
 
     assert result.status == "partial"
     assert (result.topic, result.reply_needed, result.item_kind) == (
@@ -235,7 +235,7 @@ def test_a_decision_model_that_is_down_makes_the_item_unavailable_and_asks_no_ch
             DecisionClassifier(Endpoint(closed_address(), "tev1:4b")),
             InferenceClassifier(Endpoint(local.url, "chat-model"), "local"),
         )
-        result = QuarantinedClassifier(backend, TOPIC_LIST, RANGE).classify("t", NOW)
+        result = QuarantinedClassifier(backend, TOPIC_LIST, RANGE).classify("t", NOW, NOW)
 
     assert result.status == "unavailable"
     assert local.seen == []
@@ -305,7 +305,9 @@ def test_a_failing_decision_is_logged_as_the_backend_only(
 ) -> None:
     with scripted(500, json.dumps({"error": " ".join(CORPUS.values())}).encode()) as server:
         backend = HybridClassifier(DecisionClassifier(Endpoint(server.url, "tev1:4b")), None)
-        QuarantinedClassifier(backend, TOPIC_LIST, RANGE).classify(" ".join(CORPUS.values()), NOW)
+        QuarantinedClassifier(backend, TOPIC_LIST, RANGE).classify(
+            " ".join(CORPUS.values()), NOW, NOW
+        )
 
     assert_no_corpus({"log": caplog.text})
     assert "decision inference failed: HTTP 500" in caplog.text

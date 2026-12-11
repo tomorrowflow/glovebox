@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from glovebox.classification import ClassifierUnavailable, Topic
+from glovebox.classification import ClassifierUnavailable, Reference, Topic
 from glovebox.config import ConfigError
 
 DUE = re.compile(r"due ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z)", re.IGNORECASE)
@@ -50,7 +50,8 @@ class StubClassifier:
     def from_files(cls, script: Path | None, probe: Path | None) -> "StubClassifier":
         return cls(_load_rules(script) if script else (), probe)
 
-    def classify(self, text: str, topics: Sequence[Topic]) -> str:
+    def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
+        # The stub is not a model: it counts no relative date, so the reference is not read.
         self._record(text, topics)
         for rule in self._rules:
             if rule.match in text:

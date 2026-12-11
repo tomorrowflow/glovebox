@@ -1,4 +1,5 @@
-"""The operator's classifier configuration: topic list, deadline range and inference settings.
+"""The operator's classifier configuration: topic list, deadline range, time zone and inference
+settings.
 
 It is one JSON file named by `GLOVEBOX_CLASSIFIER_CONFIG`, read once at startup and never
 reachable through MCP. Topic names and descriptions live here and brief the classifier;
@@ -18,9 +19,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from glovebox.access import ACCOUNT_NAME
-from glovebox.classification import DeadlineRange, Topic
+from glovebox.calendars import time_zone
+from glovebox.classification import DEFAULT_ZONE, DeadlineRange, Topic
 from glovebox.config import ConfigError
 from glovebox.formats import MAX_TOPICS, MINUTE_FORMAT, RESERVED_TOPICS, TOPIC_ID_PATTERN, minute
 
@@ -45,7 +48,7 @@ DEFAULT_DECISION_MODEL = "tev1:4b"
 # Bumped when what the gate does with a proposal changes, so old classifications go stale.
 VALIDATION_VERSION = 4
 # Bumped when the prompt or the request sent to a model changes, for the same reason.
-INFERENCE_VERSION = 4
+INFERENCE_VERSION = 5
 # The same for the decision model's questions and for the chat model's narrower request after it.
 DECISION_VERSION = 3
 
@@ -68,6 +71,9 @@ class Endpoint:
 class ClassifierConfig:
     topics: tuple[Topic, ...] = ()
     deadline_range: DeadlineRange = DeadlineRange()
+    # The operator's time zone: the chat model reads a relative date ("tomorrow", "by Friday")
+    # in it, counted from the moment the item was received (`Reference`).
+    timezone: ZoneInfo = DEFAULT_ZONE
     # The default, with no configuration at all, is local inference. None, which only an
     # explicit `"backend": null` gives, turns the classifier off: every item's classification
     # is unavailable and no model is asked.
@@ -90,7 +96,8 @@ class ClassifierConfig:
     def digest(self, account: str) -> str:
         """Identifies everything a stored classification of this account depends on besides
         the item's text: the topic list, the deadline range and the account's inference
-        settings. Another account's settings are not part of it."""
+        settings, and the time zone where a chat model reads it. Another account's settings
+        are not part of it."""
         range_ = self.deadline_range
         route = self.route(account)
         endpoint = {"local": self.local, "external": self.external}.get(route or "")
@@ -98,7 +105,13 @@ class ClassifierConfig:
         if endpoint is not None:
             # `key_file` is left out on purpose: the key only lets the gate in. The backend's
             # identity is its address and model, and a new key does not change either.
-            inference += [INFERENCE_VERSION, endpoint.url, endpoint.model, endpoint.no_thinking]
+            inference += [
+                INFERENCE_VERSION,
+                endpoint.url,
+                endpoint.model,
+                endpoint.no_thinking,
+                self.timezone.key,
+            ]
         if route == "local" and self.decision is not None:
             inference += ["decision", DECISION_VERSION, self.decision.url, self.decision.model]
         document = {
@@ -148,9 +161,14 @@ def load_classifier_config(path: Path | None) -> ClassifierConfig:
 
 
 def parse_classifier_config(document: object) -> ClassifierConfig:
-    section = _object(document, {"topics", "deadline_range", "inference"}, "the configuration")
+    section = _object(
+        document, {"topics", "deadline_range", "timezone", "inference"}, "the configuration"
+    )
     topics = _topics(section.get("topics", []))
     range_ = _deadline_range(section.get("deadline_range", {}))
+    zone = time_zone(section["timezone"]) if "timezone" in section else DEFAULT_ZONE
+    if zone is None:
+        raise ConfigError("timezone must be an IANA time zone name such as Europe/Berlin")
     inference = _object(
         section.get("inference", {}),
         {"backend", "profile", "local", "decision", "external"},
@@ -174,7 +192,9 @@ def parse_classifier_config(document: object) -> ClassifierConfig:
         raise ConfigError(
             "inference.local, inference.decision and inference.external need the local backend"
         )
-    return ClassifierConfig(topics, range_, backend, profile, local, decision, external, accounts)
+    return ClassifierConfig(
+        topics, range_, zone, backend, profile, local, decision, external, accounts
+    )
 
 
 def _chat(inference: dict[str, Any], decision: Endpoint | None) -> Endpoint | None:

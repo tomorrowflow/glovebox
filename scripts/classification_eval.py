@@ -40,10 +40,12 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, get_args
+from zoneinfo import ZoneInfo
 
 from glovebox.calendars import look_ahead
 from glovebox.classification import (
     CURRENCIES,
+    DEFAULT_ZONE,
     ITEM_KINDS,
     UNKNOWN,
     URGENCIES,
@@ -332,13 +334,17 @@ def evaluate(
     deadline_range: DeadlineRange,
     clock: Callable[[], float] = time.monotonic,
     progress: Callable[[int, int], None] = lambda done, total: None,
+    zone: ZoneInfo = DEFAULT_ZONE,
 ) -> list[Outcome]:
-    """Classify each message on its own, as the gate does, and time it."""
-    classifier = QuarantinedClassifier(backend, eval_set.topics, deadline_range)
+    """Classify each message on its own, as the gate does, and time it. The set's
+    `reference_time` is when every message was received."""
+    classifier = QuarantinedClassifier(backend, eval_set.topics, deadline_range, zone)
     outcomes: list[Outcome] = []
     for index, item in enumerate(eval_set.items, start=1):
         started = clock()
-        classification = classifier.classify(item.text, eval_set.reference_time)
+        classification = classifier.classify(
+            item.text, eval_set.reference_time, eval_set.reference_time
+        )
         outcomes.append(Outcome(item, classification, clock() - started))
         progress(index, len(eval_set.items))
     return outcomes
@@ -497,6 +503,7 @@ def main() -> int:
         local_classifier(config),
         config.deadline_range,
         progress=progress,
+        zone=config.timezone,
     )
     print(file=sys.stderr)
     report = summary(outcomes, model_label(config))

@@ -29,6 +29,7 @@ from glovebox.classification import (
     ClassifierUnavailable,
     DeadlineRange,
     QuarantinedClassifier,
+    Reference,
     Topic,
 )
 from glovebox.classifier_config import parse_classifier_config
@@ -749,13 +750,19 @@ async def test_the_classifier_receives_one_items_text_and_the_topic_list_and_not
 def test_the_classifier_interface_has_no_other_input_and_a_failing_one_changes_nothing_else() -> (
     None
 ):
-    assert list(inspect.signature(Classifier.classify).parameters) == ["self", "text", "topics"]
+    assert list(inspect.signature(Classifier.classify).parameters) == [
+        "self",
+        "text",
+        "topics",
+        "reference",
+    ]
     assert [field.name for field in dataclasses.fields(Topic)] == ["id", "name", "description"]
+    assert [field.name for field in dataclasses.fields(Reference)] == ["received", "zone"]
 
     seen: list[tuple[str, tuple[Topic, ...]]] = []
 
     class Recording:
-        def classify(self, text: str, topics: Sequence[Topic]) -> str:
+        def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
             seen.append((text, tuple(topics)))
             if text == "down":
                 raise ClassifierUnavailable
@@ -767,7 +774,7 @@ def test_the_classifier_interface_has_no_other_input_and_a_failing_one_changes_n
     quarantine = QuarantinedClassifier(Recording(), topics, DeadlineRange())
     now = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
 
-    results = [quarantine.classify(text, now) for text in ("down", "broken", "fine")]
+    results = [quarantine.classify(text, now, now) for text in ("down", "broken", "fine")]
 
     assert [result.status for result in results] == ["unavailable", "unavailable", "partial"]
     assert results[2].topic == "billing"
