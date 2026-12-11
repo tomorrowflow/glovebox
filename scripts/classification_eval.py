@@ -343,7 +343,7 @@ def evaluate(
     for index, item in enumerate(eval_set.items, start=1):
         started = clock()
         classification = classifier.classify(
-            item.text, eval_set.reference_time, eval_set.reference_time
+            item.text, eval_set.reference_time, received=eval_set.reference_time
         )
         outcomes.append(Outcome(item, classification, clock() - started))
         progress(index, len(eval_set.items))

@@ -167,7 +167,7 @@ class QuarantinedClassifier:
         no one needs to be asked to know it."""
         return self._backend is not None
 
-    def classify(self, text: str, now: datetime, received: datetime) -> Classification:
+    def classify(self, text: str, now: datetime, *, received: datetime) -> Classification:
         """The classification of one item received at `received`, made at `now`."""
         if self._backend is None:
             return UNAVAILABLE

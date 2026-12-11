@@ -189,7 +189,9 @@ class BackgroundClassifier:
                 return False  # gone from the source, or changed again since the read
         del texts[account.handle][waiting.item_handle]
         now = self._clock()
-        classification = chosen.classifier.classify(held.item.text, now, held.item.received)
+        classification = chosen.classifier.classify(
+            held.item.text, now, received=held.item.received
+        )
         self._store.store_classification(held, chosen.config_digest, classification)
         if classification.refused:
             key = (waiting.item_handle, waiting.content_digest, chosen.config_digest)

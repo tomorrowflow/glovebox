@@ -134,7 +134,8 @@ REFERENCE = re.compile(r"received at (\S+) in the time zone ([A-Za-z0-9_/+-]+)\.
 
 class Resolving(ThreadingHTTPServer):
     """A chat server that answers "tomorrow at 09:00" the way a careful model would: the day
-    after the received date in the zone it was told, at nine o'clock there."""
+    after the received date in the zone it was told, at nine o'clock there, as the deadline and
+    as the one time proposed."""
 
     def __init__(self) -> None:
         class Handler(BaseHTTPRequestHandler):
@@ -147,7 +148,13 @@ class Resolving(ThreadingHTTPServer):
                     received = datetime.fromisoformat(found[1])
                     day = received.astimezone(zone).date() + timedelta(days=1)
                     deadline = datetime(day.year, day.month, day.day, 9, tzinfo=zone).isoformat()
-                reply = completion(json.dumps({**GOOD, "deadline": deadline}))
+                answer = {
+                    **GOOD,
+                    "deadline": deadline,
+                    "item_kind": "appointment_request",
+                    "proposed_times": [deadline],
+                }
+                reply = completion(json.dumps(answer))
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(reply)))
                 self.end_headers()
@@ -178,11 +185,11 @@ def resolving() -> Iterator[Resolving]:
     ("zone", "received", "now", "deadline"),
     [
         # 00:30 on the 6th in Berlin: tomorrow is the 7th, 09:00 CET.
-        (None, WINTER, "2026-01-10T12:00:00Z", "2026-01-07T08:00Z"),
+        (None, WINTER, "2026-01-06T12:00:00Z", "2026-01-07T08:00Z"),
         # 18:30 on the 5th in New York: tomorrow is the 6th, 09:00 EST.
-        ("America/New_York", WINTER, "2026-01-10T12:00:00Z", "2026-01-06T14:00Z"),
+        ("America/New_York", WINTER, "2026-01-06T12:00:00Z", "2026-01-06T14:00Z"),
         # The same in summer, when Berlin is two hours ahead of UTC: 09:00 CEST on the 7th.
-        (None, SUMMER, "2026-07-10T12:00:00Z", "2026-07-07T07:00Z"),
+        (None, SUMMER, "2026-07-06T12:00:00Z", "2026-07-07T07:00Z"),
     ],
 )
 @pytest.mark.anyio
@@ -201,14 +208,22 @@ async def test_a_relative_date_resolves_to_the_expected_utc_minute(
         fields = await serve_one(start_gate, tmp_path, operator, received, now)
 
     assert fields["deadline"] == deadline
+    assert fields["proposed_times"] == [deadline]
     assert fields["status"] == "classified"
 
 
 @pytest.mark.anyio
-async def test_an_unknown_deadline_stays_valid_with_a_reference_time(
+async def test_an_unknown_deadline_and_unknown_proposed_times_stay_valid_with_a_reference_time(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
-    unknown = json.dumps({**GOOD, "deadline": "unknown"})
+    unknown = json.dumps(
+        {
+            **GOOD,
+            "deadline": "unknown",
+            "item_kind": "appointment_request",
+            "proposed_times": "unknown",
+        }
+    )
     state = seed_state(tmp_path / "state", unknown, unknown)
     with standin("inference-local", state) as chat:
         operator = Operator(tmp_path)
@@ -217,6 +232,7 @@ async def test_an_unknown_deadline_stays_valid_with_a_reference_time(
         fields = await serve_one(start_gate, tmp_path, operator, WINTER, "2026-01-10T12:00:00Z")
 
     assert fields["deadline"] == "unknown"
+    assert fields["proposed_times"] == "unknown"
     assert fields["status"] == "classified"
 
 
