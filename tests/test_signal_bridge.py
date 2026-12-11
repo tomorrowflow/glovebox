@@ -94,6 +94,52 @@ def test_a_direct_message_a_group_message_and_an_attachment_are_events() -> None
     assert sticker is not None and sticker.has_media
 
 
+def sync(destination: dict[str, object], sent: int = 1, **data: object) -> dict[str, object]:
+    """What a linked device is told of a message the operator sent from another device."""
+    return envelope(
+        ACCOUNT,
+        sent,
+        syncMessage={"sentMessage": {"timestamp": sent, "message": "mine", **destination, **data}},
+    )
+
+
+def test_a_message_the_operator_sent_elsewhere_is_a_sent_event_with_no_text() -> None:
+    direct = parse_envelope(sync({"destinationNumber": DAVE}, sent=7))
+    uuid = parse_envelope(sync({"destinationUuid": "u-9"}, sent=8))
+    group = parse_envelope(sync({"groupInfo": {"groupId": "g1"}}, sent=9))
+    media = parse_envelope(
+        sync({"destinationNumber": DAVE}, sent=10, message=None, attachments=[{}])
+    )
+
+    # Only where it was written: the conversation, named as an incoming message names it.
+    assert direct == Event("sent", f"dm:{DAVE}|7", f"dm:{DAVE}")
+    assert uuid == Event("sent", "dm:u-9|8", "dm:u-9")
+    assert group == Event("sent", "group:g1|9", "group:g1")
+    assert media == Event("sent", f"dm:{DAVE}|10", f"dm:{DAVE}")
+
+
+def test_a_disappearing_message_of_the_operator_carries_its_lifetime() -> None:
+    event = parse_envelope(sync({"destinationNumber": DAVE}, expiresInSeconds=60))
+
+    assert event is not None and event.expires_in == timedelta(minutes=1)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        sync({}),  # no conversation to put it in
+        sync({"destinationNumber": DAVE}, message=None),  # nothing written
+        sync({"destinationNumber": DAVE}, reaction={"emoji": "x"}),
+        sync({"destinationNumber": DAVE}, message=None, remoteDelete={"timestamp": 3}),
+        sync({"destinationNumber": 5}),
+        envelope(ACCOUNT, 4, syncMessage={"sentMessage": "not an object"}),
+        envelope(ACCOUNT, 4, syncMessage={"readMessages": [{"sender": DAVE, "timestamp": 3}]}),
+    ],
+)
+def test_what_is_not_a_message_the_operator_wrote_is_no_sent_event(params: object) -> None:
+    assert parse_envelope(params) is None
+
+
 def test_a_sender_without_a_number_is_known_by_its_uuid() -> None:
     event = parse_envelope(
         {"envelope": {"sourceUuid": "u-1", "dataMessage": {"message": "x", "timestamp": 3}}}
@@ -198,6 +244,40 @@ def test_an_edit_replaces_the_text_and_a_delete_removes_the_message(
     # Deleted and replaced text is overwritten in the file, not left in a free page.
     content = (tmp_path / "data" / "history.db").read_bytes()
     assert b"secret words" not in content and b"first words" not in content
+
+
+def sent(history: History, key: str, when: datetime, **fields: Any) -> None:
+    history.apply(Event("sent", key, fields.pop("conversation", "dm:x"), **fields), when)
+
+
+def test_the_operators_messages_are_kept_as_where_and_when_for_the_same_time_as_others(
+    history: History,
+) -> None:
+    sent(history, "a", NOW, conversation="dm:a")
+    sent(history, "c", NOW, conversation="dm:c", expires_in=timedelta(hours=1))
+    sent(history, "a", NOW + timedelta(minutes=10), conversation="dm:other")  # delivered twice
+
+    first = history.recent_sent(NOW + timedelta(minutes=30))
+    sent(history, "b", NOW + timedelta(days=29), conversation="group:g")
+
+    assert first == [("a", "dm:a", int(NOW.timestamp())), ("c", "dm:c", int(NOW.timestamp()))]
+    assert [row[0] for row in history.recent_sent(NOW + timedelta(days=29, hours=1))] == ["b", "a"]
+    assert [row[0] for row in history.recent_sent(NOW + timedelta(days=30, seconds=1))] == ["b"]
+    assert history.recent_sent(NOW + timedelta(days=60)) == []
+    assert history.recent(NOW) == []  # a message of the operator is never one of the received
+
+
+def test_a_message_of_the_operator_leaves_no_text_in_the_history_file(
+    history: History, tmp_path: Path
+) -> None:
+    columns = {
+        row[1]
+        for row in sqlite3.connect(tmp_path / "data" / "history.db").execute(
+            "pragma table_info(sent)"
+        )
+    }
+
+    assert columns == {"key", "conversation", "received", "expires"}
 
 
 def test_the_history_is_closed_to_everyone_but_the_bridge_user(tmp_path: Path) -> None:
@@ -776,7 +856,12 @@ def test_an_empty_history_is_an_empty_document_not_an_error(tmp_path: Path) -> N
     with running_bridge(tmp_path) as bridge:
         status, body = bridge.get()
 
-    assert status == 200 and json.loads(body) == {"account": ACCOUNT, "conversations": []}
+    # No messages, and the document still says that it would have held the operator's own.
+    assert status == 200 and json.loads(body) == {
+        "account": ACCOUNT,
+        "outgoing_included": True,
+        "conversations": [],
+    }
 
 
 def test_the_window_moves_with_the_clock(tmp_path: Path) -> None:

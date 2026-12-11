@@ -72,6 +72,7 @@ ITEM_FIELDS = {
     "currency",
     "proposed_times",
     "classification_status",
+    "answered",
 }
 
 

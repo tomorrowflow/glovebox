@@ -208,7 +208,8 @@ class Access:
             )
 
     def remove_account(self, name: str) -> None:
-        """Remove an account, its stored items and calendar events, and its sync state.
+        """Remove an account, its stored items, outgoing messages and calendar events, and its
+        sync state.
 
         The account also leaves every token's scope.
         """
@@ -216,7 +217,7 @@ class Access:
             account = _account_named(database, name)
             if account is None:
                 raise AccessError(f"no account named {name}")
-            for table in ("items", "events", "sync_state", "token_accounts"):
+            for table in ("items", "outgoing", "events", "sync_state", "token_accounts"):
                 database.execute(f"delete from {table} where account_handle = ?", (account.handle,))
             database.execute("delete from accounts where handle = ?", (account.handle,))
 

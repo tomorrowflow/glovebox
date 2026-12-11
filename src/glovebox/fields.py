@@ -63,6 +63,13 @@ TopicId = Annotated[
     str, StringConstraints(pattern=TOPIC_ID_PATTERN, min_length=1, max_length=TOPIC_ID_MAX_LENGTH)
 ]
 YesNoUnknown = Literal["yes", "no", "unknown"]
+# What the `answered` field and its filter mean, for the output schema and the input schema alike.
+ANSWERED_TEXT = (
+    "Whether the account owner wrote in the item's thread in a later minute than the item "
+    "was received (in a group, any message of theirs counts): yes or no; unknown for a "
+    "source that does not deliver the owner's own messages. Derived from where and when "
+    "they wrote, never from what; unlike the semantic fields it is not a judgment."
+)
 # How far a classification got: every field valid, some valid, none valid, no answer, or not
 # yet asked (the background classifier has not reached the item).
 ClassificationStatus = Literal["classified", "partial", "invalid", "unavailable", "pending"]

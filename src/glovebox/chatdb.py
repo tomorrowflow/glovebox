@@ -62,13 +62,35 @@ where coalesce(m.is_from_me, 0) = 0
 order by m.date desc
 limit ?
 """
+# The operator's own messages, by the same rules, but only where and when: the conversation's guid
+# and the date. No text, no handle and no attachment are selected. Only `is_from_me = 1`
+# establishes that a message is the operator's.
+SENT_QUERY_TEMPLATE = f"""
+select
+  (select c.guid from chat c where c.ROWID =
+    (select min(j.chat_id) from chat_message_join j where j.message_id = m.ROWID)),
+  m.date,
+  count(*) over ()
+from message m
+where m.is_from_me = 1
+  and coalesce(m.item_type, 0) = 0
+  and coalesce(m.associated_message_type, 0)
+    not between {FIRST_REACTION_TYPE} and {LAST_REACTION_TYPE}
+  and exists (select 1 from chat_message_join j where j.message_id = m.ROWID)
+  {{recently_deleted}}
+  and {SECONDS_OF_DATE} >= ?
+  and {SECONDS_OF_DATE} < ?
+order by m.date desc
+limit ?
+"""
 RECENTLY_DELETED_TABLE = "chat_recoverable_message_join"
-QUERY = QUERY_TEMPLATE.format(
-    recently_deleted=(
-        f"and not exists (select 1 from {RECENTLY_DELETED_TABLE} r where r.message_id = m.ROWID)"
-    )
+NOT_RECENTLY_DELETED = (
+    f"and not exists (select 1 from {RECENTLY_DELETED_TABLE} r where r.message_id = m.ROWID)"
 )
+QUERY = QUERY_TEMPLATE.format(recently_deleted=NOT_RECENTLY_DELETED)
 QUERY_BEFORE_RECENTLY_DELETED = QUERY_TEMPLATE.format(recently_deleted="")
+SENT_QUERY = SENT_QUERY_TEMPLATE.format(recently_deleted=NOT_RECENTLY_DELETED)
+SENT_QUERY_BEFORE_RECENTLY_DELETED = SENT_QUERY_TEMPLATE.format(recently_deleted="")
 
 # Both queries stop before the end of the minute of `now`, where the gate's window ends: a
 # row dated later (a device clock that was ahead) is neither served nor a sign of life, and
@@ -106,9 +128,18 @@ class ChatMessage:
 
 
 @dataclass(frozen=True)
+class ChatSent:
+    """A message of the operator: the conversation it was written in and when, nothing else."""
+
+    chat: str
+    sent: datetime  # UTC
+
+
+@dataclass(frozen=True)
 class ChatMessages:
     messages: list[ChatMessage]
     skipped: int  # messages that could not be understood, or did not fit under the cap
+    sent: list[ChatSent] = field(default_factory=list)  # the operator's own, as far as read
 
 
 def _authorize(action: int, *_: object) -> int:
@@ -147,7 +178,8 @@ def read_messages(
     """The received messages from the minute of `since` to the end of the minute of `now`
     (UTC), newest first, at most MAX_MESSAGES. Both whole minutes are read: the gate keeps its
     window from the start of the first to the end of the last, so a cut inside either would
-    drop messages the gate would serve.
+    drop messages the gate would serve. The operator's own messages of the same window are
+    read as where and when only (`ChatSent`), at most MAX_MESSAGES too.
 
     Raises ChatDbSilent if `max_silence` is set and the database shows no activity of any
     kind (a message of either direction, a reaction) in that long before `now`. Rows dated
@@ -165,7 +197,9 @@ def read_messages(
             (RECENTLY_DELETED_TABLE,),
         ).fetchone()
         query = QUERY if has_recently_deleted else QUERY_BEFORE_RECENTLY_DELETED
+        sent_query = SENT_QUERY if has_recently_deleted else SENT_QUERY_BEFORE_RECENTLY_DELETED
         rows = database.execute(query, (seconds, until, MAX_MESSAGES)).fetchall()
+        sent_rows = database.execute(sent_query, (seconds, until, MAX_MESSAGES)).fetchall()
         newest = database.execute(NEWEST_QUERY, (until,)).fetchone()[0]
     if max_silence is not None:
         # A readable file proves only that it can be opened. Messages that stops syncing
@@ -180,7 +214,18 @@ def read_messages(
             skipped += 1
         else:
             messages.append(message)
-    return ChatMessages(messages, skipped + max(0, total - len(rows)))
+    # What the operator wrote that cannot be read, or does not fit under the cap, may have
+    # answered an item: it counts as skipped, so that the account is `incomplete`.
+    sent_total = int(sent_rows[0][-1]) if sent_rows else 0
+    sent: list[ChatSent] = []
+    for chat, date, _ in sent_rows:
+        written = time_of(date)
+        if not isinstance(chat, str) or not chat or written is None:
+            skipped += 1
+        else:
+            sent.append(ChatSent(chat, written))
+    skipped += max(0, total - len(rows)) + max(0, sent_total - len(sent_rows))
+    return ChatMessages(messages, skipped, sent)
 
 
 def _message_of(row: tuple[object, ...]) -> ChatMessage | None:

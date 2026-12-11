@@ -58,6 +58,20 @@ where coalesce(is_from_me = 1, 0) = 0
     and (timestamp < ? or timestamp >= ?)
   )
 """
+# The operator's own messages, by the same bounds, but only where and when: the chat and the time.
+# Only a flag of 1 establishes that a message is the operator's. A broadcast list or a status
+# update is no conversation, so writing in it answers nothing.
+WHATSAPP_MCP_SENT_QUERY = """
+select chat_jid, timestamp
+from messages
+where coalesce(is_from_me = 1, 0) = 1
+  and coalesce(chat_jid, '') not like '%@broadcast'
+  and not (
+    typeof(timestamp) = 'text'
+    and coalesce(date(substr(timestamp, 1, 10)) = substr(timestamp, 1, 10), 0)
+    and (timestamp < ? or timestamp >= ?)
+  )
+"""
 WHATSAPP_MCP_ACTIVITY_QUERY = (
     "select timestamp from messages where timestamp >= ? and timestamp < ?"
 )
@@ -79,6 +93,17 @@ where coalesce(from_me = 1, 0) = 0
     and (ts < ? or (ts >= ? and ts < {UNIX_SECONDS_LIMIT}))
   )
 """
+WACLI_SENT_QUERY = f"""
+select chat_jid, ts
+from messages
+where coalesce(from_me = 1, 0) = 1
+  and coalesce(chat_jid, '') not like '%@broadcast'
+  and not (
+    typeof(ts) in ('integer', 'real')
+    and ts > 0
+    and (ts < ? or (ts >= ? and ts < {UNIX_SECONDS_LIMIT}))
+  )
+"""
 WACLI_ACTIVITY_QUERY = "select ts from messages where ts >= ? and ts < ?"
 PAIRED_QUERY = "select 1 from whatsmeow_device limit 1"
 
@@ -90,14 +115,16 @@ BOUND_MARGIN = timedelta(days=2)
 
 @dataclass(frozen=True)
 class Layout:
-    """One bridge's store: its files, its two queries (each takes a low and a high bound), how
-    the bounds are made from the window and how a stored time becomes a UTC time. Both queries
-    return the columns id, chat, sender, text, time, has-media flag, sent-by-me, in that order."""
+    """One bridge's store: its files, its queries (each takes a low and a high bound), how the
+    bounds are made from the window and how a stored time becomes a UTC time. The messages query
+    returns the columns id, chat, sender, text, time, has-media flag, sent-by-me, in that order;
+    the sent query the chat and the time of the operator's own messages."""
 
     history_file: str
     session_file: str | None  # a file read only for a paired device; None if never opened
     revoked_marker: str | None  # a file whose presence, never its content, means a lost session
     messages_query: str
+    sent_query: str
     activity_query: str
     window_bounds: Callable[[datetime, datetime], tuple[object, object]]
     activity_bounds: Callable[[datetime, datetime, timedelta], tuple[object, object]]
@@ -138,6 +165,7 @@ WHATSAPP_MCP = Layout(
     session_file="whatsapp.db",
     revoked_marker=None,
     messages_query=WHATSAPP_MCP_MESSAGES_QUERY,
+    sent_query=WHATSAPP_MCP_SENT_QUERY,
     activity_query=WHATSAPP_MCP_ACTIVITY_QUERY,
     window_bounds=lambda first, until: (_day(first - BOUND_MARGIN), _day(until + BOUND_MARGIN)),
     activity_bounds=lambda now, until, silence: (
@@ -151,6 +179,7 @@ WACLI = Layout(
     session_file=None,
     revoked_marker="SESSION_REVOKED",
     messages_query=WACLI_MESSAGES_QUERY,
+    sent_query=WACLI_SENT_QUERY,
     activity_query=WACLI_ACTIVITY_QUERY,
     window_bounds=lambda first, until: (int(first.timestamp()), int(until.timestamp())),
     activity_bounds=lambda now, until, silence: (
@@ -172,16 +201,26 @@ class WhatsAppMessage:
 
 
 @dataclass(frozen=True)
+class WhatsAppSent:
+    """A message of the operator: the chat it was written in and when, nothing else."""
+
+    chat: str
+    sent: datetime  # UTC
+
+
+@dataclass(frozen=True)
 class WhatsAppMessages:
     messages: list[WhatsAppMessage]
     skipped: int  # messages that could not be understood, or did not fit under the cap
+    sent: list[WhatsAppSent] = field(default_factory=list)  # the operator's own
 
 
 def read_messages(
     store: Path, since: datetime, *, now: datetime, max_silence: timedelta | None
 ) -> WhatsAppMessages:
     """The received messages from the minute of `since` to the end of the minute of `now`
-    (UTC), newest first, at most MAX_MESSAGES.
+    (UTC), newest first, at most MAX_MESSAGES, and the operator's own messages of the same
+    window as where and when only.
 
     Raises ChatDbBlocked if the store cannot be opened, for the wacli layout its revocation
     marker exists, or for the lharries layout its session holds no paired device, and
@@ -218,6 +257,19 @@ def read_messages(
                     # known to be over the cap.
                     skipped += len(found) - MAX_MESSAGES
                     found = _newest(found)
+        # One per chat and minute is all that is used, which also bounds what is held.
+        written_in: dict[tuple[str, datetime], WhatsAppSent] = {}
+        for chat, stamp in database.execute(layout.sent_query, layout.window_bounds(first, until)):
+            written = layout.time_of(stamp)
+            if written is None or not isinstance(chat, str) or not chat:
+                # It may have answered an item, so it is counted: the account is `incomplete`.
+                skipped += 1
+            elif first <= written < until:
+                minute = written.replace(second=0, microsecond=0)
+                written_in[(chat, minute)] = WhatsAppSent(chat, minute)
+        sent = sorted(written_in.values(), key=lambda message: message.sent, reverse=True)
+        skipped += max(0, len(sent) - MAX_MESSAGES)  # the oldest, over the cap, may have answered
+        sent = sent[:MAX_MESSAGES]
         newest = None
         if max_silence is not None:
             bounds = layout.activity_bounds(now, until, max_silence)
@@ -227,7 +279,7 @@ def read_messages(
     if max_silence is not None and (newest is None or now - newest > max_silence):
         raise ChatDbSilent
     kept = _newest(found)
-    return WhatsAppMessages(kept, skipped + len(found) - len(kept))
+    return WhatsAppMessages(kept, skipped + len(found) - len(kept), sent)
 
 
 def _layout_of(store: Path) -> Layout:

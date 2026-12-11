@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import IO, Final, Literal
 
 from glovebox.credentials import CredentialsError, read_credentials
-from glovebox.sources import MAX_TEXT_CHARS, is_loopback
+from glovebox.sources import FROM_ME, MAX_TEXT_CHARS, OUTGOING_INCLUDED, is_loopback
 
 WINDOW: Final = timedelta(days=30)
 # What one answer may weigh: the gate refuses a document over 4 MiB. Messages beyond it are
@@ -75,7 +75,8 @@ def says_session_lost(text: str) -> bool:
 class Event:
     """One thing a received envelope means for the history."""
 
-    action: Literal["add", "edit", "delete"]
+    # `sent`: a message the operator wrote on another device, kept as where and when only.
+    action: Literal["add", "edit", "delete", "sent"]
     key: str  # the sender and the sender's timestamp of the message the event is about
     conversation: str = ""
     sender: str = ""
@@ -92,10 +93,49 @@ def _timestamp(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _group(message: Mapping[str, object]) -> str | None:
+    """The conversation of a message written in a group, else None."""
+    group = message.get("groupInfo")
+    group_id = group.get("groupId") if isinstance(group, Mapping) else None
+    return f"group:{group_id}" if isinstance(group_id, str) and group_id else None
+
+
+def _sent_event(sync: Mapping[str, object]) -> Event | None:
+    """A message the operator wrote on another device, as told to this one: only the
+    conversation and the timestamp are read, never the text, the quote or anything else. The
+    same rule as for a received message decides whether it is one: it carries text, an
+    attachment or a sticker, and is no reaction or deletion."""
+    message = sync.get("sentMessage")
+    if not isinstance(message, Mapping) or "reaction" in message:
+        return None
+    sent = _timestamp(message.get("timestamp"))
+    attachments = message.get("attachments")
+    has_content = (
+        bool(message.get("message"))
+        or "sticker" in message
+        or (isinstance(attachments, list) and len(attachments) > 0)
+    )
+    person = message.get("destinationNumber") or message.get("destinationUuid")
+    conversation = _group(message) or (
+        f"dm:{person}" if isinstance(person, str) and person else None
+    )
+    if sent is None or conversation is None or not has_content:
+        return None
+    expires = message.get("expiresInSeconds")
+    return Event(
+        "sent",
+        f"{conversation}|{sent}",
+        conversation=conversation,
+        expires_in=timedelta(seconds=min(expires, WINDOW // timedelta(seconds=1)))
+        if isinstance(expires, int) and expires > 0
+        else None,
+    )
+
+
 def parse_envelope(params: object) -> Event | None:
     """The event a `receive` notification stands for, or None for everything that is not a
-    message from someone else: receipts, typing, reactions, the operator's own messages
-    (sync), calls, stories and anything that cannot be understood."""
+    message from someone else or one the operator wrote on another device: receipts, typing,
+    reactions, calls, stories and anything that cannot be understood."""
     if not isinstance(params, Mapping):
         return None
     result = params.get("result", params)
@@ -105,6 +145,9 @@ def parse_envelope(params: object) -> Event | None:
     sender = envelope.get("sourceNumber") or envelope.get("sourceUuid")
     if not isinstance(sender, str) or not sender:
         return None
+    sync = envelope.get("syncMessage")
+    if isinstance(sync, Mapping):
+        return _sent_event(sync)
     edit = envelope.get("editMessage")
     if isinstance(edit, Mapping):
         message = edit.get("dataMessage")
@@ -127,15 +170,11 @@ def parse_envelope(params: object) -> Event | None:
     text = _text(message.get("message"))
     if not text and not has_media:
         return None
-    group = message.get("groupInfo")
-    group_id = group.get("groupId") if isinstance(group, Mapping) else None
     expires = message.get("expiresInSeconds")
     return Event(
         "add",
         f"{sender}|{sent}",
-        conversation=f"group:{group_id}"
-        if isinstance(group_id, str) and group_id
-        else f"dm:{sender}",
+        conversation=_group(message) or f"dm:{sender}",
         sender=sender,
         text=text,
         has_media=has_media,
@@ -163,11 +202,23 @@ class History:
             " sender text not null, received integer not null, expires integer not null,"
             " has_media integer not null, text text not null)"
         )
+        # The operator's own messages from other devices: where and when, no text and no
+        # sender, kept as long as the received ones and not a day more.
+        self._db.execute(
+            "create table if not exists sent (key text primary key, conversation text not null,"
+            " received integer not null, expires integer not null)"
+        )
 
     def apply(self, event: Event, now: datetime) -> None:
         moment = int(now.timestamp())
         with self._lock:
-            if event.action == "add":
+            if event.action == "sent":
+                expires = now + min(event.expires_in or WINDOW, WINDOW)
+                self._db.execute(
+                    "insert or ignore into sent values (?, ?, ?, ?)",
+                    (event.key, event.conversation, moment, int(expires.timestamp())),
+                )
+            elif event.action == "add":
                 expires = now + min(event.expires_in or WINDOW, WINDOW)
                 self._db.execute(
                     "insert or ignore into messages values (?, ?, ?, ?, ?, ?, ?)",
@@ -206,11 +257,28 @@ class History:
             ).fetchall()
         return [(k, c, s, r, bool(m), t) for k, c, s, r, m, t in rows]
 
+    def recent_sent(self, now: datetime) -> list[tuple[str, str, int]]:
+        """The operator's messages inside the window, newest first: key, conversation, time the
+        bridge was told of it (epoch seconds). Nothing else is kept of them."""
+        with self._lock:
+            self._prune(int(now.timestamp()))
+            rows = self._db.execute(
+                "select key, conversation, received from sent order by received desc, key"
+            ).fetchall()
+        return [(k, c, r) for k, c, r in rows]
+
     def _prune(self, moment: int) -> None:
         cutoff = moment - int(WINDOW.total_seconds())
-        self._db.execute(
-            "delete from messages where expires <= ? or received < ?", (moment, cutoff)
-        )
+        for table in ("messages", "sent"):
+            self._db.execute(
+                f"delete from {table} where expires <= ? or received < ?", (moment, cutoff)
+            )
+
+
+def _minute(epoch_seconds: int) -> str:
+    """A time as the document spells it: UTC, to the minute."""
+    moment = datetime.fromtimestamp(epoch_seconds, UTC).replace(second=0, microsecond=0)
+    return moment.isoformat().replace("+00:00", "Z")
 
 
 class Bridge:
@@ -343,19 +411,32 @@ class Bridge:
         if not self.running or not self.verified():
             return 503, b""
         now = self._clock()
-        conversations: dict[str, list[dict[str, object]]] = {}
-        spent = 0
-        missing = self._missed_messages()
+        entries: list[tuple[int, str, dict[str, object]]] = []
         for key, conversation, sender, received, has_media, text in self._history.recent(now):
-            sent = datetime.fromtimestamp(received, UTC).replace(second=0, microsecond=0)
             message: dict[str, object] = {
                 "id": key,
                 "from": sender,
-                "sent": sent.isoformat().replace("+00:00", "Z"),
+                "sent": _minute(received),
                 "text": text,
             }
             if has_media:
                 message["media"] = [{}]
+            entries.append((received, conversation, message))
+        # The operator's own messages: where and when only, and no `from` or text to carry.
+        # One per conversation and minute is all the gate can use, and keeps a chatty operator
+        # from crowding received messages out of the document's budget.
+        seen: set[tuple[str, str]] = set()
+        for key, conversation, received in self._history.recent_sent(now):
+            if (conversation, _minute(received)) not in seen:
+                seen.add((conversation, _minute(received)))
+                entries.append(
+                    (received, conversation, {"id": key, FROM_ME: True, "sent": _minute(received)})
+                )
+        entries.sort(key=lambda entry: entry[0], reverse=True)  # newest first, as the budget wants
+        conversations: dict[str, list[dict[str, object]]] = {}
+        spent = 0
+        missing = self._missed_messages()
+        for _, conversation, message in entries:
             spent += len(json.dumps(message))
             if spent > DOCUMENT_BUDGET:
                 missing += 1
@@ -367,7 +448,9 @@ class Bridge:
         ]
         if missing:
             listed.append({"id": "missing", "messages": [{}] * missing})
-        return 200, json.dumps({"account": self.account, "conversations": listed}).encode()
+        # The bridge keeps and serves every message of the operator, which says so.
+        document = {"account": self.account, OUTGOING_INCLUDED: True, "conversations": listed}
+        return 200, json.dumps(document).encode()
 
 
 def make_server(bridge: Bridge, token: str, host: str, port: int) -> ThreadingHTTPServer:
