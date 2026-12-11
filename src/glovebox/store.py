@@ -140,7 +140,7 @@ class ClassificationOutcome:
     recorded."""
 
     account: str
-    status: str
+    status: ClassificationStatus
     unknown: frozenset[str]
     invalid: tuple[str, ...] | None
 

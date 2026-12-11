@@ -188,7 +188,8 @@ async def test_a_classification_stored_before_causes_were_recorded_is_counted_as
 ) -> None:
     with fixture_gate(start_gate, tmp_path) as gate:
         await until_one_is_pending(gate)
-    # What a database from before the cause was recorded holds: no column at all.
+    # Below the seam on purpose: the database as the version before the cause was recorded left
+    # it, with no column for it at all.
     with closing(sqlite3.connect(gate.db)) as database, database:
         database.execute("alter table items drop column invalid_fields")
     stats = operator(gate.db, "classification", "stats")

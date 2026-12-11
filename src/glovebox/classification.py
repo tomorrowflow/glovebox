@@ -35,20 +35,17 @@ MAX_OUTPUT_CHARS = 2048
 DEFAULT_DEADLINE_DAYS_AHEAD = 365
 
 UNKNOWN: Final = "unknown"
-# The semantic fields in the order the gate stores them. The last three exist only for an
-# invoice (`amount`, `currency`) or an appointment request (`proposed_times`).
-SEMANTIC_FIELDS: Final = (
+# The fields every item has, then the ones that exist only for an invoice (`amount`,
+# `currency`) or an appointment request (`proposed_times`), in the order the gate stores them.
+CORE_FIELDS: Final = (
     "topic",
     "reply_needed",
     "action_requested",
     "deadline",
     "item_kind",
     "urgency",
-    "amount",
-    "currency",
-    "proposed_times",
 )
-CORE_FIELDS: Final = SEMANTIC_FIELDS[:6]
+SEMANTIC_FIELDS: Final = (*CORE_FIELDS, "amount", "currency", "proposed_times")
 # Proposed times as classified: minutes soonest first (possibly none), or `unknown`.
 Times = tuple[str, ...] | Literal["unknown"]
 YES_NO = ("yes", "no")

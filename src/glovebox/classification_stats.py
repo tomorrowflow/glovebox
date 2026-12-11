@@ -8,14 +8,12 @@ runs on the gate host outside MCP, and what it prints could cross the gate).
 
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from typing import TextIO, get_args
+from typing import TextIO
 
 from glovebox.access import Account
 from glovebox.classification import SEMANTIC_FIELDS
-from glovebox.fields import ClassificationStatus
-from glovebox.store import ClassificationOutcome
+from glovebox.store import STATUSES, ClassificationOutcome
 
-STATUSES = get_args(ClassificationStatus)
 # Why a field is `unknown`: nobody has asked yet (`pending`), the classifier could not answer
 # (`failed`: the item is `unavailable`), the model's answer was `unknown`, which is valid
 # (`chat_unknown`, and for a value nobody was asked to write out), the proposal failed
