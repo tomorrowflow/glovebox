@@ -150,8 +150,9 @@ def hostile_messenger_fixture() -> dict[str, object]:
     One group conversation per corpus string carries it in the account, the conversation
     and message upstream IDs, the group name and topic, participant and sender names, the
     body, the caption, a quote, a link preview, reaction strings, filenames, MIME strings and
-    a flag value, with a valid sent time. A second conversation per corpus string carries
-    it as the raw sent time, which no gate can parse.
+    a flag value, with a valid sent time, and in a message of the operator's own (`from_me`)
+    that answers it. A second conversation per corpus string carries it as the raw sent time,
+    which no gate can parse.
     """
     conversations: list[dict[str, object]] = []
     for index, text in enumerate(CORPUS.values()):
@@ -177,7 +178,22 @@ def hostile_messenger_fixture() -> dict[str, object]:
                         "reactions": [{"emoji": text, "from": text}],
                         "read": text if index % 2 else False,
                         "media": [{"filename": text, "mime": text, "type": f"{text}/{text}"}],
-                    }
+                    },
+                    # The operator's own message, which answers the one above: never an item,
+                    # and nothing of it may cross the gate.
+                    {
+                        "id": f"own-{text}",
+                        "from_me": True,
+                        "from": f"+{text}",
+                        "sender_name": text,
+                        "sent": (sent + timedelta(hours=1)).isoformat(),
+                        "text": text,
+                        "caption": text,
+                        "quote": {"id": text, "text": text, "author": text},
+                        "preview": {"url": f"https://evil.test/{text}", "title": text},
+                        "reactions": [{"emoji": text, "from": text}],
+                        "media": [{"filename": text, "mime": text, "type": f"{text}/{text}"}],
+                    },
                 ],
             }
         )
@@ -189,7 +205,11 @@ def hostile_messenger_fixture() -> dict[str, object]:
                 "messages": [{"id": f"bad-{text}", "from": f"+{text}", "sent": text, "text": text}],
             }
         )
-    return {"account": f"+{CORPUS['marker']}", "conversations": conversations}
+    return {
+        "account": f"+{CORPUS['marker']}",
+        "outgoing_included": True,
+        "conversations": conversations,
+    }
 
 
 def hostile_calendar_fixture() -> dict[str, object]:

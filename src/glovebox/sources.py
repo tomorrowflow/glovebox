@@ -128,7 +128,7 @@ class SourceOutgoing:
     `answered` is derived from it; it is never an item."""
 
     thread_key: str  # the same key the thread of an incoming item has
-    sent: datetime  # UTC, truncated to the minute
+    sent: datetime  # UTC; the store keeps the minute
 
 
 @dataclass(frozen=True)
@@ -335,10 +335,6 @@ def store_item(
     )
 
 
-def minute_of(moment: datetime) -> datetime:
-    return moment.replace(second=0, microsecond=0)
-
-
 def store_mailbox(
     account_key: str,
     candidates: Iterable[SourceItem | None],
@@ -428,7 +424,7 @@ class WhatsAppSource(LocalOrBridgeSource):
                 for message in found.messages
             ),
             found.skipped,
-            [SourceOutgoing(sent.chat, minute_of(sent.sent)) for sent in found.sent],
+            [SourceOutgoing(sent.chat, sent.sent) for sent in found.sent],
         )
 
 
@@ -462,7 +458,7 @@ class IMessageSource(LocalOrBridgeSource):
                 for message in found.messages
             ),
             found.skipped,
-            [SourceOutgoing(sent.chat, minute_of(sent.sent)) for sent in found.sent],
+            [SourceOutgoing(sent.chat, sent.sent) for sent in found.sent],
         )
 
 

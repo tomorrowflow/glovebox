@@ -257,14 +257,19 @@ def read_messages(
                     # known to be over the cap.
                     skipped += len(found) - MAX_MESSAGES
                     found = _newest(found)
-        sent: list[WhatsAppSent] = []
+        # One per chat and minute is all that is used, which also bounds what is held.
+        written_in: dict[tuple[str, datetime], WhatsAppSent] = {}
         for chat, stamp in database.execute(layout.sent_query, layout.window_bounds(first, until)):
             written = layout.time_of(stamp)
             if written is None or not isinstance(chat, str) or not chat:
                 # It may have answered an item, so it is counted: the account is `incomplete`.
                 skipped += 1
             elif first <= written < until:
-                sent.append(WhatsAppSent(chat, written))
+                minute = written.replace(second=0, microsecond=0)
+                written_in[(chat, minute)] = WhatsAppSent(chat, minute)
+        sent = sorted(written_in.values(), key=lambda message: message.sent, reverse=True)
+        skipped += max(0, len(sent) - MAX_MESSAGES)  # the oldest, over the cap, may have answered
+        sent = sent[:MAX_MESSAGES]
         newest = None
         if max_silence is not None:
             bounds = layout.activity_bounds(now, until, max_silence)

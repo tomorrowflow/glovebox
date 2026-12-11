@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import IO, Final, Literal
 
 from glovebox.credentials import CredentialsError, read_credentials
-from glovebox.sources import MAX_TEXT_CHARS, is_loopback
+from glovebox.sources import FROM_ME, MAX_TEXT_CHARS, OUTGOING_INCLUDED, is_loopback
 
 WINDOW: Final = timedelta(days=30)
 # What one answer may weigh: the gate refuses a document over 4 MiB. Messages beyond it are
@@ -423,10 +423,15 @@ class Bridge:
                 message["media"] = [{}]
             entries.append((received, conversation, message))
         # The operator's own messages: where and when only, and no `from` or text to carry.
+        # One per conversation and minute is all the gate can use, and keeps a chatty operator
+        # from crowding received messages out of the document's budget.
+        seen: set[tuple[str, str]] = set()
         for key, conversation, received in self._history.recent_sent(now):
-            entries.append(
-                (received, conversation, {"id": key, "from_me": True, "sent": _minute(received)})
-            )
+            if (conversation, _minute(received)) not in seen:
+                seen.add((conversation, _minute(received)))
+                entries.append(
+                    (received, conversation, {"id": key, FROM_ME: True, "sent": _minute(received)})
+                )
         entries.sort(key=lambda entry: entry[0], reverse=True)  # newest first, as the budget wants
         conversations: dict[str, list[dict[str, object]]] = {}
         spent = 0
@@ -444,7 +449,7 @@ class Bridge:
         if missing:
             listed.append({"id": "missing", "messages": [{}] * missing})
         # The bridge keeps and serves every message of the operator, which says so.
-        document = {"account": self.account, "outgoing_included": True, "conversations": listed}
+        document = {"account": self.account, OUTGOING_INCLUDED: True, "conversations": listed}
         return 200, json.dumps(document).encode()
 
 

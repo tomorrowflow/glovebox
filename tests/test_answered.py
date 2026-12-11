@@ -651,6 +651,26 @@ async def test_the_operators_own_whatsapp_messages_answer_items_and_are_never_it
 
 
 @pytest.mark.anyio
+async def test_the_operators_imessages_are_read_on_macos_before_recently_deleted(
+    start_gate: GateStarter, messages_db: MessagesDb
+) -> None:
+    """macOS before 14 has no `chat_recoverable_message_join` table."""
+    messages_db.receive("i1", BOB, "2026-01-05T18:00:00Z", chat="iMessage;-;bob")
+    messages_db.receive(
+        "o1", OPERATOR_ID, "2026-01-05T18:30:00Z", chat="iMessage;-;bob", sent_by_me=True
+    )
+    with closing(sqlite3.connect(messages_db.path, isolation_level=None)) as database:
+        database.execute("drop table chat_recoverable_message_join")
+    with start_gate(
+        accounts={"chat": messages_db.path}, kinds={"chat": IMESSAGE}, extra_env=NO_SILENCE
+    ) as gate:
+        async with agent_client(gate) as client:
+            listing = await call(client, LIST_TOOL)
+
+    assert [item["answered"] for item in served(listing)] == ["yes"]
+
+
+@pytest.mark.anyio
 async def test_a_reply_in_the_same_minute_is_not_known_to_be_later(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
