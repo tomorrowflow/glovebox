@@ -1,8 +1,10 @@
 """The quarantined classifier's seam and the validation of what it proposes (ADR 0002).
 
-The classifier is a plain function of two inputs: one item's text and the operator's
-topic list. It has no tool, no credential and no other item's handle to use, and what it
-returns is untrusted text. This module is the only place that text is read: it is parsed,
+The classifier is a plain function of three inputs: one item's text, the operator's topic
+list and a reference time (the moment the item was received and the operator's time zone,
+both made by the gate, so that a relative date in the text has something to count from). It
+has no tool, no credential and no other item's handle to use, and what it returns is
+untrusted text. This module is the only place that text is read: it is parsed,
 and each of the semantic fields is checked on its own against its closed vocabulary or
 bounds. A field that fails becomes `unknown`; the raw output is dropped as soon as
 it has been checked and is neither logged nor kept.
@@ -16,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Final, Literal, Protocol, get_args
+from zoneinfo import ZoneInfo
 
 from glovebox.calendars import look_ahead
 from glovebox.fields import ClassificationStatus, Currency, ItemKind, Urgency
@@ -35,6 +38,17 @@ MAX_OUTPUT_CHARS = 2048
 DEFAULT_DEADLINE_DAYS_AHEAD = 365
 
 UNKNOWN: Final = "unknown"
+# The fields every item has, then the ones that exist only for an invoice (`amount`,
+# `currency`) or an appointment request (`proposed_times`), in the order the gate stores them.
+CORE_FIELDS: Final = (
+    "topic",
+    "reply_needed",
+    "action_requested",
+    "deadline",
+    "item_kind",
+    "urgency",
+)
+SEMANTIC_FIELDS: Final = (*CORE_FIELDS, "amount", "currency", "proposed_times")
 # Proposed times as classified: minutes soonest first (possibly none), or `unknown`.
 Times = tuple[str, ...] | Literal["unknown"]
 YES_NO = ("yes", "no")
@@ -69,8 +83,20 @@ class ClassifierRefused(ClassifierUnavailable):
     length the model measured."""
 
 
+DEFAULT_ZONE: Final = ZoneInfo("Europe/Berlin")
+
+
+@dataclass(frozen=True)
+class Reference:
+    """What a relative date in an item's text ("tomorrow", "by Friday") is counted from: the
+    moment the item was received, and the operator's time zone, in which the date is read."""
+
+    received: datetime  # UTC, truncated to the minute
+    zone: ZoneInfo
+
+
 class Classifier(Protocol):
-    def classify(self, text: str, topics: Sequence[Topic]) -> str:
+    def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
         """The classifier's raw proposal for one item: text in, text out.
 
         Raises ClassifierUnavailable when it cannot answer.
@@ -86,6 +112,9 @@ class Classification:
     `appointment_request`; for any other item they are None, which is served as absent.
     `refused` marks an `unavailable` item the classifier will never take as it is (not stored:
     the worker keeps it back for a while instead of asking again every minute).
+    `invalid_fields` names the fields whose proposal failed validation, which is why they are
+    `unknown`: a field the model answered `unknown` is valid and is not among them. None is a
+    classification stored before that was recorded.
     """
 
     topic: str
@@ -99,6 +128,7 @@ class Classification:
     proposed_times: Times | None  # minute timestamps soonest first, or `unknown`
     status: ClassificationStatus
     refused: bool = False
+    invalid_fields: tuple[str, ...] | None = ()
 
 
 def _without_answer(status: ClassificationStatus) -> Classification:
@@ -110,7 +140,7 @@ def _without_answer(status: ClassificationStatus) -> Classification:
 UNAVAILABLE = _without_answer("unavailable")
 REFUSED = replace(UNAVAILABLE, refused=True)
 PENDING = _without_answer("pending")
-INVALID = _without_answer("invalid")
+INVALID = replace(_without_answer("invalid"), invalid_fields=CORE_FIELDS)
 
 
 @dataclass(frozen=True)
@@ -139,10 +169,12 @@ class QuarantinedClassifier:
         backend: Classifier | None,
         topics: Sequence[Topic],
         deadline_range: DeadlineRange,
+        zone: ZoneInfo = DEFAULT_ZONE,
     ) -> None:
         self._backend = backend
         self._topics = tuple(topics)
         self._range = deadline_range
+        self._zone = zone
 
     @property
     def answers(self) -> bool:
@@ -150,11 +182,12 @@ class QuarantinedClassifier:
         no one needs to be asked to know it."""
         return self._backend is not None
 
-    def classify(self, text: str, now: datetime) -> Classification:
+    def classify(self, text: str, now: datetime, *, received: datetime) -> Classification:
+        """The classification of one item received at `received`, made at `now`."""
         if self._backend is None:
             return UNAVAILABLE
         try:
-            raw = self._backend.classify(text, self._topics)
+            raw = self._backend.classify(text, self._topics, Reference(received, self._zone))
         except ClassifierRefused:
             logger.warning("classifier refused the item")
             return REFUSED
@@ -195,23 +228,23 @@ def validate(
     deadline_valid, deadline = _deadline(proposal.get("deadline"), earliest, latest)
     item_kind = _choice(proposal.get("item_kind"), ITEM_KINDS)
     urgency = _choice(proposal.get("urgency"), URGENCIES)
-    valid = [
-        topic is not None,
-        reply_needed is not None,
-        action_requested is not None,
-        deadline_valid,
-        item_kind is not None,
-        urgency is not None,
-    ]
+    valid = {
+        "topic": topic is not None,
+        "reply_needed": reply_needed is not None,
+        "action_requested": action_requested is not None,
+        "deadline": deadline_valid,
+        "item_kind": item_kind is not None,
+        "urgency": urgency is not None,
+    }
     amount = currency = proposed_times = None
     if item_kind == "invoice":
         amount_valid, amount, currency = _price(proposal.get("amount"), proposal.get("currency"))
-        valid.append(amount_valid)
+        valid["amount"] = valid["currency"] = amount_valid
     elif item_kind == "appointment_request":
         times_valid, proposed_times = _times(proposal.get("proposed_times"), *proposal_range)
-        valid.append(times_valid)
+        valid["proposed_times"] = times_valid
     status: ClassificationStatus = (
-        "classified" if all(valid) else "partial" if any(valid) else "invalid"
+        "classified" if all(valid.values()) else "partial" if any(valid.values()) else "invalid"
     )
     return Classification(
         topic=topic or TOPIC_UNKNOWN,
@@ -224,6 +257,7 @@ def validate(
         currency=currency,
         proposed_times=proposed_times,
         status=status,
+        invalid_fields=tuple(field for field in SEMANTIC_FIELDS if not valid.get(field, True)),
     )
 
 

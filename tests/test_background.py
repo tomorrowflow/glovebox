@@ -24,6 +24,7 @@ from glovebox.classification import (
     ClassifierRefused,
     ClassifierUnavailable,
     QuarantinedClassifier,
+    Reference,
     Topic,
 )
 from glovebox.classifier_config import parse_classifier_config
@@ -178,7 +179,7 @@ class Flaky:
         self.down = True
         self.calls = 0
 
-    def classify(self, text: str, topics: Sequence[Topic]) -> str:
+    def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
         self.calls += 1
         if self.down:
             raise ClassifierUnavailable
@@ -242,7 +243,7 @@ class Oversized:
     def __init__(self) -> None:
         self.calls = {"huge": 0, "down": 0}
 
-    def classify(self, text: str, topics: Sequence[Topic]) -> str:
+    def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
         self.calls[text] += 1
         raise ClassifierRefused if text == "huge" else ClassifierUnavailable
 
@@ -513,7 +514,7 @@ class Held:
         self.inside = threading.Event()  # the model has the held item
         self.let_go = threading.Event()
 
-    def classify(self, text: str, topics: Sequence[Topic]) -> str:
+    def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
         self.asked.append(text)
         if text.startswith("hold"):
             self.inside.set()

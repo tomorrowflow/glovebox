@@ -30,6 +30,14 @@ The classifier can be two quarantined models with one owner per field, chosen by
 - Neither model has a tool, a credential or another item's text, and both are on this host (the decision address follows the rules of `inference.local`: loopback only, no proxy, no redirect, one deadline, nothing logged but the backend and a status; a cloud model name is refused). Both replies pass through the same validation as before: the decision model's by the option check, the chat model's by the checks of this ADR.
 - Failure: a decision model that is down, or none of whose answers is a listed option (an empty reply included), makes the item `unavailable` and the chat model is not asked; one that answers some questions with a listed option leaves the rest `unknown` and the status `partial`; a chat model that is down leaves the values only it could give `unknown` (the decision model's urgency stands) and the status `partial`. With the decision model alone, those values are `unknown` for every item. There is no fallback from one model to the other, and no external backend for the decision model.
 
+## Addendum: a reference time for the chat model (GLB-1.66)
+
+A relative date in a message ("tomorrow", "by Friday") has no meaning without the moment it is counted from. The chat model's request therefore carries one more input beside the item's text and the topic list: the time the item was received and the operator's time zone, `timezone` in the classifier configuration (an IANA name, default `Europe/Berlin`).
+
+- The gate makes both. The received time is the stored item's, to the minute and shown in the zone with its offset; the zone is the operator's setting. Neither is text of the item, and both go in the instructions, never in the text. Nothing else about the item is added, and the decision model's request is unchanged.
+- The served values do not change shape: a deadline and proposed times are still minute timestamps in UTC within the same ranges, or `unknown`. A model that cannot resolve a relative date still answers `unknown`, which stays valid. The reference time makes a model's answer better; it does not make it trusted, and a wrong but valid deadline is still possible (ADR 0001, non-claim a).
+- The zone is part of what a stored classification depends on for an account with a chat model, so changing it makes those classifications stale; the decision model alone is not affected.
+
 ## Considered Options
 
 - **Deterministic parsing only.** Rejected: too limited for the semantic tasks in scope.

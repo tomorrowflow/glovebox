@@ -25,7 +25,7 @@ the status `partial`. With no chat model configured the values only it could giv
 import json
 from collections.abc import Sequence
 
-from glovebox.classification import UNKNOWN, ClassifierUnavailable, Topic
+from glovebox.classification import UNKNOWN, ClassifierUnavailable, Reference, Topic
 from glovebox.classifier_config import ClassifierConfig
 from glovebox.decision import ACTION_REQUESTED, ITEM_KIND, REPLY_NEEDED, URGENCY, DecisionClassifier
 from glovebox.inference import InferenceClassifier
@@ -44,7 +44,8 @@ class HybridClassifier:
         self._decision = decision
         self._chat = chat
 
-    def classify(self, text: str, topics: Sequence[Topic]) -> str:
+    def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
+        # Only the chat model is told the reference time: the decision model answers listed options.
         proposal: dict[str, object] = dict(self._decision.decide(text, topics))
         wanted = values_wanted(proposal)
         if "deadline" not in wanted:
@@ -53,15 +54,17 @@ class HybridClassifier:
             # Nobody here can write these out, so they are not stated either.
             proposal.update(dict.fromkeys(wanted, UNKNOWN))
         elif wanted:
-            proposal.update(extract(self._chat, text, (URGENCY, *wanted)))
+            proposal.update(extract(self._chat, text, (URGENCY, *wanted), reference))
         return json.dumps(proposal)
 
 
-def extract(chat: InferenceClassifier, text: str, fields: Sequence[str]) -> dict[str, object]:
+def extract(
+    chat: InferenceClassifier, text: str, fields: Sequence[str], reference: Reference
+) -> dict[str, object]:
     """The values of `fields` the chat model gave, and none if it failed or did not answer
     with an object."""
     try:
-        reply = json.loads(chat.extract(text, fields))
+        reply = json.loads(chat.extract(text, fields, reference))
     except (ClassifierUnavailable, ValueError, RecursionError):
         return {}
     if not isinstance(reply, dict):

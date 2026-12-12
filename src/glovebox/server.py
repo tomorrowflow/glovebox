@@ -66,7 +66,7 @@ def build_classifiers(
             backend = local_classifier(config)
         elif route == "external" and config.external is not None:
             backend = InferenceClassifier(config.external, route)
-        return QuarantinedClassifier(backend, config.topics, config.deadline_range)
+        return QuarantinedClassifier(backend, config.topics, config.deadline_range, config.timezone)
 
     def for_account(name: str) -> QuarantinedClassifier:
         route = config.route(name)

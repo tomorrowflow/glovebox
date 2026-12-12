@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TextIO
 from urllib.parse import urlsplit
 
-from glovebox import davcalendar, imapmail
+from glovebox import classification_stats, davcalendar, imapmail
 from glovebox.access import OPERATIONS, Access, AccessError
 from glovebox.config import ConfigError, Settings
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
@@ -28,6 +28,7 @@ from glovebox.sources import (
     SOURCE_KINDS,
     bridge_problem,
 )
+from glovebox.store import Store
 from glovebox.suggest import command as suggest
 from glovebox.suggest.command import DEFAULT_TOP, MAX_TOP
 from glovebox.suggest.events import SuggestError
@@ -137,6 +138,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--yes", action="store_true", help="write without asking after showing the plan"
     )
 
+    classification = commands.add_parser("classification", help="how the classifier is doing")
+    classification_commands = classification.add_subparsers(dest="action", required=True)
+    classification_commands.add_parser(
+        "stats",
+        help=(
+            "count the stored items by classification status, and the unknown values of each "
+            "semantic field by cause, per account and source; counts only"
+        ),
+    )
+
     login = commands.add_parser(
         "o365-login",
         help=(
@@ -204,7 +215,13 @@ def run(
                 out=out,
                 stdin=stdin,
             )
-        access = Access(Settings.from_env(env).db_path)
+        settings = Settings.from_env(env)
+        access = Access(settings.db_path)
+        if args.command == "classification":
+            classification_stats.render(
+                access.accounts(), Store(settings.db_path).classification_outcomes(), out
+            )
+            return 0
         if args.command == "account":
             return _account(args, access, out)
         if args.command == "label":
