@@ -7,17 +7,20 @@ and a due minute (`tests/test_commitments.py`). The stores are the synthetic one
 the operator's (a reaction, one in no conversation, one in Recently Deleted) is not read.
 """
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.client import LIST_TOOL, agent_client
-from tests.conftest import GateStarter
+from tests.client import LIST_TOOL, agent_client, until_classified
+from tests.conftest import GateStarter, RunningGate
+from tests.hostile import CORPUS, assert_no_corpus, observe_gate
 from tests.test_answered import WHATSAPP_NO_SILENCE, lharries_store, wacli_store
 from tests.test_classifier import Setup
-from tests.test_commitments import PROMISE, until_made
+from tests.test_commitments import PROMISE, hostile_proposals, until_made
+from tests.test_gate import storage_files
 from tests.test_imessage import BOB, OPERATOR_ID, MessagesDb, typed_text
 from tests.test_queries import call
 from tests.test_whatsapp import BOB_CHAT
@@ -167,3 +170,81 @@ async def test_the_operators_own_whatsapp_messages_are_read_for_promises(
         ("2026-01-06T09:00Z", "no"),
         ("2026-01-06T09:00Z", "yes"),
     ]
+
+
+# --- the hostile corpus in the operator's own text ----------------------------------------------
+
+
+async def assert_corpus_reaches_nothing(
+    gate: RunningGate, setup: Setup, rows_expected: int
+) -> None:
+    """Every response channel, the log, the stub's record and every stored file hold no corpus
+    string, and the commitments stored are all of a closed vocabulary."""
+    channels = await observe_gate(gate)
+    async with agent_client(gate) as client:
+        await until_classified(client)
+        channels["list"] = json.dumps(await call(client, LIST_TOOL, limit=50))
+    rows = await until_made(gate.db, rows_expected)
+    assert {row["commitment"] for row in rows} <= {"yes", "no", "unknown"}
+    assert {row["due"] for row in rows} <= {None, "2026-01-14T16:00Z"}
+    observed: dict[str, str | bytes] = {**channels}
+    observed["log"] = gate.log.read_text()
+    observed["probe"] = setup.probe.read_text()
+    observed.update({f"stored {name}": data for name, data in storage_files(gate.db).items()})
+    assert_no_corpus(observed)
+
+
+@pytest.mark.anyio
+async def test_corpus_strings_in_the_operators_imessage_text_reach_no_channel(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    for text, output in hostile_proposals():
+        setup.rule(text, output)
+    db = MessagesDb(tmp_path / "chat.db")
+    for index, text in enumerate(CORPUS.values()):
+        db.receive(f"i{index}", BOB, f"2026-01-05T18:{index:02d}:00Z", chat="iMessage;-;bob")
+        db.receive(
+            f"o{index}",
+            OPERATOR_ID,
+            f"2026-01-05T19:{index:02d}:00Z",
+            chat="iMessage;-;bob",
+            sent_by_me=True,
+            text=text,
+        )
+
+    with start_gate(
+        accounts={"chat": db.path},
+        kinds={"chat": "imessage"},
+        extra_env={**NO_SILENCE, **setup.env()},
+    ) as gate:
+        await assert_corpus_reaches_nothing(gate, setup, len(CORPUS))
+
+
+@pytest.mark.anyio
+async def test_corpus_strings_in_the_operators_whatsapp_text_reach_no_channel(
+    start_gate: GateStarter, tmp_path: Path, whatsapp_store: tuple[Any, Callable[[str], str]]
+) -> None:
+    setup = Setup(tmp_path)
+    for text, output in hostile_proposals():
+        setup.rule(text, output)
+    store, at = whatsapp_store
+    for index, text in enumerate(CORPUS.values()):
+        store.receive(
+            f"w{index}", "4915550101", at(f"2026-01-05T18:{index:02d}:00Z"), chat=BOB_CHAT
+        )
+        store.receive(
+            f"o{index}",
+            "15550100",
+            at(f"2026-01-05T19:{index:02d}:00Z"),
+            chat=BOB_CHAT,
+            sent_by_me=True,
+            text=text,
+        )
+
+    with start_gate(
+        accounts={"chat": store.path},
+        kinds={"chat": "whatsapp"},
+        extra_env={**WHATSAPP_NO_SILENCE, **setup.env()},
+    ) as gate:
+        await assert_corpus_reaches_nothing(gate, setup, len(CORPUS))

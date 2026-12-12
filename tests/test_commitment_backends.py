@@ -6,16 +6,27 @@ time, and what the gate would store of the answer. Nothing here says anything ab
 model's quality.
 """
 
+import dataclasses
+import inspect
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from glovebox.classification import Commitment, DeadlineRange, QuarantinedClassifier
+from glovebox.classification import (
+    ClassifierUnavailable,
+    Commitment,
+    CommitmentClassifier,
+    DeadlineRange,
+    QuarantinedClassifier,
+    Reference,
+    SentReference,
+    Topic,
+)
 from glovebox.classifier_config import Endpoint
 from glovebox.decision import DecisionClassifier
 from glovebox.hybrid import HybridClassifier
@@ -66,6 +77,51 @@ def hybrid(
             DecisionClassifier(Endpoint(decision.url, "tev1:4b")), extractor if with_chat else None
         )
         yield QuarantinedClassifier(backend, (), RANGE), decision, chat
+
+
+def test_the_commitment_interface_has_no_other_input_and_a_failing_one_changes_nothing() -> None:
+    assert list(inspect.signature(CommitmentClassifier.commitment).parameters) == [
+        "self",
+        "text",
+        "reference",
+    ]
+    assert [field.name for field in dataclasses.fields(SentReference)] == ["received", "zone"]
+    assert [field.name for field in dataclasses.fields(Commitment)] == [
+        "commitment",
+        "due",
+        "status",
+        "refused",
+    ]
+    seen: list[str] = []
+
+    class Recording:
+        def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
+            raise AssertionError("an outgoing message is no item")
+
+        def commitment(self, text: str, reference: Reference) -> str:
+            seen.append(text)
+            if text == "down":
+                raise ClassifierUnavailable
+            if text == "broken":
+                raise ValueError(text)
+            return json.dumps({"commitment": "no"})
+
+    quarantine = QuarantinedClassifier(Recording(), (), RANGE)
+
+    results = [read(quarantine, text) for text in ("down", "broken", "fine")]
+
+    assert [result.status for result in results] == ["unavailable", "unavailable", "classified"]
+    assert seen == ["down", "broken", "fine"]
+
+
+def test_a_backend_that_cannot_read_messages_of_the_operator_leaves_them_unavailable() -> None:
+    class ItemsOnly:
+        def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
+            raise AssertionError("an outgoing message is no item")
+
+    assert read(QuarantinedClassifier(ItemsOnly(), (), RANGE)) == Commitment(
+        "unknown", None, "unavailable"
+    )
 
 
 # --- the chat model alone -----------------------------------------------------------------------
