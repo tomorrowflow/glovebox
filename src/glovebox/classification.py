@@ -35,6 +35,17 @@ MAX_OUTPUT_CHARS = 2048
 DEFAULT_DEADLINE_DAYS_AHEAD = 365
 
 UNKNOWN: Final = "unknown"
+# The fields every item has, then the ones that exist only for an invoice (`amount`,
+# `currency`) or an appointment request (`proposed_times`), in the order the gate stores them.
+CORE_FIELDS: Final = (
+    "topic",
+    "reply_needed",
+    "action_requested",
+    "deadline",
+    "item_kind",
+    "urgency",
+)
+SEMANTIC_FIELDS: Final = (*CORE_FIELDS, "amount", "currency", "proposed_times")
 # Proposed times as classified: minutes soonest first (possibly none), or `unknown`.
 Times = tuple[str, ...] | Literal["unknown"]
 YES_NO = ("yes", "no")
@@ -86,6 +97,9 @@ class Classification:
     `appointment_request`; for any other item they are None, which is served as absent.
     `refused` marks an `unavailable` item the classifier will never take as it is (not stored:
     the worker keeps it back for a while instead of asking again every minute).
+    `invalid_fields` names the fields whose proposal failed validation, which is why they are
+    `unknown`: a field the model answered `unknown` is valid and is not among them. None is a
+    classification stored before that was recorded.
     """
 
     topic: str
@@ -99,6 +113,7 @@ class Classification:
     proposed_times: Times | None  # minute timestamps soonest first, or `unknown`
     status: ClassificationStatus
     refused: bool = False
+    invalid_fields: tuple[str, ...] | None = ()
 
 
 def _without_answer(status: ClassificationStatus) -> Classification:
@@ -110,7 +125,7 @@ def _without_answer(status: ClassificationStatus) -> Classification:
 UNAVAILABLE = _without_answer("unavailable")
 REFUSED = replace(UNAVAILABLE, refused=True)
 PENDING = _without_answer("pending")
-INVALID = _without_answer("invalid")
+INVALID = replace(_without_answer("invalid"), invalid_fields=CORE_FIELDS)
 
 
 @dataclass(frozen=True)
@@ -195,23 +210,23 @@ def validate(
     deadline_valid, deadline = _deadline(proposal.get("deadline"), earliest, latest)
     item_kind = _choice(proposal.get("item_kind"), ITEM_KINDS)
     urgency = _choice(proposal.get("urgency"), URGENCIES)
-    valid = [
-        topic is not None,
-        reply_needed is not None,
-        action_requested is not None,
-        deadline_valid,
-        item_kind is not None,
-        urgency is not None,
-    ]
+    valid = {
+        "topic": topic is not None,
+        "reply_needed": reply_needed is not None,
+        "action_requested": action_requested is not None,
+        "deadline": deadline_valid,
+        "item_kind": item_kind is not None,
+        "urgency": urgency is not None,
+    }
     amount = currency = proposed_times = None
     if item_kind == "invoice":
         amount_valid, amount, currency = _price(proposal.get("amount"), proposal.get("currency"))
-        valid.append(amount_valid)
+        valid["amount"] = valid["currency"] = amount_valid
     elif item_kind == "appointment_request":
         times_valid, proposed_times = _times(proposal.get("proposed_times"), *proposal_range)
-        valid.append(times_valid)
+        valid["proposed_times"] = times_valid
     status: ClassificationStatus = (
-        "classified" if all(valid) else "partial" if any(valid) else "invalid"
+        "classified" if all(valid.values()) else "partial" if any(valid.values()) else "invalid"
     )
     return Classification(
         topic=topic or TOPIC_UNKNOWN,
@@ -224,6 +239,7 @@ def validate(
         currency=currency,
         proposed_times=proposed_times,
         status=status,
+        invalid_fields=tuple(field for field in SEMANTIC_FIELDS if not valid.get(field, True)),
     )
 
 

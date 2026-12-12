@@ -131,6 +131,16 @@ The worker does not keep text (ADR 0004): to classify an account's waiting items
 
 An item the classifier could not answer is stored `unavailable` and asked about again after a minute (a fixed wait, not a setting), and at the next start. An item the decision model refused as too long even after the refit (`decision.py`) is the exception: it is asked about again after a day (`REFUSED_RETRY_AFTER`, kept in memory, so also at the next start), not every minute. A read in between serves it as `unavailable` and does not ask. Nothing about this reaches an agent but the status value: the classifier's inputs and outputs, and what it is told, are unchanged.
 
+## Where `unknown` values come from (GLB-1.64)
+
+`.venv/bin/glovebox classification stats` (on the gateway host, with the service's `GLOVEBOX_DB`) prints two tab-separated tables of counts, and nothing else: no handle, no label, no text and no time, only the operator's own account names (the ones `account list` shows) and the source kinds.
+
+- **Statuses**: one row per account, with the number of its stored items in each of `classified`, `partial`, `invalid`, `unavailable` and `pending`. An account with no items is a row of zeros.
+- **Causes**: one row per account and semantic field, with the number of items whose value for that field is `unknown`, by cause. `pending`: nobody has asked yet. `failed`: the item is `unavailable`, the classifier was asked and could not answer. `chat_unknown`: the answer was `unknown`, which is valid. This is the model's own answer, and also what the gate stores for a value nobody was asked to write out: a deadline for an item that needs no reply or action, or any value of a hybrid with no chat model. `validation_failure`: the model's proposal for that field was not a listed option or a value in range (or the whole output was prose, which is `invalid`, and counts for each of the six fields every item has); a chat model that is down leaves its fields out, which is the same. `unrecorded`: the item is `partial` or `invalid` and was classified before the gate recorded which fields failed (the `invalid_fields` column of `items`, null for those), so the two last causes cannot be told apart. It is never raised by a new classification, and an item leaves it when it is classified again.
+- `amount`, `currency` and `proposed_times` are counted only where the field is `unknown` (an invoice, an appointment request); for any other item they are absent and are not counted.
+
+The counts are the stored items of the 30-day window as the last read left them, so a number moves as the worker classifies. Which fix the `unknown` values need is decided afterwards; the command measures and changes nothing. The run on production is the operator's.
+
 ## Operator: acceptance on the gateway host
 
 At merge, on the Mac mini, with fictional messages only:

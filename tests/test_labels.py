@@ -552,6 +552,7 @@ async def test_a_database_from_before_labels_keeps_its_classifications(
     # Below the seam on purpose: the database as the version before labels left it.
     with sqlite3.connect(gate.db) as database:
         database.execute("alter table items drop column contact_digest")
+        database.execute("alter table items drop column invalid_fields")
         database.execute("alter table accounts drop column label")
 
     with start_gate(mail_fixture=fixture, extra_env=setup.env()) as gate:
