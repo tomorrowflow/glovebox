@@ -67,8 +67,9 @@ YesNoUnknown = Literal["yes", "no", "unknown"]
 ANSWERED_TEXT = (
     "Whether the account owner wrote in the item's thread in a later minute than the item "
     "was received (in a group, any message of theirs counts): yes or no; unknown for a "
-    "source that does not deliver the owner's own messages. Derived from where and when "
-    "they wrote, never from what; unlike the semantic fields it is not a judgment."
+    "source that does not deliver the owner's own messages, and where it cannot vouch for "
+    "having them all (yes only if a message shows it). Derived from where and when they "
+    "wrote, never from what; unlike the semantic fields it is not a judgment."
 )
 # How far a classification got: every field valid, some valid, none valid, no answer, or not
 # yet asked (the background classifier has not reached the item).

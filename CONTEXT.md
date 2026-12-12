@@ -29,7 +29,7 @@ A short name the operator gives a contact or an account on the gate host (`glove
 _Avoid_: Display name, nickname, alias (a sender's own name for themselves never crosses the gate)
 
 **Answered**:
-A permitted field of an item, `yes`, `no` or `unknown`: whether the operator wrote in the item's thread in a later minute than the item was received (in a group, any message of theirs counts). It is derived, not judged: the gate reads the operator's own messages as where and when only (the thread handle and the sent minute, never text), keeps them for the 30-day window, derives `answered` at every read and never serves them as items. `unknown` where the source does not deliver the operator's own messages. A reply in another thread or on another channel leaves the item `no`.
+A permitted field of an item, `yes`, `no` or `unknown`: whether the operator wrote in the item's thread in a later minute than the item was received (in a group, any message of theirs counts). It is derived, not judged: the gate reads the operator's own messages as where and when only (the thread handle and the sent minute, never text), keeps them for the 30-day window, derives `answered` at every read and never serves them as items. `unknown` where the source does not deliver the operator's own messages, and where it says that some of them after the item may be missing (a bridge that was not listening, a message it could not read or fit): a message that is there is proof of `yes` anywhere, but `no` is claimed only where the source can vouch that there is none. A reply in another thread or on another channel leaves the item `no`.
 _Avoid_: Replied, handled, done (the gate cannot know that the operator dealt with it another way)
 
 **Sidecar**:

@@ -86,6 +86,12 @@ create table if not exists outgoing (
     sent text not null,
     primary key (account_handle, thread_handle, sent)
 ) without rowid;
+create table if not exists outgoing_gaps (
+    account_handle text not null,
+    gap_start text not null,
+    gap_end text not null
+);
+create index if not exists outgoing_gaps_by_account on outgoing_gaps (account_handle, gap_end);
 create table if not exists events (
     event_handle text primary key,
     account_handle text not null,

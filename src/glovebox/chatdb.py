@@ -140,6 +140,9 @@ class ChatMessages:
     messages: list[ChatMessage]
     skipped: int  # messages that could not be understood, or did not fit under the cap
     sent: list[ChatSent] = field(default_factory=list)  # the operator's own, as far as read
+    # Up to when the operator's own messages are not all in `sent` (some could not be read or
+    # fit); None if they all are.
+    sent_gap_end: datetime | None = None
 
 
 def _authorize(action: int, *_: object) -> int:
@@ -215,17 +218,24 @@ def read_messages(
         else:
             messages.append(message)
     # What the operator wrote that cannot be read, or does not fit under the cap, may have
-    # answered an item: it counts as skipped, so that the account is `incomplete`.
+    # answered an item: it counts as skipped, so that the account is `incomplete`, and leaves
+    # the window in doubt (`sent_gap_end`): all of it for a message that cannot be placed, and
+    # the time before the oldest message kept for those over the cap, which are the oldest.
     sent_total = int(sent_rows[0][-1]) if sent_rows else 0
     sent: list[ChatSent] = []
+    gap_end: datetime | None = None
     for chat, date, _ in sent_rows:
         written = time_of(date)
         if not isinstance(chat, str) or not chat or written is None:
             skipped += 1
+            gap_end = now
         else:
             sent.append(ChatSent(chat, written))
+    if sent_total > len(sent_rows):
+        oldest = min((message.sent for message in sent), default=now)
+        gap_end = max(gap_end or oldest, oldest)
     skipped += max(0, total - len(rows)) + max(0, sent_total - len(sent_rows))
-    return ChatMessages(messages, skipped, sent)
+    return ChatMessages(messages, skipped, sent, gap_end)
 
 
 def _message_of(row: tuple[object, ...]) -> ChatMessage | None:

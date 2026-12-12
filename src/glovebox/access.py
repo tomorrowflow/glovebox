@@ -195,7 +195,10 @@ class Access:
         """Point an existing account at another source; its handle and tokens stay.
 
         What was last synced came from the old source, so the account is stale until it
-        is read from the new one.
+        is read from the new one. What the old source said of the operator's own messages
+        stands for nothing of the new one: those messages, the spans in which they were
+        incomplete and the fact that the source delivered them are dropped, and an item is
+        `answered` `unknown` until the new source has been read.
         """
         with db.transaction(self._path) as database:
             account = _account_named(database, name)
@@ -203,9 +206,12 @@ class Access:
                 raise AccessError(f"no account named {name}")
             database.execute("update accounts set source = ? where name = ?", (source, name))
             database.execute(
-                "update sync_state set status = 'stale' where account_handle = ?",
+                "update sync_state set status = 'stale', outgoing_covered = 0"
+                " where account_handle = ?",
                 (account.handle,),
             )
+            for table in ("outgoing", "outgoing_gaps"):
+                database.execute(f"delete from {table} where account_handle = ?", (account.handle,))
 
     def remove_account(self, name: str) -> None:
         """Remove an account, its stored items, outgoing messages and calendar events, and its
@@ -217,7 +223,14 @@ class Access:
             account = _account_named(database, name)
             if account is None:
                 raise AccessError(f"no account named {name}")
-            for table in ("items", "outgoing", "events", "sync_state", "token_accounts"):
+            for table in (
+                "items",
+                "outgoing",
+                "outgoing_gaps",
+                "events",
+                "sync_state",
+                "token_accounts",
+            ):
                 database.execute(f"delete from {table} where account_handle = ?", (account.handle,))
             database.execute("delete from accounts where handle = ?", (account.handle,))
 

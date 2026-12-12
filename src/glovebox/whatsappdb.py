@@ -213,6 +213,9 @@ class WhatsAppMessages:
     messages: list[WhatsAppMessage]
     skipped: int  # messages that could not be understood, or did not fit under the cap
     sent: list[WhatsAppSent] = field(default_factory=list)  # the operator's own
+    # Up to when the operator's own messages are not all in `sent` (some could not be placed or
+    # fit); None if they all are.
+    sent_gap_end: datetime | None = None
 
 
 def read_messages(
@@ -259,17 +262,24 @@ def read_messages(
                     found = _newest(found)
         # One per chat and minute is all that is used, which also bounds what is held.
         written_in: dict[tuple[str, datetime], WhatsAppSent] = {}
+        sent_gap_end: datetime | None = None
         for chat, stamp in database.execute(layout.sent_query, layout.window_bounds(first, until)):
             written = layout.time_of(stamp)
             if written is None or not isinstance(chat, str) or not chat:
-                # It may have answered an item, so it is counted: the account is `incomplete`.
+                # It may have answered an item, so it is counted: the account is `incomplete`,
+                # and its place being unknown, the whole window is in doubt.
                 skipped += 1
+                sent_gap_end = now
             elif first <= written < until:
                 minute = written.replace(second=0, microsecond=0)
                 written_in[(chat, minute)] = WhatsAppSent(chat, minute)
         sent = sorted(written_in.values(), key=lambda message: message.sent, reverse=True)
-        skipped += max(0, len(sent) - MAX_MESSAGES)  # the oldest, over the cap, may have answered
-        sent = sent[:MAX_MESSAGES]
+        if len(sent) > MAX_MESSAGES:
+            # The oldest, over the cap, may have answered an item: the time before the oldest
+            # one kept is in doubt.
+            skipped += len(sent) - MAX_MESSAGES
+            sent = sent[:MAX_MESSAGES]
+            sent_gap_end = max(sent_gap_end or sent[-1].sent, sent[-1].sent)
         newest = None
         if max_silence is not None:
             bounds = layout.activity_bounds(now, until, max_silence)
@@ -279,7 +289,7 @@ def read_messages(
     if max_silence is not None and (newest is None or now - newest > max_silence):
         raise ChatDbSilent
     kept = _newest(found)
-    return WhatsAppMessages(kept, skipped + len(found) - len(kept), sent)
+    return WhatsAppMessages(kept, skipped + len(found) - len(kept), sent, sent_gap_end)
 
 
 def _layout_of(store: Path) -> Layout:

@@ -9,14 +9,17 @@ say so: what is stored is not visible through a tool call.
 
 import json
 import sqlite3
+import time
 from collections.abc import Callable
 from contextlib import closing
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from glovebox import chatdb, whatsappdb
+from glovebox.access import Access
 from tests.client import COUNT_TOOL, LIST_TOOL, agent_client
 from tests.conftest import GateStarter, RunningGate, operator
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
@@ -26,13 +29,22 @@ from tests.test_imessage import BOB, OPERATOR_ID, MessagesDb
 from tests.test_messenger import OPERATOR, conversation, messenger, publish, say
 from tests.test_queries import call
 from tests.test_signal import SIGNAL
-from tests.test_signal_bridge import add_account, running_bridge, sync, wait_for
+from tests.test_signal_bridge import (
+    Running,
+    add_account,
+    millis,
+    running_bridge,
+    sync,
+    wait_for,
+)
 from tests.test_signal_bridge import message as signal_message
 from tests.test_wacli import WacliStore
 from tests.test_whatsapp import BOB_CHAT, CAROL_CHAT, GROUP_CHAT, BridgeStore
 
 DAVE = "+15550103"
 CAROL = "+15550102"
+NOW_TIME = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+SINCE = datetime(2025, 12, 11, 12, 0, tzinfo=UTC)
 MESSENGER = "fixture_messenger"
 IMESSAGE = "imessage"
 # One time before and one after, inside the window of the gate's clock (see tests/conftest.py).
@@ -236,6 +248,22 @@ async def test_the_operators_own_imessages_answer_items_and_are_never_items(
 # --- what is stored, and for how long (these tests read the database file) ------------------------
 
 
+def stored_coverage(db: Path) -> list[int]:
+    """Whether each synced account's source delivers the operator's messages (1) or not (0)."""
+    with closing(sqlite3.connect(db)) as database:
+        rows = database.execute("select outgoing_covered from sync_state").fetchall()
+    return [int(covered) for (covered,) in rows]
+
+
+def stored_gaps(db: Path) -> list[tuple[str, str]]:
+    """The spans, as minutes, in which the stored messages of the operator are in doubt."""
+    with closing(sqlite3.connect(db)) as database:
+        rows = database.execute(
+            "select gap_start, gap_end from outgoing_gaps order by gap_start"
+        ).fetchall()
+    return [(str(start), str(end)) for start, end in rows]
+
+
 def stored_outgoing(db: Path) -> list[tuple[str, str]]:
     """The thread and the sent minute of every stored message of the operator, and the columns
     of the table: nothing else is kept of them."""
@@ -337,6 +365,144 @@ async def test_removing_an_account_removes_its_messages_of_the_operator(
         assert stored_outgoing(gate.db) == []
 
 
+@pytest.mark.anyio
+async def test_repointing_an_account_drops_what_the_old_source_said_of_the_operator(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    other = tmp_path / "other.json"
+    other.write_text(
+        json.dumps(
+            messenger(conversation("dm-dave", [OPERATOR, DAVE], say("d1", DAVE, SENT_BEFORE)))
+        )
+    )
+    with publish(start_gate, tmp_path, triage()) as gate:
+        async with agent_client(gate) as client:
+            before = await call(client, COUNT_TOOL, answered="yes")
+        assert stored_outgoing(gate.db) != [] and stored_coverage(gate.db) == [1]
+        Access(gate.db).set_source("chat", str(other))
+        # Nothing of the old source stands until the new one has been read.
+        assert (stored_outgoing(gate.db), stored_gaps(gate.db), stored_coverage(gate.db)) == (
+            [],
+            [],
+            [0],
+        )
+        async with agent_client(gate) as client:
+            after = await call(client, LIST_TOOL)
+
+    assert before["count"] == "2"
+    assert [item["answered"] for item in served(after)] == ["unknown"]
+
+
+@pytest.mark.anyio
+async def test_no_reply_is_not_known_where_the_source_says_it_may_be_missing_messages(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = covered(
+        messenger(
+            conversation(
+                "dm-dave",
+                [OPERATOR, DAVE],
+                say("a", DAVE, "2026-01-05T06:00:00Z"),  # a reply came in the gap: known
+                mine("r1", "2026-01-05T06:30:00Z"),
+                say("b", DAVE, "2026-01-05T07:00:00Z"),  # nothing known, in the gap
+                say("c", DAVE, "2026-01-05T09:00:00Z"),  # after it: nothing, and that is known
+            ),
+        )
+    )
+    # The source was not listening before 08:00 on the 5th (it was set up then, say).
+    document["outgoing_gaps"] = [{"from": "2025-12-11T12:00:00Z", "to": "2026-01-05T08:00:00Z"}]
+    with publish(start_gate, tmp_path, document) as gate:
+        async with agent_client(gate) as client:
+            listing = await call(client, LIST_TOOL, sort="received_asc")
+            counts = {
+                value: (await call(client, COUNT_TOOL, answered=value))["count"]
+                for value in ("yes", "no", "unknown")
+            }
+
+    assert answered_by_received(listing) == {
+        "2026-01-05T06:00Z": "yes",
+        "2026-01-05T07:00Z": "unknown",
+        "2026-01-05T09:00Z": "no",
+    }
+    assert counts == {"yes": "1", "no": "1", "unknown": "1"}
+
+
+@pytest.mark.anyio
+async def test_a_list_of_gaps_that_cannot_be_read_puts_the_whole_window_in_doubt(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    bad: list[object] = [
+        "not a list",
+        [{"from": "2026-01-05T08:00:00Z"}],
+        [{"from": CORPUS["injection"], "to": CORPUS["tool_call"]}],
+        ["not an entry"],
+        [{"from": "2026-01-05T08:00:00Z", "to": "2026-01-05T08:01:00Z"}] * 101,
+    ]
+    for index, gaps in enumerate(bad):
+        document = covered(
+            messenger(
+                conversation(
+                    "dm-dave",
+                    [OPERATOR, DAVE],
+                    say("a", DAVE, "2026-01-05T06:00:00Z"),
+                    mine("r1", "2026-01-05T06:30:00Z"),
+                    say("b", DAVE, "2026-01-05T09:00:00Z"),
+                )
+            )
+        )
+        document["outgoing_gaps"] = gaps
+        with publish(start_gate, tmp_path, document, db=f"gaps-{index}.db") as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL, sort="received_asc")
+            channels = {"listing": json.dumps(listing), "log": gate.log.read_text(errors="replace")}
+
+        # The reply that is there still counts; nothing is said to be none.
+        assert [item["answered"] for item in served(listing)] == ["yes", "unknown"], gaps
+        assert_no_corpus(channels)
+
+
+def test_the_imessage_reader_puts_what_it_could_not_fit_in_doubt(
+    messages_db: MessagesDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for index, hour in enumerate((8, 9, 10)):
+        messages_db.receive(
+            f"o{index}",
+            OPERATOR_ID,
+            f"2026-01-05T{hour:02d}:30:00Z",
+            chat=f"chat{index}",
+            sent_by_me=True,
+        )
+    monkeypatch.setattr(chatdb, "MAX_MESSAGES", 2)
+
+    found = chatdb.read_messages(messages_db.path, SINCE, now=NOW_TIME, max_silence=None)
+
+    # The two newest are kept; before the older of them the operator's messages are not all known.
+    assert [message.sent.hour for message in found.sent] == [10, 9]
+    assert found.sent_gap_end == datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
+    assert found.skipped == 1
+
+
+def test_the_whatsapp_reader_puts_what_it_could_not_fit_in_doubt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = WacliStore(tmp_path / "store")
+    for index, hour in enumerate((8, 9, 10)):
+        store.receive(
+            f"o{index}",
+            "15550100",
+            f"2026-01-05T{hour:02d}:30:00Z",
+            chat=f"chat{index}@s.whatsapp.net",
+            sent_by_me=True,
+        )
+    monkeypatch.setattr(whatsappdb, "MAX_MESSAGES", 2)
+
+    found = whatsappdb.read_messages(store.path, SINCE, now=NOW_TIME, max_silence=None)
+
+    assert [message.sent.hour for message in found.sent] == [10, 9]
+    assert found.sent_gap_end == datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
+    assert found.skipped == 1
+
+
 # --- hostile text and metadata in the operator's own messages ------------------------------------
 
 
@@ -424,7 +590,8 @@ async def test_a_flag_that_does_not_establish_who_wrote_a_message_makes_it_neith
 
     (item,) = served(listing)
     # The flags are unreadable messages: counted, so the account is incomplete, and not answers.
-    assert item["answered"] == "no"
+    # Any of them might have been the operator's, so no reply is not known to be none.
+    assert item["answered"] == "unknown"
     assert account_of(listing)["status"] == "incomplete"
     assert_no_corpus(channels)
 
@@ -486,20 +653,51 @@ async def test_a_damaged_message_of_the_operator_makes_the_account_incomplete_no
     store.receive("w1", "4915550101", "2026-01-05T18:00:00Z", chat=BOB_CHAT)
     store.receive("o1", "15550100", "2026-01-05T18:30:00Z", chat=BOB_CHAT, sent_by_me=True)
     store.receive("o2", "15550100", "2026-01-05T18:40:00Z", chat=BOB_CHAT, sent_by_me=True)
+    store.receive("w2", "4915550101", "2026-01-05T19:00:00Z", chat=BOB_CHAT)
     store.damage("o2", "ts", "not a time")
     with start_gate(
         accounts={"chat": store.path}, kinds={"chat": "whatsapp"}, extra_env=WHATSAPP_NO_SILENCE
     ) as gate:
         async with agent_client(gate) as client:
-            listing = await call(client, LIST_TOOL)
+            listing = await call(client, LIST_TOOL, sort="received_asc")
 
-    # The readable message still answers, and the one that cannot be read is counted.
-    assert [item["answered"] for item in served(listing)] == ["yes"]
+    # The readable message still answers the first item, and the one that cannot be read is
+    # counted. It may have been after the second item, which is therefore not known to be `no`.
+    assert [item["answered"] for item in served(listing)] == ["yes", "unknown"]
     account = account_of(listing)
     assert (account["status"], account["skipped_items"]) == ("incomplete", "1")
 
 
 # --- Signal: the bridge, which is told of the operator's messages by the linked session ---------
+
+
+def at(hhmm: str) -> datetime:
+    """A time on the gate's day, in UTC."""
+    return datetime.fromisoformat(f"2026-01-10T{hhmm}:00+00:00")
+
+
+def wrote(destination: str, hhmm: str, *, group: bool = False, **data: object) -> dict[str, object]:
+    """What a linked device is told of a message the operator wrote at `hhmm`: to a person, or to
+    a group (`destination` is its ID)."""
+    where: dict[str, object] = (
+        {"groupInfo": {"groupId": destination}} if group else {"destinationNumber": destination}
+    )
+    return sync(where, millis(at(hhmm)), **data)
+
+
+def hear(bridge: Running, hhmm: str, params: dict[str, object], count: int) -> None:
+    """The bridge is told of something at `hhmm` (its own clock), and has kept `count` messages
+    of either direction once it has."""
+    bridge.clock.now = at(hhmm)
+    bridge.receive(params)
+    wait_for(
+        lambda: (
+            len(bridge.history.recent(bridge.clock.now))
+            + len(bridge.history.recent_sent(bridge.clock.now))
+            == count
+        ),
+        f"{count} messages",
+    )
 
 
 @pytest.mark.anyio
@@ -509,28 +707,19 @@ async def test_the_operators_messages_from_another_device_answer_signal_items(
     secret = "private words of the operator"
     with running_bridge(tmp_path) as bridge:
         add_account(tmp_path, bridge.url)
+        bridge.history.cover(at("08:00"), at("12:00"))  # it was listening all morning
 
-        def hear(at: str, params: dict[str, object], count: int) -> None:
-            """The bridge is told of something at `at` (UTC, on the gate's day), and has kept
-            `count` messages of either direction once it has."""
-            bridge.clock.now = datetime.fromisoformat(f"2026-01-10T{at}:00+00:00")
-            bridge.receive(params)
-            wait_for(
-                lambda: (
-                    len(bridge.history.recent(bridge.clock.now))
-                    + len(bridge.history.recent_sent(bridge.clock.now))
-                    == count
-                ),
-                f"{count} messages",
-            )
-
-        hear("09:00", signal_message(DAVE, 1, "first"), 1)
-        hear("09:30", sync({"destinationNumber": DAVE}, 2, message=secret), 2)
-        hear("10:00", signal_message(DAVE, 3, "after the reply"), 3)
-        hear("10:10", signal_message(CAROL, 4, "nobody replies"), 4)
-        hear("10:20", signal_message(CAROL, 5, "in the club", group="club"), 5)
-        hear("10:30", sync({"groupInfo": {"groupId": "club"}}, 6), 6)
-        hear("11:00", signal_message(DAVE, 7, "later", group="club"), 7)
+        hear(bridge, "09:00", signal_message(DAVE, 1, "first"), 1)
+        hear(bridge, "09:30", wrote(DAVE, "09:30", message=secret), 2)
+        hear(bridge, "10:00", signal_message(DAVE, 3, "after the reply"), 3)
+        hear(bridge, "10:10", signal_message(CAROL, 4, "written to before"), 4)
+        hear(bridge, "10:20", signal_message(CAROL, 5, "in the club", group="club"), 5)
+        hear(bridge, "11:00", signal_message(DAVE, 7, "later", group="club"), 6)
+        # Two messages that reach the bridge late, from a phone that was offline: the one
+        # written in the club at 10:30 answers the item of 10:20 and not the one of 11:00, and the
+        # one written to Carol at 09:50 came before her message of 10:10 and answers nothing.
+        hear(bridge, "11:30", wrote("club", "10:30", group=True), 7)
+        hear(bridge, "11:40", wrote(CAROL, "09:50"), 8)
         status, body = bridge.get()
         with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
             async with agent_client(gate) as client:
@@ -539,7 +728,6 @@ async def test_the_operators_messages_from_another_device_answer_signal_items(
                 unanswered = await call(client, COUNT_TOOL, answered="no")
             files = storage_files(gate.db)
 
-    # The group's item before the operator wrote there is answered, the one after is not.
     assert answered_by_received(listing) == {
         "2026-01-10T09:00Z": "yes",
         "2026-01-10T10:00Z": "no",
@@ -554,18 +742,71 @@ async def test_the_operators_messages_from_another_device_answer_signal_items(
 
 
 @pytest.mark.anyio
+async def test_no_reply_is_not_known_for_the_time_the_signal_bridge_was_not_listening(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        # It was not there before 09:00, nor from 10:00 to 11:00 (it was down, or signal-cli was).
+        bridge.history.cover(at("09:00"), at("10:00"))
+        bridge.history.cover(at("11:00"), at("12:00"))
+        hear(bridge, "08:30", signal_message(DAVE, 1, "before it was set up"), 1)
+        hear(bridge, "09:30", signal_message(DAVE, 2, "before the gap"), 2)
+        hear(bridge, "10:20", signal_message(CAROL, 3, "in the gap"), 3)
+        # The operator's message from 10:40 reached it later; it shows an answer for certain.
+        hear(bridge, "11:20", wrote(CAROL, "10:40"), 4)
+        hear(bridge, "11:30", signal_message(DAVE, 5, "after the gap", group="club"), 5)
+        status, body = bridge.get()
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL, sort="received_asc")
+
+    # A reply in the gap would have been after any item before it, so those are not `no`; the
+    # only one the bridge can vouch for is the one that came after, and what it found is `yes`.
+    assert answered_by_received(listing) == {
+        "2026-01-10T08:30Z": "unknown",
+        "2026-01-10T09:30Z": "unknown",
+        "2026-01-10T10:20Z": "yes",
+        "2026-01-10T11:30Z": "no",
+    }
+    assert status == 200 and json.loads(body)["outgoing_included"] is True
+
+
+def test_a_bridge_that_is_not_listening_vouches_for_nothing(tmp_path: Path) -> None:
+    later = datetime(2026, 1, 10, 13, 0, tzinfo=UTC)
+    with running_bridge(tmp_path, probe="offline", wait_verified=False) as bridge:
+        time.sleep(0.5)  # the housekeeping notes the bridge every tenth of a second
+        gaps = bridge.history.gaps(later)
+
+    assert gaps == [(later - timedelta(days=30), later)]
+
+
+def test_a_bridge_that_is_listening_vouches_for_the_time_it_noted(tmp_path: Path) -> None:
+    later = datetime(2026, 1, 10, 13, 0, tzinfo=UTC)
+    with running_bridge(tmp_path) as bridge:
+        for minutes in (1, 2):
+            bridge.clock.now = NOW_TIME + timedelta(minutes=minutes)
+            time.sleep(0.4)
+        wait_for(lambda: bridge.history.gaps(later)[-1][0] >= NOW_TIME + timedelta(minutes=2), "it")
+        document = json.loads(bridge.get()[1])
+
+    assert bridge.history.gaps(later)[-1] == (NOW_TIME + timedelta(minutes=2), later)
+    assert document["outgoing_included"] is True and document["outgoing_gaps"] != []
+
+
+@pytest.mark.anyio
 async def test_hostile_signal_sync_messages_reach_no_channel_and_rest_nowhere_as_text(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
     with running_bridge(tmp_path) as bridge:
         add_account(tmp_path, bridge.url)
-        bridge.clock.now = datetime.fromisoformat("2026-01-10T08:00:00+00:00")
+        bridge.clock.now = at("08:00")
         for index in range(len(CORPUS)):
             bridge.receive(
                 signal_message(f"+1555000{index:04d}", index, "Hello", group=f"g{index}")
             )
         wait_for(lambda: len(bridge.history.recent(bridge.clock.now)) == len(CORPUS), "messages")
-        bridge.clock.now = datetime.fromisoformat("2026-01-10T09:00:00+00:00")
+        bridge.clock.now = at("09:00")
         for index, text in enumerate(CORPUS.values()):
             bridge.receive(
                 sync(
@@ -573,7 +814,7 @@ async def test_hostile_signal_sync_messages_reach_no_channel_and_rest_nowhere_as
                         "groupInfo": {"groupId": f"g{index}", "groupName": text},
                         "destinationName": text,
                     },
-                    100 + index,
+                    millis(at("09:00")) + index,
                     message=text,
                     quote={"id": 1, "author": text, "text": text},
                     previews=[{"url": f"https://evil.test/{text}", "title": text}],

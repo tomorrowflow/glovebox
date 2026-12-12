@@ -41,6 +41,7 @@ from glovebox.query import EventFilters, EventSortOrder, Filters, GroupBy, SortO
 from glovebox.sources import (
     READ_ONLY_ENFORCEMENT,
     ReadStatus,
+    SourceGap,
     SourceItem,
     SourceMailbox,
     SourceOutgoing,
@@ -109,14 +110,20 @@ ITEMS_WITH_LABELS = (
 # Whether the operator answered an item, derived at every read and never stored: `unknown` for an
 # account whose source does not deliver outgoing messages, else `yes` if the operator wrote in the
 # item's thread in a later minute than the item was received (any message of theirs in a group
-# does), and `no` if not. The filters and the served field use this one expression, so a list and
-# a count of the same filter agree.
+# does), else `unknown` if the source says that some of their messages after the item may be
+# missing (a gap that runs past the item's minute), and `no` only if neither. A message found is
+# proof wherever the gaps are. The filters and the served field use this one expression, so a list
+# and a count of the same filter agree.
 ANSWERED = (
     "case when not coalesce((select outgoing_covered from sync_state"
     " where sync_state.account_handle = items.account_handle), 0) then 'unknown'"
     " when exists (select 1 from outgoing where outgoing.account_handle = items.account_handle"
     " and outgoing.thread_handle = items.thread_handle and outgoing.sent > items.received)"
-    " then 'yes' else 'no' end"
+    " then 'yes'"
+    " when exists (select 1 from outgoing_gaps where"
+    " outgoing_gaps.account_handle = items.account_handle"
+    " and outgoing_gaps.gap_end > items.received) then 'unknown'"
+    " else 'no' end"
 )
 
 # The columns of an item row that the classifier decides, with its status.
@@ -154,6 +161,8 @@ class PreparedMailbox:
     refreshed: dict[str, ReadStatus] = field(default_factory=dict)
     # The operator's messages inside the window, or None if the source does not deliver them.
     outgoing: list[SourceOutgoing] | None = None
+    # The spans (first and last minute) of the window in which they may be missing.
+    outgoing_gaps: list[tuple[str, str]] = field(default_factory=list)
 
 
 class Store:
@@ -216,6 +225,7 @@ class Store:
                 for message in mailbox.outgoing
                 if window_start <= minute(message.sent) <= window_end
             ],
+            _gap_minutes(mailbox.outgoing_gaps, window_start, window_end),
         )
 
     def commit_mailbox(
@@ -327,11 +337,17 @@ class Store:
                     ),
                 )
             database.execute("delete from outgoing where sent < ?", (window_start,))
+            database.execute("delete from outgoing_gaps where gap_end < ?", (window_start,))
             if complete:
                 # The operator's messages are replaced as a whole, like the items: what the
                 # source no longer holds is gone, and a source that stopped delivering them
-                # leaves none behind.
+                # leaves none behind, nor the spans in which it said they were incomplete.
                 database.execute("delete from outgoing where account_handle = ?", (account,))
+                database.execute("delete from outgoing_gaps where account_handle = ?", (account,))
+                database.executemany(
+                    "insert into outgoing_gaps values (?, ?, ?)",
+                    [(account, start, end) for start, end in prepared.outgoing_gaps],
+                )
                 database.executemany(
                     "insert or ignore into outgoing values (?, ?, ?)",
                     [
@@ -752,6 +768,19 @@ def window_start(now: datetime) -> datetime:
 def window(now: datetime) -> tuple[str, str]:
     """The first and last minute of the rolling window that ends at `now`, inclusive."""
     return minute(window_start(now)), minute(now)
+
+
+def _gap_minutes(gaps: Sequence[SourceGap], first: str, last: str) -> list[tuple[str, str]]:
+    """The gaps cut to the window from `first` to `last` (minutes), as minutes: an open end is
+    the window's own, and a gap with nothing of the window left is none."""
+    cut = [
+        (
+            max(first, first if gap.start is None else minute(gap.start)),
+            min(last, last if gap.end is None else minute(gap.end)),
+        )
+        for gap in gaps
+    ]
+    return [(start, end) for start, end in cut if start <= end]
 
 
 def _where(accounts: Sequence[str], now: datetime, filters: Filters) -> tuple[str, list[object]]:
