@@ -4,8 +4,9 @@ One owner per field (ADR 0002). The decision model (`decision.py`) answers topic
 action_requested, item_kind and urgency for every item. The chat model (`inference.py`) is
 asked only where a value has to be written out: a deadline when the sender expects an answer
 or asks for something, an amount and a currency for an invoice, proposed times for an
-appointment request. Where it runs, its urgency replaces the decision model's. For every other
-item it is not called.
+appointment request. Where it runs, its urgency replaces the decision model's, but only when
+it is `high`, `normal` or `low`: `unknown` or no answer leaves the decision model's. For every
+other item it is not called.
 
 Neither model has a tool. The decision model returns a listed option; the chat model's reply
 is read here only for the keys it was asked for, and every value it holds goes through the
@@ -25,7 +26,13 @@ the status `partial`. With no chat model configured the values only it could giv
 import json
 from collections.abc import Sequence
 
-from glovebox.classification import UNKNOWN, ClassifierUnavailable, Reference, Topic
+from glovebox.classification import (
+    UNKNOWN,
+    URGENCIES,
+    ClassifierUnavailable,
+    Reference,
+    Topic,
+)
 from glovebox.classifier_config import ClassifierConfig
 from glovebox.decision import ACTION_REQUESTED, ITEM_KIND, REPLY_NEEDED, URGENCY, DecisionClassifier
 from glovebox.inference import InferenceClassifier
@@ -54,7 +61,10 @@ class HybridClassifier:
             # Nobody here can write these out, so they are not stated either.
             proposal.update(dict.fromkeys(wanted, UNKNOWN))
         elif wanted:
-            proposal.update(extract(self._chat, text, (URGENCY, *wanted), reference))
+            given = extract(self._chat, text, (URGENCY, *wanted), reference)
+            if given.get(URGENCY) not in URGENCIES:
+                given.pop(URGENCY, None)  # no urgency from the chat model: the decision's stands
+            proposal.update(given)
         return json.dumps(proposal)
 
 

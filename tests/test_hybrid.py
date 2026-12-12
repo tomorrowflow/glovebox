@@ -201,6 +201,34 @@ def test_a_chat_reply_that_does_not_give_what_was_asked_is_partial(
     )
 
 
+@pytest.mark.parametrize(
+    ("decided", "chat_urgency", "served"),
+    [
+        ("normal", "unknown", "normal"),
+        ("high", "unknown", "high"),
+        ("low", "high", "high"),
+        ("high", "low", "low"),
+        ("low", "normal", "normal"),
+        ("normal", "urgent", "normal"),
+        ("normal", "", "normal"),
+        ("high", None, "high"),
+        ("high", ["low"], "high"),
+    ],
+)
+def test_only_a_real_chat_urgency_replaces_the_decision_models(
+    tmp_path: Path, decided: str, chat_urgency: object, served: str
+) -> None:
+    chat = {"deadline": "2026-01-15T17:00:00+01:00", "urgency": chat_urgency}
+    with hybrid(tmp_path, {**ASKING, "urgency": decided}, chat) as (classifier, _, _):
+        result = classify(classifier)
+
+    assert (result.urgency, result.deadline, result.status) == (
+        served,
+        "2026-01-15T16:00Z",
+        "classified",
+    )
+
+
 def test_an_urgency_the_chat_model_leaves_out_stays_the_decision_models(tmp_path: Path) -> None:
     chat = {"deadline": "2026-01-15T17:00:00+01:00"}
     with hybrid(tmp_path, ASKING, chat) as (classifier, _, _):

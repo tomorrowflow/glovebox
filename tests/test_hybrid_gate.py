@@ -74,6 +74,23 @@ async def test_the_decision_model_decides_and_the_chat_model_gives_the_deadline(
 
 
 @pytest.mark.anyio
+async def test_a_chat_model_that_answers_unknown_for_urgency_keeps_the_decision_models(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    unknown = {**GOOD, "urgency": "unknown"}
+    chat_state = seed_state(tmp_path / "state", json.dumps(unknown), json.dumps(unknown))
+    with deciding(ASKING) as decision, standin("inference-local", chat_state) as chat:
+        operator = Operator(tmp_path)
+        operator.inference = {"decision": decision_section(decision.url), "local": {}}
+        operator.local = chat.url
+
+        fields, _ = await serve_one(start_gate, tmp_path, operator)
+
+    assert fields == {**CLASSIFIED, "reply_needed": "yes", "deadline": DEADLINE, "urgency": "low"}
+    assert chat.texts() == [TEXT]
+
+
+@pytest.mark.anyio
 async def test_the_decision_model_alone_classifies_with_no_chat_model_at_all(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
