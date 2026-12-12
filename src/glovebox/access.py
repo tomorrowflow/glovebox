@@ -198,8 +198,7 @@ class Access:
         is read from the new one. What the old source said of the operator's own messages
         stands for nothing of the new one: those messages and the commitments made of them, the
         spans in which they were incomplete and the fact that the source delivered them are
-        dropped, and an item is
-        `answered` `unknown` until the new source has been read.
+        dropped, and an item is `answered` `unknown` until the new source has been read.
         """
         with db.transaction(self._path) as database:
             account = _account_named(database, name)

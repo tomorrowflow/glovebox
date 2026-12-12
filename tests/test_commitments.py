@@ -1,4 +1,4 @@
-"""Acceptance tests of `by_me` commitments (ADR 0001, 0002, 0006, GLB-1.69).
+"""Acceptance tests of `by_me` commitments (ADR 0001, 0002 and its addendum, 0006, GLB-1.69).
 
 The text of the operator's own messages reaches the classifier and goes no further: what rests
 is a closed value (`yes`, `no`, `unknown`) and a due minute. No tool serves a commitment yet
@@ -21,7 +21,7 @@ import pytest
 
 from glovebox.access import Access
 from tests.client import LIST_TOOL, agent_client, until_classified
-from tests.conftest import GateStarter, operator
+from tests.conftest import GateStarter, RunningGate, operator
 from tests.hostile import CORPUS, assert_no_corpus, hostile_messenger_fixture, observe_gate
 from tests.test_classifier import Setup, digest
 from tests.test_gate import storage_files, write_fixture
@@ -326,6 +326,34 @@ async def test_the_window_is_read_once_and_a_restart_asks_about_no_message_twice
 
     asked_of_me = [digest for kind, digest in asked(setup) if kind == "out"]
     assert sorted(asked_of_me) == sorted(digest(promising(f"task {n}")) for n in (2, 3, 4, 5))
+
+
+@pytest.mark.anyio
+async def test_the_log_counts_the_messages_read_and_the_seconds_for_the_operator_to_record(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    setup.rule("I will do", PROMISE, delay=0.1)
+    own = [mine(f"o{n}", f"2026-01-0{n}T09:00:00Z", promising(f"task {n}")) for n in (3, 4, 5)]
+    document = delivered(conversation("dm", [OPERATOR, DAVE], *own))
+
+    with publish(start_gate, tmp_path, document, extra_env=setup.env()) as gate:
+        async with agent_client(gate) as client:
+            await call(client, LIST_TOOL)
+        await until_made(gate.db, 3)
+        deadline = anyio.current_time() + 20
+        while not (
+            found := re.search(r"outgoing messages read: 3 in ([0-9.]+) seconds", log(gate))
+        ):
+            assert anyio.current_time() < deadline, log(gate)
+            await anyio.sleep(0.05)
+
+    assert float(found.group(1)) >= 0.3  # three messages at 0.1 seconds each
+    assert "task" not in log(gate)  # counts and seconds, never a word of a message
+
+
+def log(gate: RunningGate) -> str:
+    return gate.log.read_text()
 
 
 @pytest.mark.anyio

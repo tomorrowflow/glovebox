@@ -137,7 +137,6 @@ class Commitment:
 
 COMMITMENT_UNAVAILABLE = Commitment(UNKNOWN, None, "unavailable")
 COMMITMENT_REFUSED = replace(COMMITMENT_UNAVAILABLE, refused=True)
-COMMITMENT_PENDING = Commitment(UNKNOWN, None, "pending")
 COMMITMENT_INVALID = Commitment(UNKNOWN, None, "invalid")
 
 

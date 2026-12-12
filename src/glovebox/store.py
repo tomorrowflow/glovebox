@@ -484,15 +484,18 @@ class Store:
         ).fetchone()
         return int(waiting)
 
-    def waiting_commitments(self, account: str, config_digest: str) -> list[WaitingMessage]:
+    def waiting_commitments(
+        self, account: str, config_digest: str, limit: int = -1
+    ) -> list[WaitingMessage]:
         """The account's stored commitments that have no answer under the current classifier
-        configuration, newest first, the order they are worth classifying in."""
+        configuration, newest first, the order they are worth classifying in; the first `limit`
+        of them (all, for a negative one)."""
         with self._reader() as database:
             rows = database.execute(
                 "select message_digest, sent from commitments where account_handle = ?"
                 " and (status in ('pending', 'unavailable') or config_digest != ?)"
-                " order by sent desc, message_digest",
-                (account, config_digest),
+                " order by sent desc, message_digest limit ?",
+                (account, config_digest, limit),
             ).fetchall()
         return [WaitingMessage(*row) for row in rows]
 

@@ -38,6 +38,15 @@ A relative date in a message ("tomorrow", "by Friday") has no meaning without th
 - The served values do not change shape: a deadline and proposed times are still minute timestamps in UTC within the same ranges, or `unknown`. A model that cannot resolve a relative date still answers `unknown`, which stays valid. The reference time makes a model's answer better; it does not make it trusted, and a wrong but valid deadline is still possible (ADR 0001, non-claim a).
 - The zone is part of what a stored classification depends on for an account with a chat model, so changing it makes those classifications stale; the decision model alone is not affected.
 
+## Addendum: the operator's own messages (GLB-1.69)
+
+The classifier also reads the operator's own outgoing messages, to say whether one promises something (`commitment`: `yes`, `no`, `unknown`) and, for a promise, a due minute or `unknown`. The text is the operator's, not an outsider's, but it is still run as untrusted: the same quarantine, the same routing of an account to its backend and the same validation of what comes back.
+
+- The inputs are the message's text and a reference time, the moment it was sent in the operator's zone (`SentReference`, which adds nothing but that word to `Reference`). No other message, handle or tool.
+- The outputs are a closed value and a minute timestamp. The decision model, where there is one, answers the yes/no question as a listed option; the chat model writes out the due time only after a `yes`. A proposal that is not an object, or whose `commitment` is not one of the three values, is `invalid` and everything in it `unknown`; a due time that does not hold leaves a `yes` with an `unknown` due and the status `partial` (`classification.validate_commitment`).
+- The text is not kept (ADR 0004): the gate stores a keyed digest of the message with the thread handle, the sent minute and the two values, for the 30-day window. A message of the operator is never an item and no tool serves it in this change.
+- Messages of the operator wait behind items: the background worker reads them only when no item waits anywhere, and every message once (`docs/inference.md`, "`by_me` commitments"). An attacker who can steer the text the operator replies to cannot reach the output beyond what the vocabulary allows, as for an item (ADR 0001, non-claim a).
+
 ## Considered Options
 
 - **Deterministic parsing only.** Rejected: too limited for the semantic tasks in scope.

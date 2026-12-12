@@ -45,8 +45,8 @@ RETRY_AFTER = timedelta(seconds=60)
 # How long an item the model refused as too long even after it was cut is left alone: asking
 # again changes nothing until the model or the item does (a restart asks once more).
 REFUSED_RETRY_AFTER = timedelta(days=1)
-# What stands where an item's handle is in the key of a refused message of the operator.
-REFUSED_MESSAGE = "outgoing"
+# How many messages of the operator are read between two lines of the log that count them.
+PROGRESS_EVERY = 100
 
 
 @dataclass(frozen=True)
@@ -94,8 +94,15 @@ class BackgroundClassifier:
         self._sync = sync
         self._retry = retry
         self._refused_retry = refused_retry
-        # When each refused item (handle, text digest, configuration digest) is due another try.
+        # When each refused item (handle, text digest, configuration digest) is due another try;
+        # a message of the operator is the account handle, message digest and configuration
+        # digest.
         self._refused_until: dict[tuple[str, str, str], datetime] = {}
+        # How many messages of the operator the classifier has read since the start, how long it
+        # took over them, and how many of them the log has counted.
+        self._messages_read = 0
+        self._message_seconds = 0.0
+        self._messages_logged = 0
         self._wake = threading.Event()
         self._stopped = threading.Event()
         self._thread = threading.Thread(target=self._run, name="classifier", daemon=True)
@@ -152,7 +159,6 @@ class BackgroundClassifier:
         tried_messages: set[tuple[str, str]] = set()  # account handle and message digest
         unreadable: set[str] = set()  # accounts whose source could not be read in this pass
         retry = False
-        made, spent = 0, 0.0  # messages of the operator asked about, and the seconds they took
         while not self._stopped.is_set():
             # A read stores all its accounts while it holds `sync`, so between reads what waits
             # is what the read left whole. The lock is not held while the model answers.
@@ -170,12 +176,7 @@ class BackgroundClassifier:
                     retry |= self._classify(chosen, texts, unreadable)
                 elif message is not None:
                     tried_messages.add((message.account.handle, message.waiting.message_digest))
-                    began = time.monotonic()
-                    try:
-                        retry |= self._classify_message(message, messages, unreadable)
-                    finally:
-                        made += 1
-                        spent += time.monotonic() - began
+                    retry |= self._classify_message(message, messages, unreadable)
                 else:
                     break
             except Exception as error:
@@ -183,11 +184,21 @@ class BackgroundClassifier:
                 # exception message may hold an item's text.
                 logger.error("background classification failed: %s", type(error).__name__)
                 retry = True
-        if made:
-            # Counts and seconds only: what the first pass over the window costs is the
-            # operator's to measure and record (docs/inference.md).
-            logger.info("outgoing messages read: %d in %.1f seconds", made, spent)
+        self._log_messages_read()
         return retry
+
+    def _log_messages_read(self) -> None:
+        """Count the messages of the operator read so far, and the seconds the classifier took
+        over them, in the log: counts and seconds only, which are what the operator measures on
+        the first pass over the window and records (docs/inference.md). A warning, because the
+        service logs nothing below that level."""
+        if self._messages_read != self._messages_logged:
+            self._messages_logged = self._messages_read
+            logger.warning(
+                "outgoing messages read: %d in %.1f seconds",
+                self._messages_read,
+                self._message_seconds,
+            )
 
     def _newest_waiting(
         self,
@@ -263,13 +274,19 @@ class BackgroundClassifier:
             if account.handle in unreadable or not classifier.answers:
                 continue
             digest = self._config.commitment_digest(account.name)
-            # The account's messages come newest first: its candidate is the first one not tried.
+            # The account's messages come newest first: its candidate is the first one not tried
+            # or refused, which is among that many and one: no more are read from the store.
+            held_back = sum(handle == account.handle for handle, _ in tried) + sum(
+                key[0] == account.handle for key in self._refused_until
+            )
             candidate = next(
                 (
                     waiting
-                    for waiting in self._store.waiting_commitments(account.handle, digest)
+                    for waiting in self._store.waiting_commitments(
+                        account.handle, digest, held_back + 1
+                    )
                     if (account.handle, waiting.message_digest) not in tried
-                    and (REFUSED_MESSAGE, waiting.message_digest, digest) not in self._refused_until
+                    and (account.handle, waiting.message_digest, digest) not in self._refused_until
                 ),
                 None,
             )
@@ -288,7 +305,7 @@ class BackgroundClassifier:
         account, waiting = chosen.account, chosen.waiting
         message = held.get(account.handle, {}).get(waiting.message_digest)
         if message is None:
-            snapshot = self._snapshot_messages(account)
+            snapshot = self._snapshot_messages(account, chosen.commitment_digest)
             if snapshot is None:
                 unreadable.add(account.handle)
                 return True
@@ -298,14 +315,19 @@ class BackgroundClassifier:
                 return False  # gone from the source since the read stored it
         del held[account.handle][waiting.message_digest]
         now = self._clock()
+        began = time.monotonic()
         result = chosen.classifier.classify_outgoing(
             message.message.text or "", now, sent=message.message.sent
         )
+        self._message_seconds += time.monotonic() - began
+        self._messages_read += 1
+        if self._messages_read % PROGRESS_EVERY == 0:
+            self._log_messages_read()
         self._store.store_commitment(
             account.handle, waiting.message_digest, chosen.commitment_digest, result
         )
         if result.refused:
-            key = (REFUSED_MESSAGE, waiting.message_digest, chosen.commitment_digest)
+            key = (account.handle, waiting.message_digest, chosen.commitment_digest)
             self._refused_until[key] = now + self._refused_retry
             return False
         return result.status == "unavailable"
@@ -319,13 +341,23 @@ class BackgroundClassifier:
         waiting = {w.item_handle for w in self._store.waiting_items(account.handle, config_digest)}
         return {item.item_handle: item for item in prepared.items if item.item_handle in waiting}
 
-    def _snapshot_messages(self, account: Account) -> dict[str, PreparedMessage] | None:
-        """The messages of the operator the source holds, by digest, with their text as it
+    def _snapshot_messages(
+        self, account: Account, commitment_digest: str
+    ) -> dict[str, PreparedMessage] | None:
+        """The messages of the operator that wait, by digest, with their text as the source
         holds it now; None if the source cannot be read."""
         prepared = self._prepared(account)
         if prepared is None:
             return None
-        return {message.message_digest: message for message in prepared.commitments}
+        waiting = {
+            w.message_digest
+            for w in self._store.waiting_commitments(account.handle, commitment_digest)
+        }
+        return {
+            message.message_digest: message
+            for message in prepared.commitments
+            if message.message_digest in waiting
+        }
 
     def _prepared(self, account: Account) -> PreparedMailbox | None:
         """One read of the account's source, ready for the store; None if it cannot be read."""
