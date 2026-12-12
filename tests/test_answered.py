@@ -20,6 +20,10 @@ import pytest
 
 from glovebox import chatdb, whatsappdb
 from glovebox.access import Access
+from glovebox.classification import PENDING
+from glovebox.query import Filters
+from glovebox.sources import IMessageSource
+from glovebox.store import Store
 from tests.client import COUNT_TOOL, LIST_TOOL, agent_client
 from tests.conftest import GateStarter, RunningGate, operator
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
@@ -542,6 +546,36 @@ def test_the_imessage_cap_keeps_the_newest_whichever_unit_a_date_is_in(
     assert [message.sent.hour for message in found.sent] == [10, 9]
     assert [message.received.hour for message in found.messages] == [10, 9]
     assert found.sent_gap_end == datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
+
+
+def test_a_capped_mixed_unit_database_is_never_answered_no_for_want_of_the_newest_reply(
+    tmp_path: Path, messages_db: MessagesDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In process, because the cap is a constant: the store is fed what the source reads, as a
+    read does, and asked for the items."""
+    messages_db.receive("a", BOB, "2026-01-05T10:00:00Z", chat="chat-x")
+    messages_db.receive("b", BOB, "2026-01-05T09:00:00Z", chat="chat-z")
+    for guid, hour, chat in (("o0", 8, "chat-a"), ("o1", 9, "chat-b"), ("o2", 10, "chat-x")):
+        messages_db.receive(
+            guid, OPERATOR_ID, f"2026-01-05T{hour:02d}:30:00Z", chat=chat, sent_by_me=True
+        )
+    store_in_seconds(messages_db, "o2")  # the reply to the item in chat-x is the newest
+    monkeypatch.setattr(chatdb, "MAX_MESSAGES", 2)
+    access, store = Access(tmp_path / "glovebox.db"), Store(tmp_path / "glovebox.db")
+    account = access.add_account("chat", IMESSAGE, str(messages_db.path))
+
+    mailbox = IMessageSource(messages_db.path).fetch(SINCE, NOW_TIME)
+    prepared = store.prepare_mailbox(account.handle, mailbox, NOW_TIME)
+    store.commit_mailbox(IMESSAGE, prepared, "digest", NOW_TIME, PENDING)
+    items = store.list_items([account.handle], NOW_TIME, Filters(), "received_asc", 10, 0)
+
+    # The newest reply was kept, so the item it answers is `yes`; the oldest was dropped, and
+    # what it might have answered is `unknown`. Neither is `no`, which would be said by a cap
+    # that kept the oldest.
+    assert [(item["received"], item["answered"]) for item in items] == [
+        ("2026-01-05T09:00Z", "unknown"),
+        ("2026-01-05T10:00Z", "yes"),
+    ]
 
 
 @pytest.mark.anyio

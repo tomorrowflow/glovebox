@@ -61,7 +61,7 @@ where coalesce(m.is_from_me, 0) = 0
   {{recently_deleted}}
   and {SECONDS_OF_DATE} >= ?
   and {SECONDS_OF_DATE} < ?
-order by {SECONDS_OF_DATE} desc
+order by {SECONDS_OF_DATE} desc, m.ROWID desc
 limit ?
 """
 # The operator's own messages, by the same rules, but only where and when: the conversation's guid
@@ -82,7 +82,7 @@ where m.is_from_me = 1
   {{recently_deleted}}
   and {SECONDS_OF_DATE} >= ?
   and {SECONDS_OF_DATE} < ?
-order by {SECONDS_OF_DATE} desc
+order by {SECONDS_OF_DATE} desc, m.ROWID desc
 limit ?
 """
 RECENTLY_DELETED_TABLE = "chat_recoverable_message_join"
