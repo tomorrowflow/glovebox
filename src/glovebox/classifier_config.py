@@ -51,6 +51,8 @@ VALIDATION_VERSION = 4
 INFERENCE_VERSION = 5
 # The same for the decision model's questions and for the chat model's narrower request after it.
 DECISION_VERSION = 3
+# The same for the questions and the request that read a message of the operator for a promise.
+COMMITMENT_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -98,7 +100,33 @@ class ClassifierConfig:
         the item's text: the topic list, the deadline range and the account's inference
         settings, and the time zone where a chat model reads it. Another account's settings
         are not part of it."""
+        return _digest_of(
+            {
+                "version": VALIDATION_VERSION,
+                "topics": [[topic.id, topic.name, topic.description] for topic in self.topics],
+                "deadline_range": self._range_minutes(),
+                "inference": self._inference(account),
+            }
+        )
+
+    def commitment_digest(self, account: str) -> str:
+        """The same for a stored commitment (`by_me`): what it depends on besides the message's
+        text. The topic list is no part of it, so that changing one does not have the
+        classifier read the operator's whole outgoing window again."""
+        return _digest_of(
+            {
+                "version": VALIDATION_VERSION,
+                "commitment_version": COMMITMENT_VERSION,
+                "deadline_range": self._range_minutes(),
+                "inference": self._inference(account),
+            }
+        )
+
+    def _range_minutes(self) -> list[str | None]:
         range_ = self.deadline_range
+        return [None if moment is None else minute(moment) for moment in (range_.start, range_.end)]
+
+    def _inference(self, account: str) -> list[object]:
         route = self.route(account)
         endpoint = {"local": self.local, "external": self.external}.get(route or "")
         inference: list[object] = [route, self.profile]
@@ -114,16 +142,7 @@ class ClassifierConfig:
             ]
         if route == "local" and self.decision is not None:
             inference += ["decision", DECISION_VERSION, self.decision.url, self.decision.model]
-        document = {
-            "version": VALIDATION_VERSION,
-            "topics": [[topic.id, topic.name, topic.description] for topic in self.topics],
-            "deadline_range": [
-                None if moment is None else minute(moment) for moment in (range_.start, range_.end)
-            ],
-            "inference": inference,
-        }
-        text = json.dumps(document, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(text.encode()).hexdigest()
+        return inference
 
     def resolved(self, local_url: str | None, external_url: str | None) -> "ClassifierConfig":
         """The configuration with the address of each inference stand-in applied, the way the
@@ -144,6 +163,11 @@ class ClassifierConfig:
         if config.external_accounts and (config.external is None or config.external.url is None):
             raise ConfigError("inference.external needs a url for its accounts")
         return config
+
+
+def _digest_of(document: dict[str, object]) -> str:
+    text = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def load_classifier_config(path: Path | None) -> ClassifierConfig:

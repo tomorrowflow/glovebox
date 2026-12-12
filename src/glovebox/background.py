@@ -7,10 +7,18 @@ item at a time, each result committed as soon as it is made, so that a restart l
 the item in flight. The text of an item is not kept (ADR 0004): the worker reads the account's
 source again, holds the text of the items that wait while it does, and drops each as it is
 done.
+
+The operator's own messages wait the same way, as commitments, and are read only when no item
+waits: before every message the worker looks for waiting items again, so that an item a read
+has left meanwhile is classified before the next message. The first pass over the 30-day window
+of messages is therefore one run of the same loop, in the background and at the newest first,
+and every message is read once: a stored commitment stays for its message and configuration
+(`Store.commit_mailbox`).
 """
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Collection
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -21,7 +29,14 @@ from glovebox.classification import QuarantinedClassifier
 from glovebox.classifier_config import ClassifierConfig
 from glovebox.credentials import CredentialsError
 from glovebox.sources import CALENDAR_KINDS, SourceError, SourceIncomplete, SourceMailbox
-from glovebox.store import PreparedItem, Store, WaitingItem
+from glovebox.store import (
+    PreparedItem,
+    PreparedMailbox,
+    PreparedMessage,
+    Store,
+    WaitingItem,
+    WaitingMessage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +45,8 @@ RETRY_AFTER = timedelta(seconds=60)
 # How long an item the model refused as too long even after it was cut is left alone: asking
 # again changes nothing until the model or the item does (a restart asks once more).
 REFUSED_RETRY_AFTER = timedelta(days=1)
+# What stands where an item's handle is in the key of a refused message of the operator.
+REFUSED_MESSAGE = "outgoing"
 
 
 @dataclass(frozen=True)
@@ -40,6 +57,16 @@ class _Next:
     config_digest: str
     classifier: QuarantinedClassifier
     waiting: WaitingItem
+
+
+@dataclass(frozen=True)
+class _NextMessage:
+    """The waiting message of the operator to read for a promise next, and what reads it."""
+
+    account: Account
+    commitment_digest: str
+    classifier: QuarantinedClassifier
+    waiting: WaitingMessage
 
 
 class BackgroundClassifier:
@@ -120,23 +147,46 @@ class BackgroundClassifier:
         accounts = [a for a in self._access.accounts() if a.kind not in CALENDAR_KINDS]
         texts: dict[str, dict[str, PreparedItem]] = {}  # by account handle, then item handle
         tried: set[tuple[str, str]] = set()  # item handle and text digest asked about
+        # The same for the messages of the operator: by account handle, then message digest.
+        messages: dict[str, dict[str, PreparedMessage]] = {}
+        tried_messages: set[tuple[str, str]] = set()  # account handle and message digest
         unreadable: set[str] = set()  # accounts whose source could not be read in this pass
         retry = False
+        made, spent = 0, 0.0  # messages of the operator asked about, and the seconds they took
         while not self._stopped.is_set():
             # A read stores all its accounts while it holds `sync`, so between reads what waits
             # is what the read left whole. The lock is not held while the model answers.
             with self._sync:
                 chosen = self._newest_waiting(accounts, tried, unreadable)
-            if chosen is None:
-                break
-            tried.add((chosen.waiting.item_handle, chosen.waiting.content_digest))
+                # A message of the operator is read only when no item waits anywhere.
+                message = (
+                    None
+                    if chosen
+                    else self._newest_waiting_message(accounts, tried_messages, unreadable)
+                )
             try:
-                retry |= self._classify(chosen, texts, unreadable)
+                if chosen is not None:
+                    tried.add((chosen.waiting.item_handle, chosen.waiting.content_digest))
+                    retry |= self._classify(chosen, texts, unreadable)
+                elif message is not None:
+                    tried_messages.add((message.account.handle, message.waiting.message_digest))
+                    began = time.monotonic()
+                    try:
+                        retry |= self._classify_message(message, messages, unreadable)
+                    finally:
+                        made += 1
+                        spent += time.monotonic() - began
+                else:
+                    break
             except Exception as error:
                 # One item's trouble does not stop the others. Only the type is logged: an
                 # exception message may hold an item's text.
                 logger.error("background classification failed: %s", type(error).__name__)
                 retry = True
+        if made:
+            # Counts and seconds only: what the first pass over the window costs is the
+            # operator's to measure and record (docs/inference.md).
+            logger.info("outgoing messages read: %d in %.1f seconds", made, spent)
         return retry
 
     def _newest_waiting(
@@ -199,9 +249,86 @@ class BackgroundClassifier:
             return False
         return classification.status == "unavailable"
 
+    def _newest_waiting_message(
+        self,
+        accounts: Collection[Account],
+        tried: Collection[tuple[str, str]],
+        unreadable: set[str],
+    ) -> _NextMessage | None:
+        """The newest message of the operator that waits in any account whose classifier
+        answers and whose source was readable, and that this pass has not asked about."""
+        newest: _NextMessage | None = None
+        for account in accounts:
+            classifier = self._classifier_for(account.name)
+            if account.handle in unreadable or not classifier.answers:
+                continue
+            digest = self._config.commitment_digest(account.name)
+            # The account's messages come newest first: its candidate is the first one not tried.
+            candidate = next(
+                (
+                    waiting
+                    for waiting in self._store.waiting_commitments(account.handle, digest)
+                    if (account.handle, waiting.message_digest) not in tried
+                    and (REFUSED_MESSAGE, waiting.message_digest, digest) not in self._refused_until
+                ),
+                None,
+            )
+            if candidate and (newest is None or candidate.sent > newest.waiting.sent):
+                newest = _NextMessage(account, digest, classifier, candidate)
+        return newest
+
+    def _classify_message(
+        self,
+        chosen: _NextMessage,
+        held: dict[str, dict[str, PreparedMessage]],
+        unreadable: set[str],
+    ) -> bool:
+        """Read one message of the operator for a promise and store the commitment. True if
+        the classifier could not answer or the source could not be read."""
+        account, waiting = chosen.account, chosen.waiting
+        message = held.get(account.handle, {}).get(waiting.message_digest)
+        if message is None:
+            snapshot = self._snapshot_messages(account)
+            if snapshot is None:
+                unreadable.add(account.handle)
+                return True
+            held[account.handle] = snapshot
+            message = snapshot.get(waiting.message_digest)
+            if message is None:
+                return False  # gone from the source since the read stored it
+        del held[account.handle][waiting.message_digest]
+        now = self._clock()
+        result = chosen.classifier.classify_outgoing(
+            message.message.text or "", now, sent=message.message.sent
+        )
+        self._store.store_commitment(
+            account.handle, waiting.message_digest, chosen.commitment_digest, result
+        )
+        if result.refused:
+            key = (REFUSED_MESSAGE, waiting.message_digest, chosen.commitment_digest)
+            self._refused_until[key] = now + self._refused_retry
+            return False
+        return result.status == "unavailable"
+
     def _snapshot(self, account: Account, config_digest: str) -> dict[str, PreparedItem] | None:
         """The items of the account that wait, by handle, with their text as the source holds
         it now; None if the source cannot be read."""
+        prepared = self._prepared(account)
+        if prepared is None:
+            return None
+        waiting = {w.item_handle for w in self._store.waiting_items(account.handle, config_digest)}
+        return {item.item_handle: item for item in prepared.items if item.item_handle in waiting}
+
+    def _snapshot_messages(self, account: Account) -> dict[str, PreparedMessage] | None:
+        """The messages of the operator the source holds, by digest, with their text as it
+        holds it now; None if the source cannot be read."""
+        prepared = self._prepared(account)
+        if prepared is None:
+            return None
+        return {message.message_digest: message for message in prepared.commitments}
+
+    def _prepared(self, account: Account) -> PreparedMailbox | None:
+        """One read of the account's source, ready for the store; None if it cannot be read."""
         with self._sync:
             now = self._clock()
             try:
@@ -213,6 +340,4 @@ class BackgroundClassifier:
             except (CredentialsError, SourceError):
                 logger.warning("account %s background fetch failed", account.name)
                 return None
-        waiting = {w.item_handle for w in self._store.waiting_items(account.handle, config_digest)}
-        prepared = self._store.prepare_mailbox(account.handle, mailbox, now)
-        return {item.item_handle: item for item in prepared.items if item.item_handle in waiting}
+        return self._store.prepare_mailbox(account.handle, mailbox, now)

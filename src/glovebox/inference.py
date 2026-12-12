@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
-from glovebox.classification import ClassifierUnavailable, Reference, Topic
+from glovebox.classification import ClassifierUnavailable, Reference, SentReference, Topic
 from glovebox.classifier_config import Endpoint
 from glovebox.credentials import CredentialsError, read_credentials
 
@@ -59,8 +59,15 @@ CURRENCY_DEFINITION = """\
 PROPOSED_TIMES_DEFINITION = """\
 a list of at most 3 proposed start times, each as ISO 8601 with a UTC offset, an empty \
 list if none is named, or "unknown" if you cannot tell."""
+COMMITMENT_DEFINITION = """\
+"yes" if the writer promises to do something or to deliver something, "no" if not, \
+"unknown" if you cannot tell."""
+DUE_DEFINITION = """\
+the date and time by which the writer promised it, as ISO 8601 with a UTC offset (for example \
+2026-01-31T09:00:00+00:00), or "unknown" if the message names none or it is not clear."""
 EXTRACTED = {
     "deadline": DEADLINE_DEFINITION,
+    "due": DUE_DEFINITION,
     "urgency": URGENCY_DEFINITION,
     "amount": AMOUNT_DEFINITION,
     "currency": CURRENCY_DEFINITION,
@@ -100,11 +107,22 @@ You read one message for a few values. {UNTRUSTED_TEXT}
 Answer with one JSON object and nothing else, with these keys:
 {{keys}}"""
 
+# A message the operator wrote, read for a promise in it.
+COMMITMENT_INSTRUCTIONS = f"""\
+You read one message that the operator of this mailbox wrote. {UNTRUSTED_TEXT}
+
+{{reference}}
+
+Answer with one JSON object and nothing else, with these keys:
+- "commitment": {COMMITMENT_DEFINITION}
+- "due": only if "commitment" is "yes": {DUE_DEFINITION}"""
+
 
 # Where a relative date in the message is counted from. The gate makes it, from the item's
-# received time and the operator's zone, and it is added to the instructions, never to the text.
+# received time (or, for a message of the operator, its sent time) and the operator's zone, and
+# it is added to the instructions, never to the text.
 REFERENCE_TIME = """\
-The message was received at {received} in the time zone {zone}. Count a relative date or \
+The message was {verb} at {moment} in the time zone {zone}. Count a relative date or \
 time in it ("tomorrow", "by Friday", "next week") from that moment, in that time zone."""
 
 
@@ -120,9 +138,13 @@ class BadStatus(Exception):
 
 
 def reference_time(reference: Reference) -> str:
-    """The received time in the operator's zone, with its offset, and the zone's name."""
-    received = reference.received.astimezone(reference.zone)
-    return REFERENCE_TIME.format(received=received.isoformat(), zone=reference.zone.key)
+    """The received (or sent) time in the operator's zone, with its offset, and the zone's name."""
+    moment = reference.received.astimezone(reference.zone)
+    return REFERENCE_TIME.format(
+        verb="sent" if isinstance(reference, SentReference) else "received",
+        moment=moment.isoformat(),
+        zone=reference.zone.key,
+    )
 
 
 def instructions(topics: Sequence[Topic], reference: Reference) -> str:
@@ -139,6 +161,10 @@ def extraction_instructions(fields: Sequence[str], reference: Reference) -> str:
         keys="\n".join(f'- "{field}": {EXTRACTED[field]}' for field in fields),
         reference=reference_time(reference),
     )
+
+
+def commitment_instructions(reference: Reference) -> str:
+    return COMMITMENT_INSTRUCTIONS.format(reference=reference_time(reference))
 
 
 class JsonPoster:
@@ -304,6 +330,11 @@ class InferenceClassifier(JsonPoster):
         """The model's raw reply to a request for these fields only, the others having been
         decided elsewhere (`hybrid.py`)."""
         return self._guarded(lambda: self._ask(text, extraction_instructions(fields, reference)))
+
+    def commitment(self, text: str, reference: Reference) -> str:
+        """The model's raw reply to the request for the commitment of a message of the operator
+        and, for a promise, when it is due."""
+        return self._guarded(lambda: self._ask(text, commitment_instructions(reference)))
 
     def _ask(self, text: str, system: str) -> str:
         request: dict[str, Any] = {

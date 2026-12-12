@@ -23,6 +23,7 @@ from glovebox.config import ConfigError
 
 DUE = re.compile(r"due ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z)", re.IGNORECASE)
 PRICE = re.compile(r"([0-9]+\.[0-9]{2}) (EUR|CHF|USD|GBP)")
+PROMISE = re.compile(r"\b(i will|i'll|i promise)\b", re.IGNORECASE)
 PROPOSED = re.compile(r"proposed ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z)", re.IGNORECASE)
 # The first of these words in a text decides its kind.
 KIND_WORDS = (
@@ -52,7 +53,19 @@ class StubClassifier:
 
     def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
         # The stub is not a model: it counts no relative date, so the reference is not read.
-        self._record(text, topics)
+        self._record(text, {"topics": [topic.id for topic in topics]})
+        answer = self._answer(text)
+        return _by_keywords(text, topics) if answer is None else answer
+
+    def commitment(self, text: str, reference: Reference) -> str:
+        """The stub's proposal for a message of the operator, by the same script rules as an
+        item. The probe marks the call as an outgoing one."""
+        self._record(text, {"topics": [], "outgoing": True})
+        answer = self._answer(text)
+        return _commitment_by_keywords(text) if answer is None else answer
+
+    def _answer(self, text: str) -> str | None:
+        """The output of the first rule that matches the text, or None if no rule does."""
         for rule in self._rules:
             if rule.match in text:
                 time.sleep(rule.delay)
@@ -61,14 +74,14 @@ class StubClassifier:
                 if rule.crash:
                     raise RuntimeError(text)  # a failure whose message holds the item's text
                 return rule.output or ""
-        return _by_keywords(text, topics)
+        return None
 
-    def _record(self, text: str, topics: Sequence[Topic]) -> None:
+    def _record(self, text: str, extra: dict[str, object]) -> None:
         if self._probe is None:
             return
         entry = {
             "text_sha256": hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest(),
-            "topics": [topic.id for topic in topics],
+            **extra,
         }
         with self._probe.open("a") as probe:
             probe.write(json.dumps(entry) + "\n")
@@ -92,6 +105,17 @@ def _by_keywords(text: str, topics: Sequence[Topic]) -> str:
             "amount": price.group(1) if price else "unknown",
             "currency": price.group(2) if price else "unknown",
             "proposed_times": PROPOSED.findall(text),
+        }
+    )
+
+
+def _commitment_by_keywords(text: str) -> str:
+    due = DUE.search(text)
+    promised = PROMISE.search(text) is not None
+    return json.dumps(
+        {
+            "commitment": "yes" if promised else "no",
+            "due": due.group(1) if promised and due else "unknown",
         }
     )
 

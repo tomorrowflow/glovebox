@@ -131,10 +131,13 @@ class SourceItem:
 @dataclass(frozen=True)
 class SourceOutgoing:
     """One message of the operator, as the gate keeps it: where and when, never what. Only
-    `answered` is derived from it; it is never an item."""
+    `answered` and the commitments are derived from it; it is never an item. `text` is for the
+    classifier alone, as an item's is: a source hands it over with the message and nothing keeps
+    it. None where the source gave none, or the message has none."""
 
     thread_key: str  # the same key the thread of an incoming item has
     sent: datetime  # UTC; the store keeps the minute
+    text: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -643,7 +646,7 @@ def parse_conversations(document: object) -> SourceMailbox:
                 skipped += 1
                 unplaced = True
             else:
-                own[SourceOutgoing(key, sent)] = None
+                own[SourceOutgoing(key, sent, chat_text_of(message) or None)] = None
     included = document.get(OUTGOING_INCLUDED) is True
     gaps = parse_gaps(document.get(OUTGOING_GAPS)) if included else []
     return SourceMailbox(

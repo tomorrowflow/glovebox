@@ -34,7 +34,14 @@ from glovebox.classification import (
     Topic,
 )
 from glovebox.classifier_config import ClassifierConfig
-from glovebox.decision import ACTION_REQUESTED, ITEM_KIND, REPLY_NEEDED, URGENCY, DecisionClassifier
+from glovebox.decision import (
+    ACTION_REQUESTED,
+    COMMITMENT,
+    ITEM_KIND,
+    REPLY_NEEDED,
+    URGENCY,
+    DecisionClassifier,
+)
 from glovebox.inference import InferenceClassifier
 
 # A value a valid proposal can hold is far shorter than this (a deadline is 35 characters, three
@@ -65,6 +72,19 @@ class HybridClassifier:
             if given.get(URGENCY) not in URGENCIES:
                 given.pop(URGENCY, None)  # no urgency from the chat model: the decision's stands
             proposal.update(given)
+        return json.dumps(proposal)
+
+    def commitment(self, text: str, reference: Reference) -> str:
+        """The proposal for a message the operator wrote: the decision model says whether it
+        promises something, and only for a yes is the chat model asked when it is due. With no
+        chat model a promise's due time is `unknown`; a chat model that fails leaves it out of
+        the proposal, which validation reads as not valid."""
+        proposal: dict[str, object] = dict(self._decision.decide_commitment(text))
+        if proposal.get(COMMITMENT) == "yes":
+            if self._chat is None:
+                proposal["due"] = UNKNOWN
+            else:
+                proposal.update(extract(self._chat, text, ("due",), reference))
         return json.dumps(proposal)
 
 

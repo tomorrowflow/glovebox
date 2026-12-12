@@ -93,6 +93,18 @@ create table if not exists outgoing_gaps (
     gap_end text not null
 );
 create index if not exists outgoing_gaps_by_account on outgoing_gaps (account_handle, gap_end);
+create table if not exists commitments (
+    account_handle text not null,
+    message_digest text not null,
+    thread_handle text not null,
+    sent text not null,
+    commitment text not null,
+    due text,
+    status text not null,
+    config_digest text not null,
+    primary key (account_handle, message_digest)
+) without rowid;
+create index if not exists commitments_by_sent on commitments (sent desc);
 create table if not exists events (
     event_handle text primary key,
     account_handle text not null,
