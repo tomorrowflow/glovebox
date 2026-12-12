@@ -83,6 +83,9 @@ class Microsoft:
     expires_in: int = 60  # short, so that every sync refreshes; a test sets 3600 to see the cache
     token_fault: str | None = None
     graph_fault: str | None = None
+    # A status the Sent Items folder alone answers with (the inbox still reads), as a mailbox
+    # whose Sent Items the login may not open does.
+    sent_status: int | None = None
     delay: float = 0.0
     page_size: int | None = None  # a smaller page than the gate asked for
     requests: list[Seen] = field(default_factory=list)
@@ -104,6 +107,11 @@ class Microsoft:
 
     def graph_requests(self) -> list[Seen]:
         return [seen for seen in self.requests if seen.path.startswith("/v1.0/")]
+
+    def inbox_requests(self) -> list[Seen]:
+        """The requests for inbox messages, which a gate sends to read and the Sent Items read
+        after each of them is not one of."""
+        return [seen for seen in self.graph_requests() if urlsplit(seen.path).path == GRAPH_PATH]
 
     def token_requests(self) -> list[Seen]:
         return [seen for seen in self.requests if seen.path.endswith("/oauth2/v2.0/token")]
@@ -200,6 +208,25 @@ def _id_token(client_id: str, issuer: str) -> str:
     }
     # MSAL reads the claims without checking the signature, as the gate does not need to.
     return f"{_segment({'alg': 'none'})}.{_segment(claims)}.c2lnbmF0dXJl"
+
+
+def graph_sent(
+    message_id: str, sent: str, *, conversation: str | None, text: str = "SENT-TEXT-5821"
+) -> dict[str, Any]:
+    """A Sent Items message as Graph returns it for the `$select` the gate sends, and the
+    subject, recipients and body a gate never asks for. A conversation of None leaves the
+    property out."""
+    message: dict[str, Any] = {
+        "id": message_id,
+        "sentDateTime": sent,
+        "subject": text,
+        "bodyPreview": text,
+        "body": {"contentType": "text", "content": text},
+        "toRecipients": [{"emailAddress": {"name": text, "address": "to@work.example.test"}}],
+    }
+    if conversation is not None:
+        message["conversationId"] = conversation
+    return message
 
 
 def _form(handler: BaseHTTPRequestHandler) -> dict[str, str]:
@@ -345,6 +372,8 @@ def microsoft_serving(
             elif stand_in.throttle:
                 status, retry_after = stand_in.throttle.pop(0)
                 self._send(status, HOSTILE_ERROR, {"Retry-After": retry_after})
+            elif path == SENT_PATH and stand_in.sent_status is not None:
+                self._send(stand_in.sent_status, HOSTILE_ERROR)
             elif fault in GRAPH_FAULTS:
                 headers = {"Retry-After": "120"} if fault == "throttled" else {}
                 self._send(GRAPH_FAULTS[fault], HOSTILE_ERROR, headers)

@@ -37,12 +37,15 @@ from glovebox.sources import (
     BLOCKED_HTTP_STATUSES,
     FETCH_TIMEOUT_SECONDS,
     MAX_TEXT_CHARS,
+    WHOLE_WINDOW,
     NoRedirects,
     SourceBlocked,
     SourceError,
+    SourceGap,
     SourceItem,
     SourceKind,
     SourceMailbox,
+    SourceOutgoing,
     mailbox_address_of,
     parse_received,
     read_status_of,
@@ -92,6 +95,11 @@ MAX_MESSAGES = 5_000
 # One read, its token and all its pages, ends by then whatever the servers do.
 READ_DEADLINE_SECONDS = 60
 MESSAGES_PATH = "/me/mailFolders/inbox/messages"
+# The operator's Sent Items, read for `answered`: two fields of each message, so a page can be
+# long.
+SENT_PATH = "/me/mailFolders/sentitems/messages"
+SENT_FIELDS = "conversationId,sentDateTime"
+SENT_PAGE_SIZE = 100
 FIELDS = "id,conversationId,from,receivedDateTime,isRead,hasAttachments,subject,body"
 # Plain text bodies, and message IDs that stay the same when a message is moved to another
 # folder, so that its handle does too.
@@ -274,10 +282,13 @@ class O365MailSource:
 
     kind: SourceKind = "o365_mail"
 
-    def __init__(self, location: str, credentials: Path, secret: Secret) -> None:
+    def __init__(
+        self, location: str, credentials: Path, secret: Secret, with_outgoing: bool = True
+    ) -> None:
         self._location = location
         self._credentials = credentials
         self._secret = secret
+        self._with_outgoing = with_outgoing
 
     def fetch(self, since: datetime, now: datetime) -> SourceMailbox:
         deadline = time.monotonic() + READ_DEADLINE_SECONDS
@@ -332,7 +343,90 @@ class O365MailSource:
         kept = list(items.values())[:MAX_MESSAGES]
         if page is not None or len(kept) < len(items):
             skipped += 1  # more than the cap: at least one message is missing
-        return SourceMailbox(account_key="o365", items=kept, skipped=skipped)
+        replies = self._read_sent(base, token, since, deadline) if self._with_outgoing else None
+        return SourceMailbox(
+            account_key="o365",
+            items=kept,
+            skipped=skipped,
+            outgoing=None if replies is None else replies.messages,
+            outgoing_gaps=[] if replies is None else replies.gaps,
+        )
+
+    def _read_sent(
+        self, base: str, token: str, since: datetime, deadline: float
+    ) -> "SentItems | None":
+        """The operator's Sent Items of the window, or None if they cannot be had. The inbox is
+        already read, so a Sent Items that Graph refuses or cannot answer costs `answered` only:
+        the items are then `unknown`, and the account is as current as its inbox."""
+        try:
+            return read_sent(base, token, since, deadline)
+        except SourceError:
+            logger.warning("the Sent Items of an Office 365 account could not be read")
+            return None
+
+
+@dataclass(frozen=True)
+class SentItems:
+    """The operator's replies of the window as the source hands them over, and where it cannot
+    vouch for having every one."""
+
+    messages: list[SourceOutgoing]
+    gaps: list[SourceGap]
+
+
+def read_sent(base: str, token: str, since: datetime, deadline: float) -> SentItems:
+    """Sent Items from `since` on, newest first: for each message the conversation it is in and
+    the minute it was sent, which are the only two fields selected (never a body, a subject or
+    a recipient). Conversation IDs are Exchange's own threading, the key an inbox message of
+    the same conversation has.
+
+    A message with no readable conversation or time may be the reply that answers an item, so
+    it puts the whole window in doubt; more messages than `MAX_MESSAGES` leave the window before
+    the oldest one kept in doubt. Raises SourceBlocked or SourceError as a Graph read does.
+    """
+    first = (
+        f"{base}{SENT_PATH}?$select={SENT_FIELDS}"
+        f"&$filter={quote('sentDateTime ge ' + utc_text(since))}"
+        f"&$orderby={quote('sentDateTime desc')}&$top={SENT_PAGE_SIZE}"
+    )
+    origin = urlsplit(base)[:2]
+    found: dict[SourceOutgoing, None] = {}
+    unplaced = False
+    page: str | None = first
+    while page is not None:
+        document = get_page(page, token, deadline)
+        messages = document.get("value")
+        if not isinstance(messages, list):
+            raise SourceError
+        for message in messages:
+            reply = parse_graph_sent(message)
+            if reply is None:
+                unplaced = True
+            else:
+                found[reply] = None
+        page = next_page(document, origin)
+        if len(found) >= MAX_MESSAGES:
+            break
+    kept = list(found)[:MAX_MESSAGES]
+    gaps: list[SourceGap] = []
+    if unplaced:
+        gaps.append(WHOLE_WINDOW)
+    elif page is not None or len(kept) < len(found):
+        # Newest first: what is not here is older than the oldest of these.
+        gaps.append(SourceGap(None, min(reply.sent for reply in kept)))
+    return SentItems(kept, gaps)
+
+
+def parse_graph_sent(message: object) -> SourceOutgoing | None:
+    """One Sent Items message as an outgoing message, or None if it has no conversation or time
+    that can be read."""
+    if not isinstance(message, Mapping):
+        return None
+    conversation = message.get("conversationId")
+    sent = parse_received(message.get("sentDateTime"))
+    if not isinstance(conversation, str) or not conversation or sent is None:
+        return None
+    return SourceOutgoing(conversation, sent)
 
 
 def remember(credentials: Path, session: Session) -> None:

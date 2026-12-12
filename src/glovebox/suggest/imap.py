@@ -6,7 +6,8 @@ gate's IMAP accounts, and sends only these commands: `LOGIN`, `CAPABILITY` and `
 (never `SELECT`), `UID SEARCH SINCE`, `UID FETCH` of
 `BODY.PEEK[HEADER.FIELDS (...)]` and `INTERNALDATE`, and `LOGOUT`. No body, subject, flag or
 other header is ever asked for, and nothing is stored, copied or changed on the server. The
-gate's `imapmail` command set is a different one and stays as it is.
+gate's `imapmail` command set is a different one, but the two find the Sent folder with the
+same function, `imapmail.find_sent_folder`.
 
 The events of a message are those of `suggest.mail`; their time is the server's `INTERNALDATE`.
 """
@@ -24,7 +25,7 @@ from email.utils import getaddresses
 from typing import Any
 
 from glovebox.credentials import CredentialsError, read_credentials
-from glovebox.imapmail import Location, location_of, location_problem, login_of
+from glovebox.imapmail import Location, find_sent_folder, location_of, location_problem, login_of
 from glovebox.suggest.config import SourceConfig
 from glovebox.suggest.events import Event, SourceRead, SuggestError
 from glovebox.suggest.mail import Mail, distinct, events_of
@@ -40,9 +41,6 @@ INTERNAL_DATE = re.compile(
 # The answer of a fetch comes in pieces (imaplib splits it at each literal); one message's first
 # piece starts with its sequence number, the pieces after it with a space or a bracket.
 MESSAGE_START = re.compile(rb"^\d+ \(")
-LIST_ENTRY = re.compile(
-    rb'^\((?P<flags>[^)]*)\)\s+(?:"(?:[^"\\]|\\.)*"|NIL)\s+(?P<name>\S.*)$', re.DOTALL
-)
 # A SEARCH answer is one line holding every UID of the window: a mailbox of 100,000 messages is
 # more than imaplib's default limit for a line.
 MAX_ANSWER_LINE = 16 * 1024 * 1024
@@ -62,7 +60,7 @@ def _long_answer_lines() -> Iterator[None]:
 
 class _NoCapabilityRequest:
     """imaplib asks `CAPABILITY` after the greeting, before the login, and keeps the answer.
-    The sidecar asks once, after the login (`_has_special_use`), and nothing depends on the
+    The sidecar asks once, after the login (`find_sent_folder`), and nothing depends on the
     greeting's answer."""
 
     capabilities: tuple[str, ...]
@@ -150,55 +148,11 @@ def _close(connection: imaplib.IMAP4) -> None:
 
 
 def _sent_folder(connection: imaplib.IMAP4) -> str:
-    """The folder the server marks `\\Sent` (RFC 6154), as the server spells it. A server that
-    has `SPECIAL-USE` is asked for the folders with a use only; one that lacks it, or refuses
-    that command as iCloud does with `BAD`, is asked for all folders, and the flag is looked for
-    in that list, where servers put it too."""
-    sent = None
-    if _has_special_use(connection):
-        try:
-            sent = _flagged_sent(connection, '(SPECIAL-USE) ""')
-        except imaplib.IMAP4.error:
-            pass  # `BAD`: this server does not know the selection option
-    if sent is None:
-        sent = _flagged_sent(connection, '""')
+    """The folder the server marks `\\Sent`, found as the gate finds it (`find_sent_folder`)."""
+    sent = find_sent_folder(connection)
     if sent is None:
         raise SuggestError("the server names no Sent folder: set `sent_folder` in the config")
     return sent
-
-
-def _has_special_use(connection: imaplib.IMAP4) -> bool:
-    try:
-        typ, data = connection.capability()
-    except imaplib.IMAP4.error:
-        return False  # a server that refuses `CAPABILITY` is read as one without the extension
-    words = b" ".join(line for line in data if isinstance(line, bytes)).upper().split()
-    return typ == "OK" and b"SPECIAL-USE" in words
-
-
-def _flagged_sent(connection: imaplib.IMAP4, selection: str) -> str | None:
-    """The name of the first mailbox of `LIST selection "*"` that carries `\\Sent`."""
-    typ, data = connection.list(selection, '"*"')
-    for entry in data if typ == "OK" else ():
-        listed = _list_entry(entry)
-        if listed is not None:
-            flags, name = listed
-            if b"\\sent" in (flag.lower() for flag in flags):
-                return name.decode("ascii", "replace")
-    return None
-
-
-def _list_entry(entry: bytes | tuple[bytes, bytes] | None) -> tuple[list[bytes], bytes] | None:
-    """The flags and the name of one `LIST` answer, `(\\UnMarked \\Sent) "/" Sent` or
-    `(\\Sent) "/" "Sent Messages"`: any flags, the delimiter quoted or `NIL`, the name quoted or
-    not. A name sent as a literal (imaplib hands it over as a pair) is not read."""
-    found = LIST_ENTRY.match(entry if isinstance(entry, bytes) else b"")
-    if found is None:
-        return None
-    name = found.group("name").strip()
-    if name.startswith(b'"') and name.endswith(b'"'):
-        name = name[1:-1].replace(b'\\"', b'"').replace(b"\\\\", b"\\")
-    return found.group("flags").split(), name
 
 
 def _mail(

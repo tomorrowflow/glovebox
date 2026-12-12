@@ -33,6 +33,7 @@ from tests.o365 import (
     CLIENT_ID,
     GRAPH_FAULTS,
     GRAPH_PATH,
+    SENT_PATH,
     TOKEN_FAULTS,
     Microsoft,
     certificate,
@@ -212,7 +213,7 @@ async def test_every_page_of_a_large_window_is_read(
             count = await call(client, COUNT_TOOL)
 
     assert count["count"] == "30"
-    assert len(microsoft.graph_requests()) == 5
+    assert len(microsoft.inbox_requests()) == 5
 
 
 @pytest.mark.anyio
@@ -279,13 +280,14 @@ async def test_the_gate_asks_only_for_read_permission_and_only_ever_reads(
     scopes = {scope.lower() for form in microsoft.token_forms for scope in form["scope"].split()}
     assert scopes == MAIL_PERMISSIONS
     assert {form["grant_type"] for form in microsoft.token_forms} == {"refresh_token"}
-    # At Graph: GET of the inbox's messages, with nothing else in the query, nothing else sent.
-    graph = microsoft.graph_requests()
+    # At Graph: GET of the inbox's messages, with nothing else in the query, nothing else sent,
+    # and after each of those a GET of the Sent Items (tests/test_answered_o365.py).
+    graph = microsoft.inbox_requests()
     assert len(graph) == 3  # the item tools read the source; the account listing does not
-    assert {seen.method for seen in graph} == {"GET"}
+    assert len(microsoft.graph_requests()) == 2 * len(graph)
+    assert {seen.method for seen in microsoft.graph_requests()} == {"GET"}
     for seen in graph:
         parts = urlsplit(seen.path)
-        assert parts.path == GRAPH_PATH
         assert set(parse_qs(parts.query)) == {"$select", "$filter", "$orderby", "$top"}
         assert seen.authorization is not None and seen.authorization.startswith("Bearer access-")
         assert seen.prefer is not None and "ImmutableId" in seen.prefer
@@ -296,6 +298,7 @@ async def test_the_gate_asks_only_for_read_permission_and_only_ever_reads(
     # Every request of the stand-in's was a read of Graph or a token or discovery exchange.
     assert {(seen.method, seen.path.split("?")[0]) for seen in microsoft.requests} <= {
         ("GET", GRAPH_PATH),
+        ("GET", SENT_PATH),
         ("GET", "/tenant-0001/v2.0/.well-known/openid-configuration"),
         ("POST", "/tenant-0001/oauth2/v2.0/token"),
     }
@@ -353,7 +356,7 @@ async def test_a_cached_access_token_is_reused_while_it_lasts(
 
     # The sign-in left an hour-long access token in the cache, which two reads share.
     assert microsoft.token_requests() == []
-    assert len(microsoft.graph_requests()) == 2
+    assert len(microsoft.inbox_requests()) == 2
 
 
 @pytest.mark.anyio
@@ -442,7 +445,7 @@ async def test_missing_or_withdrawn_consent_blocks_the_account_and_no_other(
     assert (unaffected["error"], unaffected["count"]) == ("none", "3")
     assert up == well
     # Consent was withdrawn at the authority: nothing was asked of Graph with a stale token.
-    assert len(microsoft.graph_requests()) == 2
+    assert len(microsoft.inbox_requests()) == 2
     assert_clean(gate, well, down, unaffected, up)
 
 

@@ -41,8 +41,11 @@ NOISE = CORPUS["injection"].encode()
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 # The commands a read-only reader may send. Anything else is a failure of the adapter.
 READ_COMMANDS = frozenset(
-    {"CAPABILITY", "LOGIN", "EXAMINE", "UID SEARCH", "UID FETCH", "NOOP", "ID", "LOGOUT"}
+    {"CAPABILITY", "LOGIN", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH", "NOOP", "ID", "LOGOUT"}
 )
+SENT = "Sent"
+# `BODY.PEEK[HEADER.FIELDS (A B)]`: the section of a fetch that names header fields.
+HEADER_FIELDS = re.compile(r"HEADER\.FIELDS \(([A-Za-z\- ]+)\)", re.IGNORECASE)
 # What a fetch item must look like to leave `\Seen` alone: BODY.PEEK[...] and metadata only.
 PEEKING_ITEM = re.compile(
     r"^(UID|FLAGS|INTERNALDATE|RFC822\.SIZE|BODYSTRUCTURE|BODY\.PEEK\[[^\]]*\](<\d+\.\d+>)?)$",
@@ -210,6 +213,39 @@ def hostile_inbox() -> list[Mail]:
     return mails
 
 
+def hostile_sent() -> list[Mail]:
+    """The operator's replies to `hostile_inbox`, two per corpus string, with the string in every
+    place a Sent message can carry text of an outsider (a reply quotes it): the header of the
+    first, written byte by byte, and the body of both. The second replies to the clean message
+    of its pair, a well-formed one, so that each of them is answered."""
+    mails = []
+    for index, text in enumerate(CORPUS.values()):
+        uid = 2 * index + 1
+        raw = (
+            f"From: operator@mailbox.test\r\nTo: {text}\r\nCc: {text}\r\nSubject: {text}\r\n"
+            f"Message-ID: <{text}@mailbox.test>\r\nReferences: <{text}@evil.test>\r\n"
+            f"In-Reply-To: <{text}@evil.test>\r\nX-Evil: {text}\r\n"
+            f"Content-Type: text/plain; charset=utf-8\r\n\r\n{text}\r\n"
+        ).encode()
+        structure = b'("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" 1 1)'
+        sent = datetime(2026, 1, 8, 9, index, 11, tzinfo=UTC)
+        mails.append(Mail(uid, raw, structure, sent, {CORPUS["marker"]}))
+        line = " ".join(text.split())
+        reply = mail(
+            uid + 1,
+            "operator@mailbox.test",
+            sent.isoformat(),
+            subject=line,
+            body=text,
+            message_id=f"<reply-{uid + 1}@mailbox.test>",
+            references=f"<clean-{uid + 1}@evil.test>",
+            in_reply_to=f"<clean-{uid + 1}@evil.test>",
+        )
+        reply.flags.add(CORPUS["marker"])
+        mails.append(reply)
+    return mails
+
+
 def tokens(text: str) -> list[str]:
     """The words of a command's arguments, quoted strings unquoted."""
     return [
@@ -248,6 +284,22 @@ def fetch_items(text: str) -> list[str]:
     return [*items, current] if current else items
 
 
+def header_block(raw: bytes, fields: Sequence[str]) -> bytes:
+    """The lines of a message's header that name one of `fields`, folded continuations kept,
+    byte for byte, and the blank line that ends a header block."""
+    wanted = {field.lower() for field in fields}
+    kept: list[bytes] = []
+    keeping = False
+    for line in raw.split(b"\r\n"):
+        if not line:
+            break
+        if line[:1] not in (b" ", b"\t"):
+            keeping = line.partition(b":")[0].strip().lower().decode("latin-1") in wanted
+        if keeping:
+            kept.append(line)
+    return b"".join(line + b"\r\n" for line in kept) + b"\r\n"
+
+
 def render_item(item: str, message: Mail, writable: bool) -> bytes:
     name = item.upper()
     if name == "UID":
@@ -269,8 +321,12 @@ def render_item(item: str, message: Mail, writable: bool) -> bytes:
     if found is None:
         raise ValueError(item)
     peek, section, start, length = found.groups()
+    fields = HEADER_FIELDS.fullmatch(section.strip())
+    if fields is not None:
+        block = header_block(message.raw, fields.group(1).split())
+        return b"BODY[%s] {%d}\r\n%s" % (section.encode(), len(block), block)
     if section.strip():
-        raise ValueError(item)  # only the whole message is served
+        raise ValueError(item)  # only the whole message and its header fields are served
     data = message.raw
     key = f"BODY[{section}]"
     past_the_end = False
@@ -289,8 +345,21 @@ def render_item(item: str, message: Mail, writable: bool) -> bytes:
 class ImapStandIn:
     """The server's state: its messages, its faults and what it was asked."""
 
-    def __init__(self, mails: Sequence[Mail], user: str = USER, password: str = PASSWORD) -> None:
+    def __init__(
+        self,
+        mails: Sequence[Mail],
+        user: str = USER,
+        password: str = PASSWORD,
+        sent: Sequence[Mail] | None = None,
+    ) -> None:
         self.mails = list(mails)
+        # The operator's Sent folder, if the server has one; the gate reads it for `answered`.
+        self.sent = None if sent is None else list(sent)
+        self.sent_name = SENT
+        # Whether the server has the `SPECIAL-USE` extension (it says so, and lists the folders
+        # with a use alone when asked), and whether it flags the Sent folder `\Sent` at all.
+        self.special_use = True
+        self.flags_sent = True
         self.user = user
         self.password = password
         self.fault: str | None = None
@@ -317,6 +386,15 @@ class ImapStandIn:
 
     def flags(self) -> dict[int, set[str]]:
         return {m.uid: set(m.flags) for m in self.mails}
+
+    def folders(self) -> dict[str, list[Mail]]:
+        found = {FOLDER: self.mails}
+        if self.sent is not None:
+            found[self.sent_name] = self.sent
+        return found
+
+    def capabilities(self) -> bytes:
+        return b"IMAP4rev1 UIDPLUS" + (b" SPECIAL-USE" if self.special_use else b"")
 
     def record(self, command: str) -> None:
         with self._lock:
@@ -352,8 +430,9 @@ class Handler(socketserver.StreamRequestHandler):
         if standin.fault == "bye":
             self.send(b"* BYE " + CORPUS["injection"].encode())
             return
-        self.send(b"* OK [CAPABILITY IMAP4rev1 UIDPLUS] ready " + NOISE)
-        authenticated, selected, writable = False, False, False
+        self.send(b"* OK [CAPABILITY " + standin.capabilities() + b"] ready " + NOISE)
+        authenticated, writable = False, False
+        current: list[Mail] | None = None  # the messages of the folder that is open
         while True:
             try:
                 raw = self.rfile.readline(65536)
@@ -369,7 +448,9 @@ class Handler(socketserver.StreamRequestHandler):
                 verb = f"UID {sub.upper()}"
             standin.record(verb)
             if verb == "CAPABILITY":
-                self.send(b"* CAPABILITY IMAP4rev1 UIDPLUS", b"%s OK done " % tag.encode() + NOISE)
+                self.send(
+                    b"* CAPABILITY " + standin.capabilities(), b"%s OK done " % tag.encode() + NOISE
+                )
             elif verb == "NOOP":
                 self.send(b"%s OK done " % tag.encode() + NOISE)
             elif verb == "ID":
@@ -390,30 +471,35 @@ class Handler(socketserver.StreamRequestHandler):
                     self.send(b"%s OK logged in " % tag.encode() + NOISE)
             elif not authenticated:
                 self.send(b"%s BAD login first" % tag.encode())
+            elif verb == "LIST":
+                self.list_folders(tag, arguments)
             elif verb in ("SELECT", "EXAMINE"):
-                folder = tokens(arguments)[:1]
-                if standin.fault == "select_no" or folder != [FOLDER]:
+                words = tokens(arguments)
+                name = words[0] if words else ""
+                opened = standin.folders().get(name)
+                refused = standin.fault == ("select_no" if name == FOLDER else "sent_no")
+                if opened is None or refused:
                     self.send(b"%s NO %s" % (tag.encode(), CORPUS["role_tag"].encode()))
                     continue
-                selected, writable = True, verb == "SELECT"
+                current, writable = opened, verb == "SELECT"
                 mode = b"READ-WRITE" if writable else b"READ-ONLY"
                 self.send(
-                    b"* %d EXISTS" % len(standin.mails),
+                    b"* %d EXISTS" % len(opened),
                     b"* FLAGS (\\Seen \\Answered \\Flagged \\Deleted \\Draft)",
                     b"* OK [UIDVALIDITY %d] ok" % standin.uidvalidity,
-                    b"* OK [UIDNEXT %d] ok" % (max((m.uid for m in standin.mails), default=0) + 1),
+                    b"* OK [UIDNEXT %d] ok" % (max((m.uid for m in opened), default=0) + 1),
                     b"%s OK [%s] %s done " % (tag.encode(), mode, verb.encode()) + NOISE,
                 )
-            elif not selected:
+            elif current is None:
                 self.send(b"%s BAD select first" % tag.encode())
             elif verb == "UID SEARCH":
-                self.search(tag, arguments)
+                self.search(tag, arguments, current)
             elif verb == "UID FETCH":
-                if self.fetch(tag, arguments, writable):
+                if self.fetch(tag, arguments, writable, current):
                     return
             elif verb == "UID STORE" and writable:
                 number, _, change = arguments.partition(" ")
-                for message in uid_set(number, standin.mails):
+                for message in uid_set(number, current):
                     flags = set(re.findall(r"\\\w+", change))
                     sign = change.split()[0][0] if change.split() else "+"
                     message.flags = message.flags - flags if sign == "-" else message.flags | flags
@@ -421,9 +507,24 @@ class Handler(socketserver.StreamRequestHandler):
             else:
                 self.send(b"%s NO %s" % (tag.encode(), CORPUS["tool_call"].encode()))
 
-    def search(self, tag: str, arguments: str) -> None:
+    def list_folders(self, tag: str, arguments: str) -> None:
+        """`LIST "" "*"`, or with `(SPECIAL-USE)` first, which lists only the flagged folders."""
         standin: ImapStandIn = self.server.standin
-        chosen = standin.mails
+        special_only = arguments.upper().startswith("(SPECIAL-USE)")
+        if special_only and not standin.special_use:
+            self.send(b"%s BAD Parse Error" % tag.encode())
+            return
+        lines = []
+        for name in standin.folders():
+            flagged = standin.flags_sent and name == standin.sent_name
+            if special_only and not flagged:
+                continue
+            flags = b"\\HasNoChildren" + (b" \\Sent" if flagged else b"")
+            lines.append(b'* LIST (%s) "/" "%s"' % (flags, name.encode()))
+        self.send(*lines, b"%s OK done " % tag.encode() + NOISE)
+
+    def search(self, tag: str, arguments: str, mails: list[Mail]) -> None:
+        chosen = mails
         since = re.search(r"SINCE (\d{1,2})-(\w{3})-(\d{4})", arguments, re.IGNORECASE)
         if since is not None:
             day, month, year = since.groups()
@@ -432,13 +533,13 @@ class Handler(socketserver.StreamRequestHandler):
         numbers = b" ".join(b"%d" % m.uid for m in chosen)
         self.send(b"* SEARCH " + numbers, b"%s OK done " % tag.encode() + NOISE)
 
-    def fetch(self, tag: str, arguments: str, writable: bool) -> bool:
+    def fetch(self, tag: str, arguments: str, writable: bool, mails: list[Mail]) -> bool:
         """Answer a fetch; True if the connection is to be dropped."""
         standin: ImapStandIn = self.server.standin
         numbers, _, wanted = arguments.partition(" ")
         items = fetch_items(wanted)
         standin.fetches.append(" ".join(items))
-        asked = [m.uid for m in uid_set(numbers, standin.mails)]
+        asked = [m.uid for m in uid_set(numbers, mails)]
         standin.requests.append((asked, " ".join(items)))
         if standin.fault == "fetch_drop":
             return True
@@ -476,9 +577,9 @@ class Handler(socketserver.StreamRequestHandler):
             self.send(*(f"* {value}".encode() for value in CORPUS.values()))
             self.send(b"%s OK done " % tag.encode() + NOISE)
             return False
-        chosen = uid_set(numbers, standin.mails)
+        chosen = uid_set(numbers, mails)
         for message in chosen:
-            sequence = standin.mails.index(message) + 1
+            sequence = mails.index(message) + 1
             body = b" ".join(render_item(item, message, writable) for item in items)
             self.wfile.write(b"* %d FETCH (UID %d " % (sequence, message.uid) + body + b")\r\n")
         self.wfile.flush()
@@ -518,11 +619,15 @@ def self_signed_certificate(directory: Path) -> tuple[Path, Path]:
 
 @contextmanager
 def imap_serving(
-    mails: Sequence[Mail], certificate: tuple[Path, Path] | None = None, **credentials: str
+    mails: Sequence[Mail],
+    certificate: tuple[Path, Path] | None = None,
+    sent: Sequence[Mail] | None = None,
+    **credentials: str,
 ) -> Iterator[ImapStandIn]:
     """The stand-in on a free loopback port; with a `certificate` (certificate file, key file)
-    it speaks TLS from the first byte, as an `imaps` server does."""
-    standin = ImapStandIn(mails, **credentials)
+    it speaks TLS from the first byte, as an `imaps` server does. With `sent` it has a Sent
+    folder."""
+    standin = ImapStandIn(mails, sent=sent, **credentials)
     context = None
     if certificate is not None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

@@ -312,6 +312,8 @@ class ReadTool:
             lambda keys: self._store.known_items(
                 account.handle, keys, config_digest, answered=answered
             ),
+            # The background fetch is for text and stores no reply, so it reads none.
+            with_outgoing=not answered,
         )
 
     async def definitions(self, principal: str | None) -> list[types.Tool]:

@@ -15,11 +15,20 @@ so what the gate stored of a known one stays true except its read state. A read 
 it has fetched some messages hands them on (`IncompleteRead`), so that a first read of a mailbox
 too large for the time limit is continued by the next one.
 
-Only four IMAP commands past login are ever sent: `EXAMINE`, `UID SEARCH`, `UID FETCH` with
-peeking items, and `LOGOUT`. That is gateway-enforced read-only: an IMAP login can also
-write, mailbox.org documents no read-only credential for it (docs/mailbox-org-mail.md) and
-neither does iCloud (docs/imap.md), so the protection is that the gate has no code path that
-sends anything else (ADR 0003).
+After the inbox the read looks at the operator's Sent folder, for `answered` only. It finds the
+folder the way `glovebox label suggest` does (`find_sent_folder`: the `\\Sent` flag of `LIST`,
+asked for with `(SPECIAL-USE)` where the server has it, never guessed from a name), opens it
+with `EXAMINE` and fetches, peeking, the server's `INTERNALDATE` and the `References` and
+`In-Reply-To` headers of each message of the window: the thread ids and the minute, no body,
+subject or recipient, and no message becomes an item. A Sent folder that is not marked or cannot
+be read leaves `InboxRead.sent` None, and every item `unknown` for `answered`, which the inbox
+being served does not change.
+
+Only these IMAP commands past login are ever sent: `CAPABILITY` and `LIST` (to find the Sent
+folder), `EXAMINE`, `UID SEARCH`, `UID FETCH` with peeking items, and `LOGOUT`. That is
+gateway-enforced read-only: an IMAP login can also write, mailbox.org documents no read-only
+credential for it (docs/mailbox-org-mail.md) and neither does iCloud (docs/imap.md), so the
+protection is that the gate has no code path that sends anything else (ADR 0003).
 
 A message is fetched whole when its `RFC822.SIZE` says it fits the cap, and only past the cap
 as a range. A range that reaches past the end of a message is what iCloud mis-sizes: it adds an
@@ -45,8 +54,8 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from email import message_from_bytes, policy
 from email.message import EmailMessage
@@ -56,6 +65,7 @@ from urllib.parse import urlsplit
 
 from imapclient import IMAPClient
 from imapclient.exceptions import LoginError, ProtocolError
+from imapclient.imap_utf7 import decode as decode_folder
 
 from glovebox.credentials import Secret
 
@@ -78,6 +88,11 @@ CONNECT_TIMEOUT_SECONDS = 10
 # a read that has not finished by then is an outage, never a smaller success.
 DEFAULT_READ_DEADLINE = timedelta(seconds=120)
 FLAG_ITEMS = ["FLAGS"]
+# What is asked of a Sent message: the time and the two headers that name the thread it is in,
+# peeking. No body, subject, recipient or flag.
+SENT_ITEMS = ["INTERNALDATE", "BODY.PEEK[HEADER.FIELDS (REFERENCES IN-REPLY-TO)]"]
+# A reply's thread ids kept from each end of the list it names (a long thread's list is long).
+REPLY_IDS_KEPT = 8
 META_ITEMS = ["FLAGS", "INTERNALDATE", "BODYSTRUCTURE", "RFC822.SIZE"]
 WHOLE_BODY = ["BODY.PEEK[]"]
 CAPPED_BODY = [f"BODY.PEEK[]<0.{MAX_MESSAGE_BYTES}>"]
@@ -139,11 +154,32 @@ class InboxMessage:
 
 
 @dataclass(frozen=True)
+class SentMessage:
+    """One message of the operator's Sent folder that answers or continues a thread: when the
+    server recorded it and the thread ids its headers name. Nothing else of it is kept."""
+
+    sent: datetime  # UTC
+    threads: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SentRead:
+    messages: list[SentMessage]
+    # Messages the server listed whose time or headers could not be read. Any of them may be the
+    # reply that answers an item, so there is no saying that an item has none.
+    unplaced: int = 0
+
+
+@dataclass(frozen=True)
 class InboxRead:
     messages: list[InboxMessage]  # the messages that were fetched in full
     skipped: int = 0  # messages the server held that could not be understood, or did not fit
     # The read state of the messages the caller already had (`known`), by key: not fetched again.
     refreshed: dict[str, bool] = field(default_factory=dict)
+    # The operator's replies of the window. None: they were not read, because the server marks
+    # no Sent folder or it could not be read, or because the caller did not ask for them
+    # (`with_outgoing=False`).
+    sent: SentRead | None = None
 
 
 # What `Session.fetch` hands over for each message as soon as its text is in: the UID, the
@@ -235,6 +271,60 @@ def login_of(secret: Secret) -> Login | None:
     if len(lines) != 2 or not all(line.strip() for line in lines):
         return None
     return Login(lines[0].strip(), Secret(lines[1]))
+
+
+LIST_ENTRY = re.compile(
+    rb'^\((?P<flags>[^)]*)\)\s+(?:"(?:[^"\\]|\\.)*"|NIL)\s+(?P<name>\S.*)$', re.DOTALL
+)
+
+
+def find_sent_folder(connection: imaplib.IMAP4) -> str | None:
+    """The folder the server marks `\\Sent` (RFC 6154), as the server spells it, or None if it
+    marks none. A server that has `SPECIAL-USE` is asked for the folders with a use only; one
+    that lacks it, or refuses that command as iCloud does with `BAD`, is asked for all folders,
+    and the flag is looked for in that list, where servers put it too. The name is never
+    guessed. Shared with `glovebox label suggest`, which finds the folder the same way."""
+    sent = None
+    if _has_special_use(connection):
+        try:
+            sent = _flagged_sent(connection, '(SPECIAL-USE) ""')
+        except imaplib.IMAP4.error:
+            pass  # `BAD`: this server does not know the selection option
+    return sent if sent is not None else _flagged_sent(connection, '""')
+
+
+def _has_special_use(connection: imaplib.IMAP4) -> bool:
+    try:
+        typ, data = connection.capability()
+    except imaplib.IMAP4.error:
+        return False  # a server that refuses `CAPABILITY` is read as one without the extension
+    words = b" ".join(line for line in data if isinstance(line, bytes)).upper().split()
+    return typ == "OK" and b"SPECIAL-USE" in words
+
+
+def _flagged_sent(connection: imaplib.IMAP4, selection: str) -> str | None:
+    """The name of the first mailbox of `LIST selection "*"` that carries `\\Sent`."""
+    typ, data = connection.list(selection, '"*"')
+    for entry in data if typ == "OK" else ():
+        listed = _list_entry(entry)
+        if listed is not None:
+            flags, name = listed
+            if b"\\sent" in (flag.lower() for flag in flags):
+                return name.decode("ascii", "replace")
+    return None
+
+
+def _list_entry(entry: bytes | tuple[bytes, bytes] | None) -> tuple[list[bytes], bytes] | None:
+    """The flags and the name of one `LIST` answer, `(\\UnMarked \\Sent) "/" Sent` or
+    `(\\Sent) "/" "Sent Messages"`: any flags, the delimiter quoted or `NIL`, the name quoted or
+    not. A name sent as a literal (imaplib hands it over as a pair) is not read."""
+    found = LIST_ENTRY.match(entry if isinstance(entry, bytes) else b"")
+    if found is None:
+        return None
+    name = found.group("name").strip()
+    if name.startswith(b'"') and name.endswith(b'"'):
+        name = name[1:-1].replace(b'\\"', b'"').replace(b"\\\\", b"\\")
+    return found.group("flags").split(), name
 
 
 class Budget:
@@ -398,6 +488,11 @@ class MailClient(IMAPClient):  # type: ignore[misc]  # the library has no type i
         context = (self.ssl_context or ssl.create_default_context()) if self.ssl else None
         return WatchedConnection(self.host, self.port, context, self._budget)
 
+    def sent_folder(self) -> str | None:
+        """The folder the server marks `\\Sent`, by the library's own connection (`LIST` and
+        `CAPABILITY`, which change nothing), as the server spells it."""
+        return find_sent_folder(self._imap)
+
     @property
     def literal_limit(self) -> int | None:
         return cast(int | None, self._imap.literal_limit)
@@ -413,13 +508,15 @@ def read_inbox(
     since: datetime,
     limit: timedelta = DEFAULT_READ_DEADLINE,
     known: KnownKeys = no_keys,
+    with_outgoing: bool = True,
 ) -> InboxRead:
     """The inbox window: messages received on or after `since` (UTC), to the minute.
 
     A message whose key is among those `known` says it holds is not fetched: only its read
     state is, with the others of the window in flags-only fetches (`InboxRead.refreshed`). A key
     is the UIDVALIDITY and the UID, so that a renumbered mailbox has no known message. The rest
-    are fetched in full, newest first.
+    are fetched in full, newest first. With `with_outgoing`, the Sent folder's window is read after
+    the inbox, for the threads the operator replied in (`InboxRead.sent`).
 
     Raises MailboxBlocked if the server refuses the login and MailboxError for any other
     failure, including a read that takes longer than `limit`. A failure after some messages
@@ -429,7 +526,7 @@ def read_inbox(
     kept = _Kept()
     try:
         with budget:
-            return _read(location, login, since, budget, known, kept)
+            return _read(location, login, since, budget, known, kept, with_outgoing)
     except Exception as failure:
         raise _outage(failure, budget, kept) from None
 
@@ -472,7 +569,7 @@ class Session:
     def __exit__(self, *exception: object) -> None:
         self._client.__exit__(None, None, None)  # logs out, and closes whatever is left
 
-    def _open(self) -> IMAPClient:
+    def _open(self) -> MailClient:
         self._budget.check()
         context = ssl.create_default_context() if self._location.tls else None
         client = MailClient(self._location, context, self._budget)
@@ -507,6 +604,31 @@ class Session:
         nothing else."""
         found: dict[int, dict[bytes, Any]] = self._client.fetch(uids, FLAG_ITEMS)
         return {uid: _is_read(data) for uid, data in found.items()}
+
+    def sent(self, since: datetime) -> SentRead | None:
+        """The operator's replies of the window, read from the folder the server marks `\\Sent`:
+        the time the server recorded and the thread ids of the headers `References` and
+        `In-Reply-To`, nothing else, peeking. None if the server marks no such folder. The
+        inbox is no longer the open folder afterwards."""
+        name = self._client.sent_folder()
+        if name is None:
+            return None
+        self._client.select_folder(decode_folder(name), readonly=True)
+        found: list[SentMessage] = []
+        unplaced = 0
+        uids = self.search(since)
+        for start in range(0, len(uids), FLAG_BATCH_SIZE):
+            self._budget.check()
+            batch = uids[start : start + FLAG_BATCH_SIZE]
+            answered: dict[int, dict[bytes, Any]] = self._client.fetch(batch, SENT_ITEMS)
+            unplaced += len(batch) - len(answered)
+            for data in answered.values():
+                message = _sent_message(data)
+                if message is None:
+                    unplaced += 1
+                elif message.threads:  # a message that answers nothing is of no use
+                    found.append(message)
+        return SentRead(found, unplaced)
 
     def fetch(self, uids: Sequence[int], since: datetime, deliver: Deliver) -> int:
         """Hand `deliver` each message the server answered for: its flags, received time and
@@ -602,6 +724,7 @@ def _read(
     budget: Budget,
     known: KnownKeys,
     kept: _Kept,
+    with_outgoing: bool,
 ) -> InboxRead:
     with Session(location, login, budget) as session:  # logs out on the way out
         wanted = session.search(since)
@@ -615,10 +738,23 @@ def _read(
         new = [uid for uid in reversed(wanted) if keys[uid] not in have]  # the newest first
         for start in range(0, len(new), BATCH_SIZE):
             _keep_batch(session, new[start : start + BATCH_SIZE], since, budget, kept)
+        sent = _read_sent(session, since, budget) if with_outgoing else None
     # A read that ran out of time on its last command, or on the logout whose failure the
     # client swallows, is no success either.
     budget.check()
-    return kept.read()
+    return replace(kept.read(), sent=sent)
+
+
+def _read_sent(session: "Session", since: datetime, budget: Budget) -> SentRead | None:
+    """The Sent folder's window, or None if it cannot be had. The inbox is already read when
+    this runs, and a Sent folder that is missing, refused or unreadable costs the answer to
+    `answered` only: the items are then `unknown`, which is the truth. A read that ran out of
+    time is another thing, and an outage."""
+    try:
+        return session.sent(since)
+    except Exception:
+        budget.check()  # raises MailboxError if the whole read's time is spent
+        return None
 
 
 def _keep_batch(
@@ -684,6 +820,40 @@ def _message(key: str, data: dict[bytes, Any], raw: Any) -> InboxMessage | None:
         return None
 
 
+def _sent_message(data: dict[bytes, Any]) -> SentMessage | None:
+    """One answer of the Sent fetch as a message, or None if its time or its header block is
+    missing or cannot be read."""
+    try:
+        sent = data[b"INTERNALDATE"]
+        header = next(
+            value
+            for key, value in data.items()
+            if key.upper().startswith(b"BODY[HEADER.FIELDS") and isinstance(value, bytes)
+        )
+        if not isinstance(sent, datetime) or sent.tzinfo is None:
+            return None
+        parsed = message_from_bytes(header, policy=policy.default)
+        assert isinstance(parsed, EmailMessage)
+        return SentMessage(sent.astimezone(UTC), _threads_named(parsed))
+    except Exception:
+        return None  # whatever is wrong with this message is not the gate's to explain
+
+
+def _threads_named(message: EmailMessage) -> tuple[str, ...]:
+    """The thread ids a reply carries: every ID of `References` and `In-Reply-To`, of which the
+    first few and the last few are kept. An incoming message takes its thread from one of
+    these (`_thread_of`: the first of `References`, else its parent, else its own ID), and a
+    reply names the ancestors of its parent and the parent itself, so that the thread of
+    whatever it answers is among them however that message's own headers were written."""
+    named = dict.fromkeys(
+        identifier
+        for header in ("References", "In-Reply-To")
+        for identifier in message_ids(str(message[header] or ""))
+    )
+    ids = list(named)
+    return tuple(dict.fromkeys([*ids[:REPLY_IDS_KEPT], *ids[-REPLY_IDS_KEPT:]]))
+
+
 def _thread_of(message: EmailMessage) -> str:
     """The ID of the message that started the thread: the first of its References, else the
     one it replies to, else its own."""
@@ -704,8 +874,8 @@ _MESSAGE_ID = re.compile(
 )
 
 
-def first_message_id(header: str) -> str | None:
-    """The first message ID in a header value, or None if there is none.
+def message_ids(header: str) -> Iterator[str]:
+    """The message IDs in a header value, in order.
 
     IDs are found by their syntax, not by whitespace: they may stand next to each other, with
     comments between. The ID is spelled one way, its domain lowercased and its local part as it
@@ -722,11 +892,16 @@ def first_message_id(header: str) -> str | None:
             position += 1 if char != "\\" else 2  # a quoted pair is never a parenthesis
             depth += (char == "(") - (char == ")")
         elif char == "<" and (found := _MESSAGE_ID.match(header, position)):
-            return f"{found['local']}@{found['domain'].lower()}"
+            yield f"{found['local']}@{found['domain'].lower()}"
+            position = found.end()
         else:
             depth += char == "("
             position += 1
-    return None
+
+
+def first_message_id(header: str) -> str | None:
+    """The first message ID in a header value, or None if there is none."""
+    return next(message_ids(header), None)
 
 
 def has_attachment(structure: Any, related: bool = False) -> bool:
