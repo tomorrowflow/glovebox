@@ -359,6 +359,12 @@ def store_item(
     )
 
 
+def outgoing_text(text: str) -> str | None:
+    """The text of a message of the operator as the classifier is shown it: cut to the limit,
+    and None for a message that has none."""
+    return text[:MAX_TEXT_CHARS] or None
+
+
 def store_mailbox(
     account_key: str,
     candidates: Iterable[SourceItem | None],
@@ -451,7 +457,7 @@ class WhatsAppSource(LocalOrBridgeSource):
                 for message in found.messages
             ),
             found.skipped,
-            [SourceOutgoing(sent.chat, sent.sent) for sent in found.sent],
+            [SourceOutgoing(sent.chat, sent.sent, outgoing_text(sent.text)) for sent in found.sent],
             found.sent_gap_end,
         )
 
@@ -486,7 +492,7 @@ class IMessageSource(LocalOrBridgeSource):
                 for message in found.messages
             ),
             found.skipped,
-            [SourceOutgoing(sent.chat, sent.sent) for sent in found.sent],
+            [SourceOutgoing(sent.chat, sent.sent, outgoing_text(sent.text)) for sent in found.sent],
             found.sent_gap_end,
         )
 
@@ -646,7 +652,7 @@ def parse_conversations(document: object) -> SourceMailbox:
                 skipped += 1
                 unplaced = True
             else:
-                own[SourceOutgoing(key, sent, chat_text_of(message) or None)] = None
+                own[SourceOutgoing(key, sent, outgoing_text(chat_text_of(message)))] = None
     included = document.get(OUTGOING_INCLUDED) is True
     gaps = parse_gaps(document.get(OUTGOING_GAPS)) if included else []
     return SourceMailbox(

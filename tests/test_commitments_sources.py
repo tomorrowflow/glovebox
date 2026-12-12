@@ -1,0 +1,169 @@
+"""The text of the operator's own messages, as each live reader hands it over (GLB-1.69).
+
+Each source gives the gate the thread, the sent minute and the text of every message of the
+operator in the window, for the classifier alone: what the gate keeps of one is a closed value
+and a due minute (`tests/test_commitments.py`). The stores are the synthetic ones of the
+`answered` tests; the classifier is the scripted stub. A message the source does not count as
+the operator's (a reaction, one in no conversation, one in Recently Deleted) is not read.
+"""
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.client import LIST_TOOL, agent_client
+from tests.conftest import GateStarter
+from tests.test_answered import WHATSAPP_NO_SILENCE, lharries_store, wacli_store
+from tests.test_classifier import Setup
+from tests.test_commitments import PROMISE, until_made
+from tests.test_imessage import BOB, OPERATOR_ID, MessagesDb, typed_text
+from tests.test_queries import call
+from tests.test_whatsapp import BOB_CHAT
+
+TAPBACK = 2000
+NO_SILENCE = {"GLOVEBOX_IMESSAGE_MAX_SILENCE_HOURS": "0"}
+
+
+@pytest.mark.anyio
+async def test_the_operators_own_imessages_are_read_for_promises(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    setup.rule("I will", PROMISE)
+    db = MessagesDb(tmp_path / "chat.db")
+    db.receive("i1", BOB, "2026-01-05T18:00:00Z", chat="iMessage;-;bob")
+    db.receive(
+        "o1",
+        OPERATOR_ID,
+        "2026-01-05T18:30:00Z",
+        chat="iMessage;-;bob",
+        sent_by_me=True,
+        text="I will send the contract",
+    )
+    db.receive(  # the text is in the typed stream Messages keeps when it leaves `text` empty
+        "o2",
+        OPERATOR_ID,
+        "2026-01-06T09:00:00Z",
+        chat="iMessage;-;bob",
+        sent_by_me=True,
+        text=None,
+        body=typed_text("I will call you"),
+    )
+    db.receive(
+        "o3",
+        OPERATOR_ID,
+        "2026-01-06T10:00:00Z",
+        chat="iMessage;-;bob",
+        sent_by_me=True,
+        text="I will react to this",
+        reaction=TAPBACK,
+    )
+    db.receive(
+        "o4",
+        OPERATOR_ID,
+        "2026-01-06T11:00:00Z",
+        chat="iMessage;-;bob",
+        sent_by_me=True,
+        text="I will be in no conversation",
+        in_conversation=False,
+    )
+    db.receive(
+        "o5",
+        OPERATOR_ID,
+        "2026-01-06T12:00:00Z",
+        chat="iMessage;-;bob",
+        sent_by_me=True,
+        text="I will be recently deleted",
+        recently_deleted=True,
+    )
+
+    with start_gate(
+        accounts={"chat": db.path},
+        kinds={"chat": "imessage"},
+        extra_env={**NO_SILENCE, **setup.env()},
+    ) as gate:
+        async with agent_client(gate) as client:
+            await call(client, LIST_TOOL)
+        rows = await until_made(gate.db, 2)
+
+    assert [(row["sent"], row["commitment"]) for row in rows] == [
+        ("2026-01-05T18:30Z", "yes"),
+        ("2026-01-06T09:00Z", "yes"),
+    ]
+
+
+@pytest.fixture(params=[wacli_store, lharries_store], ids=["wacli", "lharries"])
+def whatsapp_store(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> tuple[Any, Callable[[str], str]]:
+    store: tuple[Any, Callable[[str], str]] = request.param(tmp_path / "store")
+    return store
+
+
+@pytest.mark.anyio
+async def test_the_operators_own_whatsapp_messages_are_read_for_promises(
+    start_gate: GateStarter, tmp_path: Path, whatsapp_store: tuple[Any, Callable[[str], str]]
+) -> None:
+    setup = Setup(tmp_path)
+    setup.rule("I will", PROMISE)
+    store, at = whatsapp_store
+    store.receive("w1", "4915550101", at("2026-01-05T18:00:00Z"), chat=BOB_CHAT)
+    store.receive(
+        "o1",
+        "15550100",
+        at("2026-01-05T18:30:00Z"),
+        chat=BOB_CHAT,
+        sent_by_me=True,
+        text="I will send the contract",
+    )
+    # Two in one minute are two messages, each read; a broadcast list and a time before the
+    # window are no messages of a conversation to read.
+    store.receive(
+        "o2",
+        "15550100",
+        at("2026-01-06T09:00:10Z"),
+        chat=BOB_CHAT,
+        sent_by_me=True,
+        text="I will call you",
+    )
+    store.receive(
+        "o3",
+        "15550100",
+        at("2026-01-06T09:00:40Z"),
+        chat=BOB_CHAT,
+        sent_by_me=True,
+        text="No promise here",
+    )
+    store.receive(
+        "o4",
+        "15550100",
+        at("2026-01-06T10:00:00Z"),
+        chat="status@broadcast",
+        sent_by_me=True,
+        text="I will be in a status update",
+    )
+    store.receive(
+        "o5",
+        "15550100",
+        at("2025-11-01T09:00:00Z"),
+        chat=BOB_CHAT,
+        sent_by_me=True,
+        text="I will be long ago",
+    )
+
+    with start_gate(
+        accounts={"chat": store.path},
+        kinds={"chat": "whatsapp"},
+        extra_env={**WHATSAPP_NO_SILENCE, **setup.env()},
+    ) as gate:
+        async with agent_client(gate) as client:
+            await call(client, LIST_TOOL)
+        rows = await until_made(gate.db, 3)
+
+    assert sorted((row["sent"], row["commitment"]) for row in rows) == [
+        ("2026-01-05T18:30Z", "yes"),
+        ("2026-01-06T09:00Z", "no"),
+        ("2026-01-06T09:00Z", "yes"),
+    ]

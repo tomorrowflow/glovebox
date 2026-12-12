@@ -58,11 +58,11 @@ where coalesce(is_from_me = 1, 0) = 0
     and (timestamp < ? or timestamp >= ?)
   )
 """
-# The operator's own messages, by the same bounds, but only where and when: the chat and the time.
-# Only a flag of 1 establishes that a message is the operator's. A broadcast list or a status
-# update is no conversation, so writing in it answers nothing.
+# The operator's own messages, by the same bounds: the chat, the time and the text, which only
+# the classifier reads. Only a flag of 1 establishes that a message is the operator's. A
+# broadcast list or a status update is no conversation, so writing in it answers nothing.
 WHATSAPP_MCP_SENT_QUERY = """
-select chat_jid, timestamp
+select chat_jid, timestamp, content
 from messages
 where coalesce(is_from_me = 1, 0) = 1
   and coalesce(chat_jid, '') not like '%@broadcast'
@@ -94,7 +94,7 @@ where coalesce(from_me = 1, 0) = 0
   )
 """
 WACLI_SENT_QUERY = f"""
-select chat_jid, ts
+select chat_jid, ts, display_text
 from messages
 where coalesce(from_me = 1, 0) = 1
   and coalesce(chat_jid, '') not like '%@broadcast'
@@ -118,7 +118,7 @@ class Layout:
     """One bridge's store: its files, its queries (each takes a low and a high bound), how the
     bounds are made from the window and how a stored time becomes a UTC time. The messages query
     returns the columns id, chat, sender, text, time, has-media flag, sent-by-me, in that order;
-    the sent query the chat and the time of the operator's own messages."""
+    the sent query the chat, the time and the text of the operator's own messages."""
 
     history_file: str
     session_file: str | None  # a file read only for a paired device; None if never opened
@@ -202,10 +202,12 @@ class WhatsAppMessage:
 
 @dataclass(frozen=True)
 class WhatsAppSent:
-    """A message of the operator: the chat it was written in and when, nothing else."""
+    """A message of the operator: the chat it was written in, when, and its text, for the
+    classifier alone."""
 
     chat: str
-    sent: datetime  # UTC
+    sent: datetime  # UTC, to the minute
+    text: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True)
@@ -260,10 +262,12 @@ def read_messages(
                     # known to be over the cap.
                     skipped += len(found) - MAX_MESSAGES
                     found = _newest(found)
-        # One per chat and minute is all that is used, which also bounds what is held.
-        written_in: dict[tuple[str, datetime], WhatsAppSent] = {}
+        # One per chat, minute and text is all that is used, which also bounds what is held.
+        written_in: dict[tuple[str, datetime, str], WhatsAppSent] = {}
         sent_gap_end: datetime | None = None
-        for chat, stamp in database.execute(layout.sent_query, layout.window_bounds(first, until)):
+        for chat, stamp, content in database.execute(
+            layout.sent_query, layout.window_bounds(first, until)
+        ):
             written = layout.time_of(stamp)
             if written is None or not isinstance(chat, str) or not chat:
                 # It may have answered an item, so it is counted: the account is `incomplete`,
@@ -272,7 +276,8 @@ def read_messages(
                 sent_gap_end = now
             elif first <= written < until:
                 minute = written.replace(second=0, microsecond=0)
-                written_in[(chat, minute)] = WhatsAppSent(chat, minute)
+                text = content if isinstance(content, str) else ""
+                written_in[(chat, minute, text)] = WhatsAppSent(chat, minute, text)
         sent = sorted(written_in.values(), key=lambda message: message.sent, reverse=True)
         if len(sent) > MAX_MESSAGES:
             # The oldest, over the cap, may have answered an item: the time before the oldest
