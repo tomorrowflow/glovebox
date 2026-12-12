@@ -354,7 +354,7 @@ class O365MailSource:
 
     def _read_sent(
         self, base: str, token: str, since: datetime, deadline: float
-    ) -> "SentRead | None":
+    ) -> "SentItems | None":
         """The operator's Sent Items of the window, or None if they cannot be had. The inbox is
         already read, so a Sent Items that Graph refuses or cannot answer costs `answered` only:
         the items are then `unknown`, and the account is as current as its inbox."""
@@ -366,7 +366,7 @@ class O365MailSource:
 
 
 @dataclass(frozen=True)
-class SentRead:
+class SentItems:
     """The operator's replies of the window as the source hands them over, and where it cannot
     vouch for having every one."""
 
@@ -374,7 +374,7 @@ class SentRead:
     gaps: list[SourceGap]
 
 
-def read_sent(base: str, token: str, since: datetime, deadline: float) -> SentRead:
+def read_sent(base: str, token: str, since: datetime, deadline: float) -> SentItems:
     """Sent Items from `since` on, newest first: for each message the conversation it is in and
     the minute it was sent, which are the only two fields selected (never a body, a subject or
     a recipient). Conversation IDs are Exchange's own threading, the key an inbox message of
@@ -414,7 +414,7 @@ def read_sent(base: str, token: str, since: datetime, deadline: float) -> SentRe
     elif page is not None or len(kept) < len(found):
         # Newest first: what is not here is older than the oldest of these.
         gaps.append(SourceGap(None, min(reply.sent for reply in kept)))
-    return SentRead(kept, gaps)
+    return SentItems(kept, gaps)
 
 
 def parse_graph_sent(message: object) -> SourceOutgoing | None:

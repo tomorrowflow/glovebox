@@ -176,8 +176,9 @@ class InboxRead:
     skipped: int = 0  # messages the server held that could not be understood, or did not fit
     # The read state of the messages the caller already had (`known`), by key: not fetched again.
     refreshed: dict[str, bool] = field(default_factory=dict)
-    # The operator's replies of the window. None: they were not read, because the server marks no
-    # Sent folder or it could not be read, or because the caller did not ask (`outgoing=False`).
+    # The operator's replies of the window. None: they were not read, because the server marks
+    # no Sent folder or it could not be read, or because the caller did not ask for them
+    # (`with_outgoing=False`).
     sent: SentRead | None = None
 
 
@@ -507,14 +508,14 @@ def read_inbox(
     since: datetime,
     limit: timedelta = DEFAULT_READ_DEADLINE,
     known: KnownKeys = no_keys,
-    outgoing: bool = True,
+    with_outgoing: bool = True,
 ) -> InboxRead:
     """The inbox window: messages received on or after `since` (UTC), to the minute.
 
     A message whose key is among those `known` says it holds is not fetched: only its read
     state is, with the others of the window in flags-only fetches (`InboxRead.refreshed`). A key
     is the UIDVALIDITY and the UID, so that a renumbered mailbox has no known message. The rest
-    are fetched in full, newest first. With `outgoing`, the Sent folder's window is read after
+    are fetched in full, newest first. With `with_outgoing`, the Sent folder's window is read after
     the inbox, for the threads the operator replied in (`InboxRead.sent`).
 
     Raises MailboxBlocked if the server refuses the login and MailboxError for any other
@@ -525,7 +526,7 @@ def read_inbox(
     kept = _Kept()
     try:
         with budget:
-            return _read(location, login, since, budget, known, kept, outgoing)
+            return _read(location, login, since, budget, known, kept, with_outgoing)
     except Exception as failure:
         raise _outage(failure, budget, kept) from None
 
@@ -723,7 +724,7 @@ def _read(
     budget: Budget,
     known: KnownKeys,
     kept: _Kept,
-    outgoing: bool,
+    with_outgoing: bool,
 ) -> InboxRead:
     with Session(location, login, budget) as session:  # logs out on the way out
         wanted = session.search(since)
@@ -737,7 +738,7 @@ def _read(
         new = [uid for uid in reversed(wanted) if keys[uid] not in have]  # the newest first
         for start in range(0, len(new), BATCH_SIZE):
             _keep_batch(session, new[start : start + BATCH_SIZE], since, budget, kept)
-        sent = _read_sent(session, since, budget) if outgoing else None
+        sent = _read_sent(session, since, budget) if with_outgoing else None
     # A read that ran out of time on its last command, or on the logout whose failure the
     # client swallows, is no success either.
     budget.check()

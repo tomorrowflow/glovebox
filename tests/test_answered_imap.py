@@ -345,7 +345,7 @@ def test_the_adapter_reads_no_sent_folder_when_it_is_not_asked_to() -> None:
         with_sent = imapmail.read_inbox(location, login, SINCE)
         commands = list(standin.commands)
         standin.commands.clear()
-        without = imapmail.read_inbox(location, login, SINCE, outgoing=False)
+        without = imapmail.read_inbox(location, login, SINCE, with_outgoing=False)
 
     assert with_sent.sent is not None and without.sent is None
     assert "LIST" in commands and "LIST" not in standin.commands
@@ -362,6 +362,26 @@ def test_the_source_hands_over_a_thread_and_a_minute_per_reply() -> None:
     # A message with no References and no In-Reply-To starts a thread and answers none.
     assert all(message.thread_key != "own@mailbox.test" for message in found.outgoing)
     assert found.outgoing_gaps == []
+
+
+def test_a_long_thread_keeps_the_ids_at_both_ends_of_a_reply_s_references() -> None:
+    ids = [f"<t{number}@example.test>" for number in range(40)]
+    long_reply = mail(
+        1,
+        OPERATOR,
+        "2026-01-07T09:00:00Z",
+        message_id="<long@mailbox.test>",
+        references=" ".join(ids),
+        in_reply_to=ids[-1],
+    )
+    with imap_serving(inbox(), sent=[long_reply]) as standin:
+        source = ImapMailSource("imap", standin.url, Secret(f"{USER}\n{PASSWORD}\n"))
+        found = source.fetch(SINCE, NOW)
+
+    assert found.outgoing is not None
+    kept = {message.thread_key for message in found.outgoing}
+    expected = {f"t{number}@example.test" for number in [*range(8), *range(32, 40)]}
+    assert kept == expected  # the root and the parent are in, and the list is bounded
 
 
 # --- the hostile corpus -----------------------------------------------------------------------
