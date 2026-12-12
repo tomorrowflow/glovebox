@@ -20,6 +20,7 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from glovebox import inference
-from glovebox.classification import ClassifierUnavailable, Topic
+from glovebox.classification import DEFAULT_ZONE, ClassifierUnavailable, Reference, Topic
 from glovebox.classifier_config import (
     DEFAULT_LOCAL_MODEL,
     DEFAULT_LOCAL_URL,
@@ -66,6 +67,7 @@ CLASSIFIED = {**GOOD_SERVED, "status": "classified"}
 CLASSIFIED_TRAVEL = {**CLASSIFIED, "topic": "travel"}
 UNAVAILABLE = {**UNKNOWN_FIELDS, "status": "unavailable"}
 TOPIC_LIST = [Topic("billing", "Invoices", "Money owed."), Topic("travel", "Trips", "")]
+REFERENCE = Reference(datetime(2026, 1, 5, 9, 0, tzinfo=UTC), DEFAULT_ZONE)
 
 
 # --- the stand-ins ----------------------------------------------------------------------
@@ -203,9 +205,12 @@ class Operator:
         self.inference: dict[str, object] = {}
         self.local: str | None = None  # the stand-in address the stack hands the gate
         self.external: str | None = None
+        self.timezone: str | None = None  # the operator's zone; None leaves the default
 
     def env(self) -> dict[str, str]:
         document: dict[str, object] = {"topics": TOPICS, "deadline_range": RANGE}
+        if self.timezone is not None:
+            document["timezone"] = self.timezone
         if self.inference:
             document["inference"] = self.inference
         self.config.write_text(json.dumps(document))
@@ -543,13 +548,16 @@ def endpoint(url: str, key_file: Path | None = None) -> Endpoint:
 def test_a_reply_is_returned_exactly_as_the_model_wrote_it(tmp_path: Path) -> None:
     reply = '  {"topic": "billing"} trailing prose ‮'
     with standin("inference-local", stub_state(tmp_path, reply)) as server:
-        assert InferenceClassifier(endpoint(server.url), "local").classify("t", TOPIC_LIST) == reply
+        assert (
+            InferenceClassifier(endpoint(server.url), "local").classify("t", TOPIC_LIST, REFERENCE)
+            == reply
+        )
 
 
 def test_a_topic_list_with_braces_still_briefs_the_model(tmp_path: Path) -> None:
     topics = [Topic("billing", "{name} {0}", "{description}")]
     with standin("inference-local", stub_state(tmp_path)) as server:
-        InferenceClassifier(endpoint(server.url), "local").classify("t", topics)
+        InferenceClassifier(endpoint(server.url), "local").classify("t", topics, REFERENCE)
 
     assert "{name} {0}. {description}" in server.seen[0].json["messages"][0]["content"]
 
@@ -560,9 +568,9 @@ def test_the_chat_request_turns_the_models_thinking_off(tmp_path: Path, call: st
     with standin("inference-local", stub_state(tmp_path)) as server:
         chat = InferenceClassifier(endpoint(server.url), "local")
         if call == "classify":
-            chat.classify("t", TOPIC_LIST)
+            chat.classify("t", TOPIC_LIST, REFERENCE)
         else:
-            chat.extract("t", ["deadline"])
+            chat.extract("t", ["deadline"], REFERENCE)
 
     assert server.seen[0].json["reasoning_effort"] == "none"
 
@@ -570,8 +578,8 @@ def test_the_chat_request_turns_the_models_thinking_off(tmp_path: Path, call: st
 def test_a_backend_set_to_think_is_not_sent_the_field(tmp_path: Path) -> None:
     with standin("inference-local", stub_state(tmp_path)) as server:
         chat = InferenceClassifier(Endpoint(server.url, "some-model", no_thinking=False), "local")
-        chat.classify("t", TOPIC_LIST)
-        chat.extract("t", ["deadline"])
+        chat.classify("t", TOPIC_LIST, REFERENCE)
+        chat.extract("t", ["deadline"], REFERENCE)
 
     assert all("reasoning_effort" not in request.json for request in server.seen)
 
@@ -623,7 +631,7 @@ def test_a_key_file_open_to_others_is_not_used_and_nothing_is_sent(
     with standin("inference-external", stub_state(tmp_path)) as server:
         backend = InferenceClassifier(endpoint(server.url, key), "external")
         with pytest.raises(ClassifierUnavailable):
-            backend.classify("t", TOPIC_LIST)
+            backend.classify("t", TOPIC_LIST, REFERENCE)
 
     assert server.seen == []
     assert "KEYMATERIAL" not in caplog.text
@@ -631,7 +639,7 @@ def test_a_key_file_open_to_others_is_not_used_and_nothing_is_sent(
 
 def test_no_local_key_means_no_authorization_header(tmp_path: Path) -> None:
     with standin("inference-local", stub_state(tmp_path)) as server:
-        InferenceClassifier(endpoint(server.url), "local").classify("t", TOPIC_LIST)
+        InferenceClassifier(endpoint(server.url), "local").classify("t", TOPIC_LIST, REFERENCE)
 
     assert "Authorization" not in server.seen[0].headers
 
@@ -644,7 +652,7 @@ def test_a_local_key_file_open_to_others_is_not_used_and_nothing_is_sent(
     with standin("inference-local", stub_state(tmp_path)) as server:
         backend = InferenceClassifier(endpoint(server.url, key), "local")
         with pytest.raises(ClassifierUnavailable):
-            backend.classify("t", TOPIC_LIST)
+            backend.classify("t", TOPIC_LIST, REFERENCE)
 
     assert server.seen == []
     assert "KEYMATERIAL" not in caplog.text
@@ -658,7 +666,9 @@ def test_the_environments_proxy_settings_do_not_redirect_the_call(
     monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.delenv("NO_PROXY", raising=False)
     with standin("inference-local", stub_state(tmp_path)) as server:
-        reply = InferenceClassifier(endpoint(server.url), "local").classify("t", TOPIC_LIST)
+        reply = InferenceClassifier(endpoint(server.url), "local").classify(
+            "t", TOPIC_LIST, REFERENCE
+        )
 
     assert reply == BILLING
     assert len(server.seen) == 1
@@ -670,7 +680,7 @@ def test_a_redirect_is_a_failure_and_nothing_is_sent_on(status: int) -> None:
         with scripted(status, b"", {"Location": target.url + inference.CHAT_PATH}) as redirecting:
             backend = InferenceClassifier(endpoint(redirecting.url), "local")
             with pytest.raises(ClassifierUnavailable):
-                backend.classify("t", TOPIC_LIST)
+                backend.classify("t", TOPIC_LIST, REFERENCE)
 
     assert redirecting.hits == ["POST"]
     assert target.hits == []
@@ -701,7 +711,7 @@ def test_a_failing_backend_is_unavailable_and_logs_no_text_at_any_level(
     with scripted(**FAILURES[failure]) as server:
         backend = InferenceClassifier(endpoint(server.url), "local")
         with pytest.raises(ClassifierUnavailable) as raised:
-            backend.classify(hostile_text(), TOPIC_LIST)
+            backend.classify(hostile_text(), TOPIC_LIST, REFERENCE)
 
     assert_no_corpus({"log": caplog.text, "exception": repr(raised.value)})
 
@@ -713,7 +723,7 @@ def test_a_server_that_is_not_there_is_unavailable_and_logs_no_text(
     backend = InferenceClassifier(endpoint(closed_address()), "local")
 
     with pytest.raises(ClassifierUnavailable):
-        backend.classify(hostile_text(), TOPIC_LIST)
+        backend.classify(hostile_text(), TOPIC_LIST, REFERENCE)
 
     assert_no_corpus({"log": caplog.text})
     assert "local inference failed" in caplog.text
@@ -727,7 +737,7 @@ def test_a_server_that_answers_too_slowly_is_unavailable_and_logs_no_text(
     with scripted(body=completion(BILLING), delay=1.0) as server:
         backend = InferenceClassifier(endpoint(server.url), "local")
         with pytest.raises(ClassifierUnavailable):
-            backend.classify(hostile_text(), TOPIC_LIST)
+            backend.classify(hostile_text(), TOPIC_LIST, REFERENCE)
 
     assert_no_corpus({"log": caplog.text})
 
@@ -788,7 +798,7 @@ def test_a_reply_that_keeps_trickling_in_is_cut_off_at_one_deadline_for_the_whol
         backend = InferenceClassifier(endpoint(url), "local")
         started = time.monotonic()
         with pytest.raises(ClassifierUnavailable):
-            backend.classify(hostile_text(), TOPIC_LIST)
+            backend.classify(hostile_text(), TOPIC_LIST, REFERENCE)
         elapsed = time.monotonic() - started
 
     # Every single wait is under the timeout; only a deadline on the whole call ends it,
@@ -836,7 +846,7 @@ def test_a_chat_call_that_is_refused_does_not_wait_for_the_body_of_the_error(
     with error_with_stalled_body(status) as url:
         started = time.monotonic()
         with pytest.raises(ClassifierUnavailable):
-            InferenceClassifier(endpoint(url), "local").classify("t", TOPIC_LIST)
+            InferenceClassifier(endpoint(url), "local").classify("t", TOPIC_LIST, REFERENCE)
         elapsed = time.monotonic() - started
 
     assert elapsed < BODY_STALL_SECONDS / 2
@@ -864,7 +874,10 @@ def test_a_keep_alive_chunked_reply_is_read_whole() -> None:
             pass
 
     with serving(Handler) as url:
-        assert InferenceClassifier(endpoint(url), "local").classify("t", TOPIC_LIST) == BILLING
+        assert (
+            InferenceClassifier(endpoint(url), "local").classify("t", TOPIC_LIST, REFERENCE)
+            == BILLING
+        )
 
 
 @pytest.mark.parametrize("slow_part", ["before the connection is made", "after it is made"])
@@ -889,7 +902,7 @@ def test_a_connect_that_takes_too_long_is_cut_off_at_the_deadline_and_nothing_is
         backend = InferenceClassifier(endpoint(server.url), "local")
         started = time.monotonic()
         with pytest.raises(ClassifierUnavailable):
-            backend.classify("t", TOPIC_LIST)
+            backend.classify("t", TOPIC_LIST, REFERENCE)
         elapsed = time.monotonic() - started
         time.sleep(2.0)  # long enough for the connect to complete, and a request to follow it
 
@@ -905,7 +918,7 @@ def test_a_server_that_accepts_and_then_says_nothing_is_cut_off_at_the_deadline(
         backend = InferenceClassifier(endpoint(server.url), "local")
         started = time.monotonic()
         with pytest.raises(ClassifierUnavailable):
-            backend.classify("t", TOPIC_LIST)
+            backend.classify("t", TOPIC_LIST, REFERENCE)
 
     assert time.monotonic() - started < 2.0
 
@@ -916,7 +929,9 @@ def test_the_request_is_not_logged_even_when_it_succeeds(
     caplog.set_level(logging.DEBUG)
     logging.getLogger().setLevel(logging.DEBUG)
     with standin("inference-local", stub_state(tmp_path, hostile_text())) as server:
-        InferenceClassifier(endpoint(server.url), "local").classify(hostile_text(), TOPIC_LIST)
+        InferenceClassifier(endpoint(server.url), "local").classify(
+            hostile_text(), TOPIC_LIST, REFERENCE
+        )
 
     assert_no_corpus({"log": caplog.text})
 

@@ -620,7 +620,7 @@ def test_a_real_calendar_date_label_is_accepted() -> None:
 
 def test_a_classifier_that_cannot_answer_is_counted_as_unavailable() -> None:
     class Down:
-        def classify(self, text: str, topics: Any) -> str:
+        def classify(self, text: str, topics: Any, reference: Any) -> str:
             raise ClassifierUnavailable
 
     topics = (Topic("billing", "Invoices", ""),)

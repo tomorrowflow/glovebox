@@ -1,8 +1,10 @@
 """The quarantined classifier's seam and the validation of what it proposes (ADR 0002).
 
-The classifier is a plain function of two inputs: one item's text and the operator's
-topic list. It has no tool, no credential and no other item's handle to use, and what it
-returns is untrusted text. This module is the only place that text is read: it is parsed,
+The classifier is a plain function of three inputs: one item's text, the operator's topic
+list and a reference time (the moment the item was received and the operator's time zone,
+both made by the gate, so that a relative date in the text has something to count from). It
+has no tool, no credential and no other item's handle to use, and what it returns is
+untrusted text. This module is the only place that text is read: it is parsed,
 and each of the semantic fields is checked on its own against its closed vocabulary or
 bounds. A field that fails becomes `unknown`; the raw output is dropped as soon as
 it has been checked and is neither logged nor kept.
@@ -16,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Final, Literal, Protocol, get_args
+from zoneinfo import ZoneInfo
 
 from glovebox.calendars import look_ahead
 from glovebox.fields import ClassificationStatus, Currency, ItemKind, Urgency
@@ -80,8 +83,20 @@ class ClassifierRefused(ClassifierUnavailable):
     length the model measured."""
 
 
+DEFAULT_ZONE: Final = ZoneInfo("Europe/Berlin")
+
+
+@dataclass(frozen=True)
+class Reference:
+    """What a relative date in an item's text ("tomorrow", "by Friday") is counted from: the
+    moment the item was received, and the operator's time zone, in which the date is read."""
+
+    received: datetime  # UTC, truncated to the minute
+    zone: ZoneInfo
+
+
 class Classifier(Protocol):
-    def classify(self, text: str, topics: Sequence[Topic]) -> str:
+    def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
         """The classifier's raw proposal for one item: text in, text out.
 
         Raises ClassifierUnavailable when it cannot answer.
@@ -154,10 +169,12 @@ class QuarantinedClassifier:
         backend: Classifier | None,
         topics: Sequence[Topic],
         deadline_range: DeadlineRange,
+        zone: ZoneInfo = DEFAULT_ZONE,
     ) -> None:
         self._backend = backend
         self._topics = tuple(topics)
         self._range = deadline_range
+        self._zone = zone
 
     @property
     def answers(self) -> bool:
@@ -165,11 +182,12 @@ class QuarantinedClassifier:
         no one needs to be asked to know it."""
         return self._backend is not None
 
-    def classify(self, text: str, now: datetime) -> Classification:
+    def classify(self, text: str, now: datetime, *, received: datetime) -> Classification:
+        """The classification of one item received at `received`, made at `now`."""
         if self._backend is None:
             return UNAVAILABLE
         try:
-            raw = self._backend.classify(text, self._topics)
+            raw = self._backend.classify(text, self._topics, Reference(received, self._zone))
         except ClassifierRefused:
             logger.warning("classifier refused the item")
             return REFUSED

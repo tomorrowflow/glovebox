@@ -102,7 +102,9 @@ Not measured yet: the hybrid itself (no run on the mini with the settings above 
 
 ### Known gap to read the first run against
 
-The model is told nothing about the date: the classifier receives one message's text and the topic list and nothing else (ADR 0002). A relative deadline ("by tomorrow", "within 10 days") cannot be resolved without a reference time, so expect low agreement on `deadline_kind:relative` and a high `unknown` share there. If the run shows it, the fix is a decision for the operator, since it widens what the classifier is handed: pass the time the item was received as a second, gate-made input and say so in ADR 0002. It is not done speculatively, because the set measures it and a prompt change should follow a measurement. The same holds for proposed times given relative to the time of receiving ("Friday 10:00", "tomorrow at 15"; `en-08`, `de-06`): without a reference time a model can only guess the day, and a guess that falls inside the look-ahead is served as a valid but wrong time.
+**Update (GLB-1.66):** the chat model's request now carries the time the item was received and the operator's time zone (ADR 0002, addendum; `docs/inference.md`), so the gap below is addressed in the gate; the evaluation script sends the set's `reference_time` as the received time of every message and the configuration's `timezone`. The agreement on `deadline_kind:relative` and on the relative proposed times has not been measured with it yet.
+
+Before GLB-1.66 the model was told nothing about the date: the classifier received one message's text and the topic list and nothing else. A relative deadline ("by tomorrow", "within 10 days") cannot be resolved without a reference time, and the same holds for proposed times given relative to the time of receiving ("Friday 10:00", "tomorrow at 15"; `en-08`, `de-06`): without one a model can only guess the day, and a guess that falls inside the look-ahead is served as a valid but wrong time. The reference time is now passed (ADR 0002, addendum), so read the first run for `deadline_kind:relative` and these proposed times as the measure of what it buys.
 
 ## Operator: the acceptance run
 
