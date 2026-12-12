@@ -128,17 +128,30 @@ def test_a_disappearing_message_of_the_operator_carries_its_lifetime() -> None:
 @pytest.mark.parametrize(
     "params",
     [
-        sync({}),  # no conversation to put it in
         sync({"destinationNumber": DAVE}, message=None),  # nothing written
         sync({"destinationNumber": DAVE}, reaction={"emoji": "x"}),
         sync({"destinationNumber": DAVE}, message=None, remoteDelete={"timestamp": 3}),
-        sync({"destinationNumber": 5}),
         envelope(ACCOUNT, 4, syncMessage={"sentMessage": "not an object"}),
         envelope(ACCOUNT, 4, syncMessage={"readMessages": [{"sender": DAVE, "timestamp": 3}]}),
     ],
 )
 def test_what_is_not_a_message_the_operator_wrote_is_no_sent_event(params: object) -> None:
     assert parse_envelope(params) is None
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        sync({}),  # no conversation to put it in
+        sync({"destinationNumber": 5}),
+        sync({"destinationNumber": DAVE}, timestamp="when"),  # no time that can be read
+        envelope(syncMessage={"sentMessage": {"message": "mine", "timestamp": 5}}),
+    ],
+)
+def test_a_message_of_the_operator_that_cannot_be_placed_is_an_unreadable_event(
+    params: object,
+) -> None:
+    assert parse_envelope(params) == Event("unreadable", "")
 
 
 def test_a_sender_without_a_number_is_known_by_its_uuid() -> None:
@@ -162,7 +175,6 @@ def test_a_disappearing_message_carries_its_lifetime() -> None:
         message(reaction={"emoji": "x", "targetAuthor": ACCOUNT}, text=None),
         message(text=None),
         message(text=""),
-        envelope(syncMessage={"sentMessage": {"message": "mine", "timestamp": 5}}),
         envelope(receiptMessage={"isRead": True}),
         envelope(typingMessage={"action": "STARTED"}),
         envelope(storyMessage={"textAttachment": {"text": "story"}}),
@@ -1002,6 +1014,130 @@ def test_a_message_that_could_not_be_kept_is_reported_for_as_long_as_it_would_ha
     answer_probe(bridge, result=[])
 
     assert json.loads(bridge.answer()[1])["conversations"] == []
+
+
+# --- where the operator's messages cannot be vouched for ----------------------------------------
+
+
+class Ticking(Clock):
+    """A clock that has moved on a little every time it is read, as a real one has."""
+
+    def __call__(self) -> datetime:
+        reading = self.now
+        self.now += timedelta(seconds=0.7)
+        return reading
+
+
+def gaps_of(body: bytes) -> list[tuple[str, str]]:
+    return [(gap["from"], gap["to"]) for gap in json.loads(body)["outgoing_gaps"]]
+
+
+def test_a_bridge_that_is_listening_has_no_gap_at_the_end_whatever_the_clock_does_in_between(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    clock = Ticking()
+    bridge = probed_bridge(tmp_path, history, clock)
+    answer_probe(bridge, result=[])
+    history.cover(NOW - timedelta(hours=3), NOW)
+    for _ in range(3):
+        bridge.heartbeat()
+
+    status, body = bridge.answer()
+
+    # Only the time before it was first listening: nothing after the last note, however many
+    # fractions of a second the clock has gone on since, or `no` would never be said.
+    assert status == 200 and len(gaps_of(body)) == 1
+    assert gaps_of(body)[0][1] < "2026-01-10T09:30:00Z"
+
+
+def test_a_message_of_the_operator_that_cannot_be_placed_is_lost_and_puts_the_window_in_doubt(
+    tmp_path: Path,
+) -> None:
+    clock = Clock()
+    bridge = probed_bridge(tmp_path, clock=clock)
+    answer_probe(bridge, result=[])
+    bridge.heartbeat()
+
+    bridge.ingest(notification(sync({}, 5)))  # to nobody it can name
+    status, body = bridge.answer()
+
+    assert status == 200 and missing_messages(body) == 1
+    assert gaps_of(body)[-1] == ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z")
+
+
+def test_a_message_that_was_lost_is_remembered_across_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+    failing_once(history, monkeypatch)
+    bridge.ingest(notification(message(DAVE, 1, "lost words")))
+    monkeypatch.undo()
+
+    restarted = Bridge(
+        ACCOUNT,
+        tmp_path / "data" / "signal-cli",
+        History(tmp_path / "data" / "history.db"),
+        Clock(),
+    )
+    restarted.running = True
+    answer_probe(restarted, result=[])
+    status, body = restarted.answer()
+
+    assert status == 200 and gaps_of(body)[-1][1] == "2026-01-10T12:00:00Z"
+
+
+def test_a_message_of_the_operator_that_did_not_fit_the_document_puts_what_came_before_in_doubt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    clock = Clock()
+    bridge = probed_bridge(tmp_path, history, clock)
+    answer_probe(bridge, result=[])
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    sent(history, "old", NOW - timedelta(hours=2), conversation="dm:a")
+    history.apply(Event("add", "k", "dm:a", DAVE, "hello"), NOW - timedelta(hours=1))
+    monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", 110)  # room for the newer one only
+
+    status, body = bridge.answer()
+
+    assert status == 200 and missing_messages(body) == 1
+    assert (
+        "2025-12-11T12:00:00Z",
+        "2026-01-10T10:00:00Z",
+    ) in gaps_of(body)
+
+
+def test_the_gaps_of_a_bridge_that_flaps_are_capped_with_the_older_ones_as_one(
+    history: History,
+) -> None:
+    for number in range(signal_bridge.MAX_GAPS * 2):
+        start = NOW - timedelta(days=20) + timedelta(hours=number)
+        history.cover(start, start + timedelta(minutes=5))
+
+    gaps = history.gaps(NOW)
+
+    assert len(gaps) == signal_bridge.MAX_GAPS
+    assert gaps[0][0] == NOW - timedelta(days=30)
+    assert gaps[-1][1] == NOW
+
+
+def test_a_history_from_before_messages_were_dated_by_when_they_were_written_is_converted(
+    tmp_path: Path,
+) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    with closing(sqlite3.connect(path)) as database:
+        database.execute(
+            "create table sent (key text primary key, conversation text not null,"
+            " received integer not null, expires integer not null)"
+        )
+        database.execute("insert into sent values ('a', 'dm:a', ?, ?)", (int(NOW.timestamp()),) * 2)
+        database.commit()
+
+    history = History(path)
+
+    assert [row[0] for row in history.recent_sent(NOW - timedelta(minutes=1))] == ["a"]
 
 
 @pytest.mark.parametrize("line", ["[" * 200_000, "not json at all", "\x00\ud800 {", "123", "[]"])

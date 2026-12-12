@@ -461,6 +461,34 @@ async def test_a_list_of_gaps_that_cannot_be_read_puts_the_whole_window_in_doubt
         assert_no_corpus(channels)
 
 
+@pytest.mark.anyio
+async def test_what_a_document_could_not_say_of_whose_it_was_puts_the_window_in_doubt(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    placeholders: list[object] = [{}, "not a message", None]
+    for index, placeholder in enumerate([*placeholders, "conversation"]):
+        conversations = [
+            conversation(
+                "dm-dave",
+                [OPERATOR, DAVE],
+                say("a", DAVE, "2026-01-05T06:00:00Z"),
+                mine("r1", "2026-01-05T06:30:00Z"),
+                say("b", DAVE, "2026-01-05T09:00:00Z"),
+            )
+        ]
+        if placeholder == "conversation":
+            conversations.append({"id": None, "messages": [say("x", DAVE, SENT_AFTER)]})
+        else:
+            conversations[0]["messages"].append(placeholder)  # type: ignore[attr-defined]
+        document = covered(messenger(*conversations))
+        with publish(start_gate, tmp_path, document, db=f"unsaid-{index}.db") as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL, sort="received_asc")
+
+        # What is shown to be an answer still is one; the rest is not known to be none.
+        assert [item["answered"] for item in served(listing)] == ["yes", "unknown"], placeholder
+
+
 def test_the_imessage_reader_puts_what_it_could_not_fit_in_doubt(
     messages_db: MessagesDb, monkeypatch: pytest.MonkeyPatch
 ) -> None:

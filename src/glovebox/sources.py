@@ -86,7 +86,8 @@ IMAP_SCHEMES = ("imap", "imaps")
 FROM_ME: Final = "from_me"
 OUTGOING_INCLUDED: Final = "outgoing_included"
 OUTGOING_GAPS: Final = "outgoing_gaps"
-# More gaps than this are no list worth reading: the whole window is then one gap.
+# More gaps than this are no list worth reading: the whole window is then one gap. The Signal
+# bridge names at most half as many (`signal_bridge.MAX_GAPS`), so its own list is always read.
 MAX_OUTGOING_GAPS = 100
 
 MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
@@ -595,8 +596,10 @@ def parse_conversations(document: object) -> SourceMailbox:
         key = conversation.get("id") if isinstance(conversation, Mapping) else None
         messages = conversation.get("messages") if isinstance(conversation, Mapping) else None
         if not isinstance(key, str) or not key or not isinstance(messages, list):
-            # What a conversation held cannot be told, so it counts for what it declared.
+            # What a conversation held cannot be told, so it counts for what it declared, and
+            # some of it may have been the operator's.
             skipped += len(messages) if isinstance(messages, list) else 1
+            unplaced = True
             continue
         repeats: dict[tuple[object, object], int] = {}
         for message in messages:
@@ -605,6 +608,13 @@ def parse_conversations(document: object) -> SourceMailbox:
                 item = parse_chat_message(key, message, repeats)
                 if item is None:
                     skipped += 1
+                    # One that names a sender other than the operator was not theirs; one that
+                    # names none (an empty placeholder, a value that is no message) may have been.
+                    if (
+                        not isinstance(message, Mapping)
+                        or chat_sender_key_of(message.get("from")) is None
+                    ):
+                        unplaced = True
                 elif item.upstream_id not in items:
                     items[item.upstream_id] = item
                 continue

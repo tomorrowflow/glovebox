@@ -91,7 +91,8 @@ class Event:
     """One thing a received envelope means for the history."""
 
     # `sent`: a message the operator wrote on another device, kept as where and when only.
-    action: Literal["add", "edit", "delete", "sent"]
+    # `unreadable`: something that claims to be a message of the operator and cannot be placed.
+    action: Literal["add", "edit", "delete", "sent", "unreadable"]
     key: str  # the sender and the sender's timestamp of the message the event is about
     conversation: str = ""
     sender: str = ""
@@ -135,8 +136,10 @@ def _sent_event(sync: Mapping[str, object]) -> Event | None:
     conversation = _group(message) or (
         f"dm:{person}" if isinstance(person, str) and person else None
     )
-    if sent is None or conversation is None or not has_content:
+    if not has_content:
         return None
+    if sent is None or conversation is None:
+        return Event("unreadable", "")
     expires = message.get("expiresInSeconds")
     return Event(
         "sent",
@@ -225,11 +228,16 @@ class History:
             "create table if not exists sent (key text primary key, conversation text not null,"
             " sent integer not null, expires integer not null)"
         )
+        # A table from before messages were dated by when they were written.
+        if "received" in {row[1] for row in self._db.execute("pragma table_info(sent)")}:
+            self._db.execute("alter table sent rename column received to sent")
         # The spans in which the bridge was listening (epoch seconds), so that what it could not
         # have heard is known: a gap is where nothing can be said of what the operator wrote.
         self._db.execute(
             "create table if not exists coverage (start integer primary key, end integer not null)"
         )
+        # When a message the bridge could not keep was lost, so that a restart does not forget it.
+        self._db.execute("create table if not exists missed (at integer not null)")
 
     def apply(self, event: Event, now: datetime) -> None:
         moment = int(now.timestamp())
@@ -295,6 +303,18 @@ class History:
             ).fetchall()
         return [(k, c, s) for k, c, s in rows]
 
+    def note_miss(self, now: datetime) -> None:
+        """Note that a message was lost at `now`."""
+        with self._lock:
+            self._db.execute("insert into missed values (?)", (int(now.timestamp()),))
+
+    def misses(self, now: datetime) -> list[datetime]:
+        """When messages were lost that would still be inside the window."""
+        with self._lock:
+            self._prune(int(now.timestamp()))
+            rows = self._db.execute("select at from missed").fetchall()
+        return [datetime.fromtimestamp(at, UTC) for (at,) in rows]
+
     def cover(self, start: datetime, end: datetime) -> None:
         """Note that the bridge was listening from `start` to `end`, joining any span it touches."""
         first, last = int(start.timestamp()), int(end.timestamp())
@@ -313,6 +333,7 @@ class History:
         what was written around then cannot be told from what was not). At most MAX_GAPS: the
         older ones are one gap from the start of the window."""
         moment = int(now.timestamp())
+        now = datetime.fromtimestamp(moment, UTC)  # coverage is noted in whole seconds
         start = now - WINDOW
         with self._lock:
             self._prune(moment)
@@ -327,7 +348,7 @@ class History:
         if cursor < now:
             gaps.append((cursor, now))
         if len(gaps) > MAX_GAPS:
-            gaps = [(start, gaps[-MAX_GAPS - 1][1]), *gaps[-MAX_GAPS:]]
+            gaps = [(start, gaps[-MAX_GAPS][1]), *gaps[-MAX_GAPS + 1 :]]
         return gaps
 
     def _prune(self, moment: int) -> None:
@@ -337,6 +358,7 @@ class History:
         )
         self._db.execute("delete from sent where expires <= ? or sent < ?", (moment, cutoff))
         self._db.execute("delete from coverage where end < ?", (cutoff,))
+        self._db.execute("delete from missed where at < ?", (cutoff,))
 
 
 def _spell(moment: datetime) -> str:
@@ -373,7 +395,8 @@ class Bridge:
         self._session_lock = threading.Lock()
         self._probes = 0
         self._verified_at: float | None = None  # monotonic time of the last good probe
-        self._missed: list[datetime] = []  # when a message could not be kept (not persisted)
+        # When a message could not be kept; what the history holds of it survives a restart.
+        self._missed: list[datetime] = history.misses(clock())
         self._missed_lock = threading.Lock()
         self._beat: datetime | None = None  # when the bridge last noted that it was listening
         self._beat_lock = threading.Lock()
@@ -381,21 +404,23 @@ class Bridge:
     def prune(self) -> None:
         self._history.prune(self._clock())
 
-    def heartbeat(self) -> None:
+    def heartbeat(self) -> datetime:
         """Note that the bridge is listening now, if it is: signal-cli is up and a probe has
         shown the session to be linked. Only what lies between such notes is covered, which is
-        what lets the document say where the operator's messages may be missing."""
+        what lets the document say where the operator's messages may be missing. Returns the
+        moment it was noted at."""
         with self._beat_lock:
             now = self._clock()
             if self.lost or not self.running or not self.verified():
                 self._beat = None
-                return
+                return now
             beat = self._beat
             start = (
                 beat if beat is not None and timedelta(0) <= now - beat <= HEARTBEAT_GRACE else now
             )
             self._history.cover(start, now)
             self._beat = now
+            return now
 
     def new_probe(self) -> str:
         """The JSON-RPC request line for the next probe, the only thing ever written to
@@ -442,7 +467,10 @@ class Bridge:
         if notification.get("method") == "receive":
             try:
                 event = parse_envelope(notification.get("params"))
-                if event is not None:
+                if event is not None and event.action == "unreadable":
+                    # A message of the operator's that cannot be placed is as good as lost.
+                    self._missed_messages(add=True)
+                elif event is not None:
                     self._history.apply(event, self._clock())
             except Exception as error:
                 # The reader must outlive any one notification (a locked or full history, a
@@ -462,6 +490,10 @@ class Bridge:
             self._missed = [at for at in self._missed if now - at < WINDOW]
             if add:
                 self._missed.append(now)
+                try:
+                    self._history.note_miss(now)
+                except sqlite3.Error:
+                    pass  # the history that could not keep the message may not keep this either
             return len(self._missed)
 
     def _last_miss(self) -> datetime | None:
@@ -502,8 +534,7 @@ class Bridge:
             return 403, b""
         if not self.running or not self.verified():
             return 503, b""
-        self.heartbeat()
-        now = self._clock()
+        now = self.heartbeat()  # the one moment the document is made as of
         entries: list[tuple[int, str, dict[str, object]]] = []
         for key, conversation, sender, received, has_media, text in self._history.recent(now):
             message: dict[str, object] = {
