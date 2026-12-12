@@ -3,7 +3,9 @@
 The database is the Mac's own history, written by Messages. The gate opens it read-only
 and takes only what an item needs: the message's guid, the sender's address, the
 conversation's guid, the time, the read flag, whether it has attachments and its text, which
-goes to the quarantined classifier and nowhere else. Contact and group names, display names,
+goes to the quarantined classifier and nowhere else. The operator's own messages are read for
+their conversation, time and text (`SENT_QUERY`): `answered` and the commitments are made of
+them, and nothing of them is kept. Contact and group names, display names,
 attachment names and types, reactions and every other column are never selected. Nothing is
 copied: the rows are read where they are, so the gate keeps no archive of them (ADR 0004).
 

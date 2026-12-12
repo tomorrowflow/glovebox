@@ -16,7 +16,8 @@ live bridge, wacli v0.26.1, and otherwise the directory is read as the layout of
 
 From the history the gate takes only what an item needs: the message's ID, the sender, the
 chat's JID, the time, whether it carries media (a flag made in SQL, never the type) and its
-text, which goes to the quarantined classifier and nowhere else. Chat and contact names, file
+text, which goes to the quarantined classifier and nowhere else; the operator's own messages
+are read for their chat, time and text the same way. Chat and contact names, file
 names and types, media paths and keys, and every other column are never selected. Nothing is
 copied (ADR 0004).
 

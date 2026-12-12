@@ -82,7 +82,8 @@ IMAP_SCHEMES = ("imap", "imaps")
 # `from_me: true` is one (it is never an item), and `outgoing_included: true` at the top says
 # the source delivers them, which is what lets an item be `answered` `no` and not `unknown`.
 # `outgoing_gaps` lists the spans (`from`, `to`) in which it cannot vouch for having all of them:
-# an item whose later time is in a gap is `unknown` unless a message shows it answered.
+# an item whose later time is in a gap is `unknown` unless a message shows it answered. The
+# `text` of such a message, if it has one, is read by the classifier for a promise.
 FROM_ME: Final = "from_me"
 OUTGOING_INCLUDED: Final = "outgoing_included"
 OUTGOING_GAPS: Final = "outgoing_gaps"

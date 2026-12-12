@@ -6,7 +6,10 @@ it either returns its `output` verbatim (a string, or an object sent as JSON) or
 the way the rule says (`unavailable`, or `crash` for an unexpected error), after the
 rule's `delay` in seconds, if it has one. That lets a test make the stub return prose,
 extra fields or hostile strings, or answer as slowly as a model. The probe, when set,
-records each call as a digest of the text and the topic IDs it received, never the text.
+records each call as a digest of the text and the topic IDs it received, never the text; a call
+for a message of the operator (`commitment`) is marked `"outgoing": true`. A message of the
+operator is answered by the same rules and, with no rule, by keywords ("I will", "I'll", "I
+promise" make a `yes`, and a `due <time>` in the text its due minute).
 """
 
 import hashlib
