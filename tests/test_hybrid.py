@@ -209,10 +209,14 @@ def test_a_chat_reply_that_does_not_give_what_was_asked_is_partial(
         ("low", "high", "high"),
         ("high", "low", "low"),
         ("low", "normal", "normal"),
+        ("normal", "urgent", "normal"),
+        ("normal", "", "normal"),
+        ("high", None, "high"),
+        ("high", ["low"], "high"),
     ],
 )
 def test_only_a_real_chat_urgency_replaces_the_decision_models(
-    tmp_path: Path, decided: str, chat_urgency: str, served: str
+    tmp_path: Path, decided: str, chat_urgency: object, served: str
 ) -> None:
     chat = {"deadline": "2026-01-15T17:00:00+01:00", "urgency": chat_urgency}
     with hybrid(tmp_path, {**ASKING, "urgency": decided}, chat) as (classifier, _, _):
