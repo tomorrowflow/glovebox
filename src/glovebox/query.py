@@ -21,6 +21,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from glovebox.fields import (
+    ANSWERED_TEXT,
     BusyStatus,
     ClassificationStatus,
     Cursor,
@@ -146,6 +147,7 @@ class Filters(BaseModel):
         "(classified), some (partial), none (invalid), no answer (unavailable) or not asked yet "
         "(pending).",
     )
+    answered: YesNoUnknown | None = Field(default=None, description=ANSWERED_TEXT)
 
     def only_filters(self) -> "Filters":
         """These filters alone, without the sort, page size or cursor of a subclass."""

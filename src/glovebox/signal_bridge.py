@@ -36,7 +36,13 @@ from pathlib import Path
 from typing import IO, Final, Literal
 
 from glovebox.credentials import CredentialsError, read_credentials
-from glovebox.sources import MAX_TEXT_CHARS, is_loopback
+from glovebox.sources import (
+    FROM_ME,
+    MAX_TEXT_CHARS,
+    OUTGOING_GAPS,
+    OUTGOING_INCLUDED,
+    is_loopback,
+)
 
 WINDOW: Final = timedelta(days=30)
 # What one answer may weigh: the gate refuses a document over 4 MiB. Messages beyond it are
@@ -52,8 +58,17 @@ TICK_SECONDS: Final = 0.1
 PROBE_METHOD: Final = "listDevices"
 PROBE_INTERVAL: Final = timedelta(minutes=5)
 PROBE_VALID_INTERVALS: Final = 3
-# How often expired messages are dropped from the history, whatever else is happening.
+# How often expired messages are dropped from the history, whatever else is happening, and the
+# bridge notes that it is listening.
 PRUNE_INTERVAL_SECONDS: Final = 60.0
+# The bridge is taken to have been listening between two notes of it no further apart than this.
+HEARTBEAT_GRACE: Final = timedelta(minutes=3)
+# After a gap, how long messages that queued meanwhile are still arriving (they come in dated
+# when the bridge is back), so that the gap is taken to run on this long.
+CATCH_UP: Final = timedelta(minutes=10)
+# The most gaps the document names; a bridge that flaps more often than that says that
+# everything before the newest ones is one gap.
+MAX_GAPS: Final = 50
 # What signal-cli says, in lower case, when the account is no longer a linked device.
 SESSION_LOST_MARKERS: Final = (
     "not registered",
@@ -75,13 +90,16 @@ def says_session_lost(text: str) -> bool:
 class Event:
     """One thing a received envelope means for the history."""
 
-    action: Literal["add", "edit", "delete"]
+    # `sent`: a message the operator wrote on another device, kept as where and when only.
+    # `unreadable`: something that claims to be a message of the operator and cannot be placed.
+    action: Literal["add", "edit", "delete", "sent", "unreadable"]
     key: str  # the sender and the sender's timestamp of the message the event is about
     conversation: str = ""
     sender: str = ""
     text: str = ""
     has_media: bool = False
     expires_in: timedelta | None = None
+    sent_at: int | None = None  # `sent` only: when the operator's device wrote it, in ms
 
 
 def _text(value: object) -> str:
@@ -92,10 +110,52 @@ def _timestamp(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _group(message: Mapping[str, object]) -> str | None:
+    """The conversation of a message written in a group, else None."""
+    group = message.get("groupInfo")
+    group_id = group.get("groupId") if isinstance(group, Mapping) else None
+    return f"group:{group_id}" if isinstance(group_id, str) and group_id else None
+
+
+def _sent_event(sync: Mapping[str, object]) -> Event | None:
+    """A message the operator wrote on another device, as told to this one: only the
+    conversation and the timestamp are read, never the text, the quote or anything else. The
+    same rule as for a received message decides whether it is one: it carries text, an
+    attachment or a sticker, and is no reaction or deletion."""
+    message = sync.get("sentMessage")
+    if not isinstance(message, Mapping) or "reaction" in message:
+        return None
+    sent = _timestamp(message.get("timestamp"))
+    attachments = message.get("attachments")
+    has_content = (
+        bool(message.get("message"))
+        or "sticker" in message
+        or (isinstance(attachments, list) and len(attachments) > 0)
+    )
+    person = message.get("destinationNumber") or message.get("destinationUuid")
+    conversation = _group(message) or (
+        f"dm:{person}" if isinstance(person, str) and person else None
+    )
+    if not has_content:
+        return None
+    if sent is None or conversation is None:
+        return Event("unreadable", "")
+    expires = message.get("expiresInSeconds")
+    return Event(
+        "sent",
+        f"{conversation}|{sent}",
+        conversation=conversation,
+        expires_in=timedelta(seconds=min(expires, WINDOW // timedelta(seconds=1)))
+        if isinstance(expires, int) and expires > 0
+        else None,
+        sent_at=sent,
+    )
+
+
 def parse_envelope(params: object) -> Event | None:
     """The event a `receive` notification stands for, or None for everything that is not a
-    message from someone else: receipts, typing, reactions, the operator's own messages
-    (sync), calls, stories and anything that cannot be understood."""
+    message from someone else or one the operator wrote on another device: receipts, typing,
+    reactions, calls, stories and anything that cannot be understood."""
     if not isinstance(params, Mapping):
         return None
     result = params.get("result", params)
@@ -105,6 +165,9 @@ def parse_envelope(params: object) -> Event | None:
     sender = envelope.get("sourceNumber") or envelope.get("sourceUuid")
     if not isinstance(sender, str) or not sender:
         return None
+    sync = envelope.get("syncMessage")
+    if isinstance(sync, Mapping):
+        return _sent_event(sync)
     edit = envelope.get("editMessage")
     if isinstance(edit, Mapping):
         message = edit.get("dataMessage")
@@ -127,15 +190,11 @@ def parse_envelope(params: object) -> Event | None:
     text = _text(message.get("message"))
     if not text and not has_media:
         return None
-    group = message.get("groupInfo")
-    group_id = group.get("groupId") if isinstance(group, Mapping) else None
     expires = message.get("expiresInSeconds")
     return Event(
         "add",
         f"{sender}|{sent}",
-        conversation=f"group:{group_id}"
-        if isinstance(group_id, str) and group_id
-        else f"dm:{sender}",
+        conversation=_group(message) or f"dm:{sender}",
         sender=sender,
         text=text,
         has_media=has_media,
@@ -163,11 +222,39 @@ class History:
             " sender text not null, received integer not null, expires integer not null,"
             " has_media integer not null, text text not null)"
         )
+        # The operator's own messages from other devices: where and when they were written, no
+        # text and no sender, kept as long as the received ones and not a day more.
+        self._db.execute(
+            "create table if not exists sent (key text primary key, conversation text not null,"
+            " sent integer not null, expires integer not null)"
+        )
+        # A table from before messages were dated by when they were written.
+        if "received" in {row[1] for row in self._db.execute("pragma table_info(sent)")}:
+            self._db.execute("alter table sent rename column received to sent")
+        # The spans in which the bridge was listening (epoch seconds), so that what it could not
+        # have heard is known: a gap is where nothing can be said of what the operator wrote.
+        self._db.execute(
+            "create table if not exists coverage (start integer primary key, end integer not null)"
+        )
+        # When a message the bridge could not keep was lost, so that a restart does not forget it.
+        self._db.execute("create table if not exists missed (at integer not null)")
 
     def apply(self, event: Event, now: datetime) -> None:
         moment = int(now.timestamp())
         with self._lock:
-            if event.action == "add":
+            if event.action == "sent":
+                # Dated by when the operator wrote it, which a message that arrives late (a
+                # phone that was offline) has long passed, but never by a time ahead of this
+                # clock: the timestamp comes from another device.
+                written = min(moment, (event.sent_at or 0) // 1000)
+                expires = datetime.fromtimestamp(written, UTC) + min(
+                    event.expires_in or WINDOW, WINDOW
+                )
+                self._db.execute(
+                    "insert or ignore into sent values (?, ?, ?, ?)",
+                    (event.key, event.conversation, written, int(expires.timestamp())),
+                )
+            elif event.action == "add":
                 expires = now + min(event.expires_in or WINDOW, WINDOW)
                 self._db.execute(
                     "insert or ignore into messages values (?, ?, ?, ?, ?, ?, ?)",
@@ -206,11 +293,83 @@ class History:
             ).fetchall()
         return [(k, c, s, r, bool(m), t) for k, c, s, r, m, t in rows]
 
+    def recent_sent(self, now: datetime) -> list[tuple[str, str, int]]:
+        """The operator's messages inside the window, newest first: key, conversation, when they
+        wrote it (epoch seconds). Nothing else is kept of them."""
+        with self._lock:
+            self._prune(int(now.timestamp()))
+            rows = self._db.execute(
+                "select key, conversation, sent from sent order by sent desc, key"
+            ).fetchall()
+        return [(k, c, s) for k, c, s in rows]
+
+    def note_miss(self, now: datetime) -> None:
+        """Note that a message was lost at `now`."""
+        with self._lock:
+            self._db.execute("insert into missed values (?)", (int(now.timestamp()),))
+
+    def misses(self, now: datetime) -> list[datetime]:
+        """When messages were lost that would still be inside the window."""
+        with self._lock:
+            self._prune(int(now.timestamp()))
+            rows = self._db.execute("select at from missed").fetchall()
+        return [datetime.fromtimestamp(at, UTC) for (at,) in rows]
+
+    def cover(self, start: datetime, end: datetime) -> None:
+        """Note that the bridge was listening from `start` to `end`, joining any span it touches."""
+        first, last = int(start.timestamp()), int(end.timestamp())
+        with self._lock:
+            first, last = self._db.execute(
+                "select min(coalesce(min(start), ?), ?), max(coalesce(max(end), ?), ?)"
+                " from coverage where start <= ? and end >= ?",
+                (first, first, last, last, last, first),
+            ).fetchone()
+            self._db.execute("delete from coverage where start <= ? and end >= ?", (last, first))
+            self._db.execute("insert into coverage values (?, ?)", (first, last))
+
+    def gaps(self, now: datetime) -> list[tuple[datetime, datetime]]:
+        """The spans of the window in which the bridge was not listening, oldest first, each run
+        on by CATCH_UP (messages that queued while it was away come in dated when it is back, so
+        what was written around then cannot be told from what was not). At most MAX_GAPS: the
+        older ones are one gap from the start of the window."""
+        moment = int(now.timestamp())
+        now = datetime.fromtimestamp(moment, UTC)  # coverage is noted in whole seconds
+        start = now - WINDOW
+        with self._lock:
+            self._prune(moment)
+            spans = self._db.execute("select start, end from coverage order by start").fetchall()
+        gaps: list[tuple[datetime, datetime]] = []
+        cursor = start
+        for first, last in spans:
+            begins = datetime.fromtimestamp(first, UTC)
+            if begins > cursor:
+                gaps.append((cursor, min(begins + CATCH_UP, now)))
+            cursor = max(cursor, datetime.fromtimestamp(last, UTC))
+        if cursor < now:
+            gaps.append((cursor, now))
+        if len(gaps) > MAX_GAPS:
+            gaps = [(start, gaps[-MAX_GAPS][1]), *gaps[-MAX_GAPS + 1 :]]
+        return gaps
+
     def _prune(self, moment: int) -> None:
         cutoff = moment - int(WINDOW.total_seconds())
         self._db.execute(
             "delete from messages where expires <= ? or received < ?", (moment, cutoff)
         )
+        self._db.execute("delete from sent where expires <= ? or sent < ?", (moment, cutoff))
+        self._db.execute("delete from coverage where end < ?", (cutoff,))
+        self._db.execute("delete from missed where at < ?", (cutoff,))
+
+
+def _spell(moment: datetime) -> str:
+    """A time as the document spells it: UTC, to the minute."""
+    return (
+        moment.astimezone(UTC).replace(second=0, microsecond=0).isoformat().replace("+00:00", "Z")
+    )
+
+
+def _minute(epoch_seconds: int) -> str:
+    return _spell(datetime.fromtimestamp(epoch_seconds, UTC))
 
 
 class Bridge:
@@ -236,11 +395,32 @@ class Bridge:
         self._session_lock = threading.Lock()
         self._probes = 0
         self._verified_at: float | None = None  # monotonic time of the last good probe
-        self._missed: list[datetime] = []  # when a message could not be kept (not persisted)
+        # When a message could not be kept; what the history holds of it survives a restart.
+        self._missed: list[datetime] = history.misses(clock())
         self._missed_lock = threading.Lock()
+        self._beat: datetime | None = None  # when the bridge last noted that it was listening
+        self._beat_lock = threading.Lock()
 
     def prune(self) -> None:
         self._history.prune(self._clock())
+
+    def heartbeat(self) -> datetime:
+        """Note that the bridge is listening now, if it is: signal-cli is up and a probe has
+        shown the session to be linked. Only what lies between such notes is covered, which is
+        what lets the document say where the operator's messages may be missing. Returns the
+        moment it was noted at."""
+        with self._beat_lock:
+            now = self._clock()
+            if self.lost or not self.running or not self.verified():
+                self._beat = None
+                return now
+            beat = self._beat
+            start = (
+                beat if beat is not None and timedelta(0) <= now - beat <= HEARTBEAT_GRACE else now
+            )
+            self._history.cover(start, now)
+            self._beat = now
+            return now
 
     def new_probe(self) -> str:
         """The JSON-RPC request line for the next probe, the only thing ever written to
@@ -287,7 +467,10 @@ class Bridge:
         if notification.get("method") == "receive":
             try:
                 event = parse_envelope(notification.get("params"))
-                if event is not None:
+                if event is not None and event.action == "unreadable":
+                    # A message of the operator's that cannot be placed is as good as lost.
+                    self._missed_messages(add=True)
+                elif event is not None:
                     self._history.apply(event, self._clock())
             except Exception as error:
                 # The reader must outlive any one notification (a locked or full history, a
@@ -307,7 +490,16 @@ class Bridge:
             self._missed = [at for at in self._missed if now - at < WINDOW]
             if add:
                 self._missed.append(now)
+                try:
+                    self._history.note_miss(now)
+                except sqlite3.Error:
+                    pass  # the history that could not keep the message may not keep this either
             return len(self._missed)
+
+    def _last_miss(self) -> datetime | None:
+        """When the newest message was dropped that would still be inside the window."""
+        with self._missed_lock:
+            return max(self._missed, default=None)
 
     def _probe_answered(self, answer: Mapping[str, object]) -> None:
         """Take the answer to the awaited probe; the caller holds `_session_lock`."""
@@ -342,23 +534,44 @@ class Bridge:
             return 403, b""
         if not self.running or not self.verified():
             return 503, b""
-        now = self._clock()
-        conversations: dict[str, list[dict[str, object]]] = {}
-        spent = 0
-        missing = self._missed_messages()
+        now = self.heartbeat()  # the one moment the document is made as of
+        entries: list[tuple[int, str, dict[str, object]]] = []
         for key, conversation, sender, received, has_media, text in self._history.recent(now):
-            sent = datetime.fromtimestamp(received, UTC).replace(second=0, microsecond=0)
             message: dict[str, object] = {
                 "id": key,
                 "from": sender,
-                "sent": sent.isoformat().replace("+00:00", "Z"),
+                "sent": _minute(received),
                 "text": text,
             }
             if has_media:
                 message["media"] = [{}]
+            entries.append((received, conversation, message))
+        # The operator's own messages: where and when only, and no `from` or text to carry.
+        # One per conversation and minute is all the gate can use, and keeps a chatty operator
+        # from crowding received messages out of the document's budget.
+        seen: set[tuple[str, str]] = set()
+        for key, conversation, received in self._history.recent_sent(now):
+            if (conversation, _minute(received)) not in seen:
+                seen.add((conversation, _minute(received)))
+                entries.append(
+                    (received, conversation, {"id": key, FROM_ME: True, "sent": _minute(received)})
+                )
+        entries.sort(key=lambda entry: entry[0], reverse=True)  # newest first, as the budget wants
+        conversations: dict[str, list[dict[str, object]]] = {}
+        spent = 0
+        missing = self._missed_messages()
+        # Up to when the operator's messages cannot be vouched for, besides the gaps of the
+        # history: one that did not fit the document (the older ones with it, as they come
+        # newest first), and the time of a notification the bridge dropped, which may have been
+        # one of theirs.
+        unsure_until = self._last_miss()
+        for received, conversation, message in entries:
             spent += len(json.dumps(message))
             if spent > DOCUMENT_BUDGET:
                 missing += 1
+                if message.get(FROM_ME):
+                    when = datetime.fromtimestamp(received, UTC)
+                    unsure_until = max(unsure_until or when, when)
             else:
                 conversations.setdefault(conversation, []).append(message)
         listed: list[dict[str, object]] = [
@@ -367,7 +580,18 @@ class Bridge:
         ]
         if missing:
             listed.append({"id": "missing", "messages": [{}] * missing})
-        return 200, json.dumps({"account": self.account, "conversations": listed}).encode()
+        gaps = self._history.gaps(now)
+        if unsure_until is not None:
+            gaps.append((now - WINDOW, unsure_until))
+        document = {
+            "account": self.account,
+            # The bridge keeps and serves the messages of the operator, which it says; where it
+            # could not have heard them is named, so that no one takes silence there for none.
+            OUTGOING_INCLUDED: True,
+            OUTGOING_GAPS: [{"from": _spell(start), "to": _spell(end)} for start, end in gaps],
+            "conversations": listed,
+        }
+        return 200, json.dumps(document).encode()
 
 
 def make_server(bridge: Bridge, token: str, host: str, port: int) -> ThreadingHTTPServer:
@@ -431,11 +655,13 @@ def watch_stderr(stream: IO[str], bridge: Bridge) -> None:
 def housekeeping(bridge: Bridge, stop: threading.Event, interval: float) -> None:
     """Drop expired messages from the history at once (a restart after a long stop clears what
     expired meanwhile) and then every `interval`, so that no text stays on disk past its time
-    because nothing arrived and nothing was read. A failed pass (a full disk, a locked file)
+    because nothing arrived and nothing was read, and note each time that the bridge is
+    listening. A failed pass (a full disk, a locked file)
     is tried again at the next one: this thread is what enforces the retention."""
     while True:
         try:
             bridge.prune()
+            bridge.heartbeat()
         except sqlite3.Error:
             pass
         if stop.wait(interval):

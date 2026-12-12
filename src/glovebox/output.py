@@ -16,6 +16,7 @@ from mcp import types
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, model_validator
 
 from glovebox.fields import (
+    ANSWERED_TEXT,
     Amount,
     BusyStatus,
     ClassificationStatus,
@@ -126,6 +127,7 @@ class MailItem(BaseModel):
         "be validated, null unless item_kind is appointment_request."
     )
     classification_status: ClassificationStatus
+    answered: YesNoUnknown = Field(description=ANSWERED_TEXT)
 
     @model_validator(mode="after")
     def _only_where_the_kind_has_them(self) -> "MailItem":

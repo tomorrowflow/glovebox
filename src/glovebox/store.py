@@ -41,8 +41,10 @@ from glovebox.query import EventFilters, EventSortOrder, Filters, GroupBy, SortO
 from glovebox.sources import (
     READ_ONLY_ENFORCEMENT,
     ReadStatus,
+    SourceGap,
     SourceItem,
     SourceMailbox,
+    SourceOutgoing,
     SyncStatus,
 )
 
@@ -107,6 +109,25 @@ ITEMS_WITH_LABELS = (
     " left join accounts on accounts.handle = items.account_handle"
 )
 
+# Whether the operator answered an item, derived at every read and never stored: `unknown` for an
+# account whose source does not deliver outgoing messages, else `yes` if the operator wrote in the
+# item's thread in a later minute than the item was received (any message of theirs in a group
+# does), else `unknown` if the source says that some of their messages after the item may be
+# missing (a gap that runs past the item's minute), and `no` only if neither. A message found is
+# proof wherever the gaps are. The filters and the served field use this one expression, so a list
+# and a count of the same filter agree.
+ANSWERED = (
+    "case when not coalesce((select outgoing_covered from sync_state"
+    " where sync_state.account_handle = items.account_handle), 0) then 'unknown'"
+    " when exists (select 1 from outgoing where outgoing.account_handle = items.account_handle"
+    " and outgoing.thread_handle = items.thread_handle and outgoing.sent > items.received)"
+    " then 'yes'"
+    " when exists (select 1 from outgoing_gaps where"
+    " outgoing_gaps.account_handle = items.account_handle"
+    " and outgoing_gaps.gap_end > items.received) then 'unknown'"
+    " else 'no' end"
+)
+
 # The columns of an item row that the classifier decides, with its status.
 SEMANTIC_COLUMNS = (
     "topic, reply_needed, action_requested, deadline, item_kind, urgency,"
@@ -152,6 +173,10 @@ class PreparedMailbox:
     skipped: int = 0  # items the source held that could not be understood
     # The read status of the stored items the source did not hand over again, by item handle.
     refreshed: dict[str, ReadStatus] = field(default_factory=dict)
+    # The operator's messages inside the window, or None if the source does not deliver them.
+    outgoing: list[SourceOutgoing] | None = None
+    # The spans (first and last minute) of the window in which they may be missing.
+    outgoing_gaps: list[tuple[str, str]] = field(default_factory=list)
 
 
 class Store:
@@ -207,6 +232,14 @@ class Store:
             items,
             mailbox.skipped,
             {handle: mailbox.refreshed[upstream] for upstream, handle in refreshed.items()},
+            None
+            if mailbox.outgoing is None
+            else [
+                message
+                for message in mailbox.outgoing
+                if window_start <= minute(message.sent) <= window_end
+            ],
+            _gap_minutes(mailbox.outgoing_gaps, window_start, window_end),
         )
 
     def commit_mailbox(
@@ -326,13 +359,42 @@ class Store:
                         _encode_invalid(classification.invalid_fields),
                     ),
                 )
+            database.execute("delete from outgoing where sent < ?", (window_start,))
+            database.execute("delete from outgoing_gaps where gap_end < ?", (window_start,))
             if complete:
+                # The operator's messages are replaced as a whole, like the items: what the
+                # source no longer holds is gone, and a source that stopped delivering them
+                # leaves none behind, nor the spans in which it said they were incomplete.
+                database.execute("delete from outgoing where account_handle = ?", (account,))
+                database.execute("delete from outgoing_gaps where account_handle = ?", (account,))
+                database.executemany(
+                    "insert into outgoing_gaps values (?, ?, ?)",
+                    [(account, start, end) for start, end in prepared.outgoing_gaps],
+                )
+                database.executemany(
+                    "insert or ignore into outgoing values (?, ?, ?)",
+                    [
+                        (
+                            account,
+                            _handle(database, key, "thread", account, message.thread_key),
+                            minute(message.sent),
+                        )
+                        for message in prepared.outgoing or []
+                    ],
+                )
                 status: SyncStatus = "incomplete" if prepared.skipped else "current"
                 database.execute(
                     "insert or replace into sync_state"
-                    " (account_handle, source_kind, status, last_sync, skipped)"
-                    " values (?, ?, ?, ?, ?)",
-                    (account, kind, status, minute(synced_at), prepared.skipped),
+                    " (account_handle, source_kind, status, last_sync, skipped, outgoing_covered)"
+                    " values (?, ?, ?, ?, ?, ?)",
+                    (
+                        account,
+                        kind,
+                        status,
+                        minute(synced_at),
+                        prepared.skipped,
+                        int(prepared.outgoing is not None),
+                    ),
                 )
         return waiting
 
@@ -569,7 +631,7 @@ class Store:
             rows = database.execute(
                 "select item_handle, account_handle, items.source_kind, sender_handle,"
                 " thread_handle, received, read_status, has_attachments,"
-                f" {SEMANTIC_COLUMNS}, contact_labels.label, accounts.label"
+                f" {SEMANTIC_COLUMNS}, contact_labels.label, accounts.label, {ANSWERED}"
                 f" from {ITEMS_WITH_LABELS} where {where}"
                 f" order by {SORT_ORDERS[order]} limit ? offset ?",
                 (*parameters, limit, offset),
@@ -598,6 +660,7 @@ class Store:
                 "currency": row[15],
                 "proposed_times": _served_times(row[16], proposal_bounds),
                 "classification_status": row[17],
+                "answered": row[20],
             }
             for row in rows
         ]
@@ -744,6 +807,19 @@ def window(now: datetime) -> tuple[str, str]:
     return minute(window_start(now)), minute(now)
 
 
+def _gap_minutes(gaps: Sequence[SourceGap], first: str, last: str) -> list[tuple[str, str]]:
+    """The gaps cut to the window from `first` to `last` (minutes), as minutes: an open end is
+    the window's own, and a gap with nothing of the window left is none."""
+    cut = [
+        (
+            first if gap.start is None else max(first, minute(gap.start)),
+            last if gap.end is None else min(last, minute(gap.end)),
+        )
+        for gap in gaps
+    ]
+    return [(start, end) for start, end in cut if start <= end]
+
+
 def _where(accounts: Sequence[str], now: datetime, filters: Filters) -> tuple[str, list[object]]:
     """The conditions of one query, with their parameters.
 
@@ -775,6 +851,7 @@ def _where(accounts: Sequence[str], now: datetime, filters: Filters) -> tuple[st
         ("deadline >= ?", filters.deadline_from),
         ("deadline <= ?", filters.deadline_to),
         ("classification_status = ?", filters.classification_status),
+        (f"{ANSWERED} = ?", filters.answered),
     ]
     for condition, value in optional:
         if value is not None:

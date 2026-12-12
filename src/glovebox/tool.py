@@ -155,9 +155,9 @@ SPECS: dict[str, ToolSpec] = {
             "with permitted fields only: item handle, account handle and label, source "
             "kind, sender handle and label (operator-written), "
             "thread handle, "
-            "received time at minute precision, read status, attachment presence and the "
-            f"semantic fields. {FILTERS_TEXT} Fixed sort orders only. {PAGED_TEXT} "
-            f"{SYNC_TEXT} No message text is returned.",
+            "received time at minute precision, read status, attachment presence, answered "
+            f"and the semantic fields. {FILTERS_TEXT} Fixed sort orders only. "
+            f"{PAGED_TEXT} {SYNC_TEXT} No message text is returned.",
             ListInput,
             ListOutput,
         ),

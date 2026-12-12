@@ -94,6 +94,66 @@ def test_a_direct_message_a_group_message_and_an_attachment_are_events() -> None
     assert sticker is not None and sticker.has_media
 
 
+def sync(destination: dict[str, object], sent: int = 1, **data: object) -> dict[str, object]:
+    """What a linked device is told of a message the operator sent from another device."""
+    return envelope(
+        ACCOUNT,
+        sent,
+        syncMessage={"sentMessage": {"timestamp": sent, "message": "mine", **destination, **data}},
+    )
+
+
+def test_a_message_the_operator_sent_elsewhere_is_a_sent_event_with_no_text() -> None:
+    direct = parse_envelope(sync({"destinationNumber": DAVE}, sent=7))
+    uuid = parse_envelope(sync({"destinationUuid": "u-9"}, sent=8))
+    group = parse_envelope(sync({"groupInfo": {"groupId": "g1"}}, sent=9))
+    media = parse_envelope(
+        sync({"destinationNumber": DAVE}, sent=10, message=None, attachments=[{}])
+    )
+
+    # Only where and when it was written: the conversation, named as an incoming message names
+    # it, and the timestamp the operator's own device gave it.
+    assert direct == Event("sent", f"dm:{DAVE}|7", f"dm:{DAVE}", sent_at=7)
+    assert uuid == Event("sent", "dm:u-9|8", "dm:u-9", sent_at=8)
+    assert group == Event("sent", "group:g1|9", "group:g1", sent_at=9)
+    assert media == Event("sent", f"dm:{DAVE}|10", f"dm:{DAVE}", sent_at=10)
+
+
+def test_a_disappearing_message_of_the_operator_carries_its_lifetime() -> None:
+    event = parse_envelope(sync({"destinationNumber": DAVE}, expiresInSeconds=60))
+
+    assert event is not None and event.expires_in == timedelta(minutes=1)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        sync({"destinationNumber": DAVE}, message=None),  # nothing written
+        sync({"destinationNumber": DAVE}, reaction={"emoji": "x"}),
+        sync({"destinationNumber": DAVE}, message=None, remoteDelete={"timestamp": 3}),
+        envelope(ACCOUNT, 4, syncMessage={"sentMessage": "not an object"}),
+        envelope(ACCOUNT, 4, syncMessage={"readMessages": [{"sender": DAVE, "timestamp": 3}]}),
+    ],
+)
+def test_what_is_not_a_message_the_operator_wrote_is_no_sent_event(params: object) -> None:
+    assert parse_envelope(params) is None
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        sync({}),  # no conversation to put it in
+        sync({"destinationNumber": 5}),
+        sync({"destinationNumber": DAVE}, timestamp="when"),  # no time that can be read
+        envelope(syncMessage={"sentMessage": {"message": "mine", "timestamp": 5}}),
+    ],
+)
+def test_a_message_of_the_operator_that_cannot_be_placed_is_an_unreadable_event(
+    params: object,
+) -> None:
+    assert parse_envelope(params) == Event("unreadable", "")
+
+
 def test_a_sender_without_a_number_is_known_by_its_uuid() -> None:
     event = parse_envelope(
         {"envelope": {"sourceUuid": "u-1", "dataMessage": {"message": "x", "timestamp": 3}}}
@@ -115,7 +175,6 @@ def test_a_disappearing_message_carries_its_lifetime() -> None:
         message(reaction={"emoji": "x", "targetAuthor": ACCOUNT}, text=None),
         message(text=None),
         message(text=""),
-        envelope(syncMessage={"sentMessage": {"message": "mine", "timestamp": 5}}),
         envelope(receiptMessage={"isRead": True}),
         envelope(typingMessage={"action": "STARTED"}),
         envelope(storyMessage={"textAttachment": {"text": "story"}}),
@@ -198,6 +257,109 @@ def test_an_edit_replaces_the_text_and_a_delete_removes_the_message(
     # Deleted and replaced text is overwritten in the file, not left in a free page.
     content = (tmp_path / "data" / "history.db").read_bytes()
     assert b"secret words" not in content and b"first words" not in content
+
+
+def millis(moment: datetime) -> int:
+    """A Signal timestamp: milliseconds since the epoch."""
+    return int(moment.timestamp() * 1000)
+
+
+def sent(
+    history: History, key: str, delivered: datetime, written: datetime | None = None, **fields: Any
+) -> None:
+    """The bridge is told at `delivered` of a message the operator wrote at `written` (by default
+    just then)."""
+    event = Event(
+        "sent",
+        key,
+        fields.pop("conversation", "dm:x"),
+        sent_at=millis(written or delivered),
+        **fields,
+    )
+    history.apply(event, delivered)
+
+
+def test_the_operators_messages_are_kept_as_where_and_when_for_the_same_time_as_others(
+    history: History,
+) -> None:
+    sent(history, "a", NOW, conversation="dm:a")
+    sent(history, "c", NOW, conversation="dm:c", expires_in=timedelta(hours=1))
+    sent(history, "a", NOW + timedelta(minutes=10), conversation="dm:other")  # delivered twice
+
+    first = history.recent_sent(NOW + timedelta(minutes=30))
+    sent(history, "b", NOW + timedelta(days=29), conversation="group:g")
+
+    assert first == [("a", "dm:a", int(NOW.timestamp())), ("c", "dm:c", int(NOW.timestamp()))]
+    assert [row[0] for row in history.recent_sent(NOW + timedelta(days=29, hours=1))] == ["b", "a"]
+    assert [row[0] for row in history.recent_sent(NOW + timedelta(days=30, seconds=1))] == ["b"]
+    assert history.recent_sent(NOW + timedelta(days=60)) == []
+    assert history.recent(NOW) == []  # a message of the operator is never one of the received
+
+
+def test_a_message_of_the_operator_is_dated_when_it_was_written_not_when_it_arrived(
+    history: History,
+) -> None:
+    # Delivered an hour late (the phone was offline), it was written before what came in between.
+    sent(history, "late", NOW + timedelta(hours=1), written=NOW - timedelta(hours=1))
+    # A timestamp ahead of the bridge's own clock is not believed beyond the moment it arrived.
+    sent(history, "ahead", NOW, written=NOW + timedelta(days=3))
+    # One written before the window, however late it comes, is not kept.
+    sent(history, "ancient", NOW, written=NOW - timedelta(days=31))
+    # A disappearing message counts from when it was written.
+    sent(history, "gone", NOW, written=NOW - timedelta(hours=2), expires_in=timedelta(hours=1))
+
+    rows = history.recent_sent(NOW + timedelta(hours=1))
+
+    assert [(key, when) for key, _, when in rows] == [
+        ("ahead", int(NOW.timestamp())),
+        ("late", int((NOW - timedelta(hours=1)).timestamp())),
+    ]
+
+
+def test_a_message_of_the_operator_leaves_no_text_in_the_history_file(
+    history: History, tmp_path: Path
+) -> None:
+    columns = {
+        row[1]
+        for row in sqlite3.connect(tmp_path / "data" / "history.db").execute(
+            "pragma table_info(sent)"
+        )
+    }
+
+    assert columns == {"key", "conversation", "sent", "expires"}
+
+
+def test_the_history_holds_gaps_where_the_bridge_was_not_listening(history: History) -> None:
+    history.cover(NOW - timedelta(days=2), NOW - timedelta(days=1))
+    history.cover(NOW - timedelta(hours=5), NOW)
+
+    gaps = history.gaps(NOW)
+
+    # Before it first listened, and while it was not; each gap runs on by the catch-up time in
+    # which what queued while it was away arrives, dated then.
+    assert gaps == [
+        (NOW - timedelta(days=30), NOW - timedelta(days=2) + signal_bridge.CATCH_UP),
+        (NOW - timedelta(days=1), NOW - timedelta(hours=5) + signal_bridge.CATCH_UP),
+    ]
+
+
+def test_a_bridge_that_has_never_listened_has_one_gap_over_the_whole_window(
+    history: History,
+) -> None:
+    assert history.gaps(NOW) == [(NOW - timedelta(days=30), NOW)]
+
+
+def test_coverage_that_touches_or_overlaps_is_one_span_and_old_coverage_expires(
+    history: History,
+) -> None:
+    history.cover(NOW - timedelta(hours=3), NOW - timedelta(hours=2))
+    history.cover(NOW - timedelta(hours=2), NOW - timedelta(hours=1))
+    history.cover(NOW - timedelta(hours=1, minutes=30), NOW)
+
+    assert history.gaps(NOW) == [
+        (NOW - timedelta(days=30), NOW - timedelta(hours=3) + signal_bridge.CATCH_UP)
+    ]
+    assert history.gaps(NOW + timedelta(days=31))[0][0] == NOW + timedelta(days=1)
 
 
 def test_the_history_is_closed_to_everyone_but_the_bridge_user(tmp_path: Path) -> None:
@@ -776,7 +938,14 @@ def test_an_empty_history_is_an_empty_document_not_an_error(tmp_path: Path) -> N
     with running_bridge(tmp_path) as bridge:
         status, body = bridge.get()
 
-    assert status == 200 and json.loads(body) == {"account": ACCOUNT, "conversations": []}
+    # No messages, and the document still says that it delivers the operator's own: but it has
+    # not been listening for longer than it takes to start, so it vouches for none of the window.
+    assert status == 200 and json.loads(body) == {
+        "account": ACCOUNT,
+        "outgoing_included": True,
+        "outgoing_gaps": [{"from": "2025-12-11T12:00:00Z", "to": "2026-01-10T12:00:00Z"}],
+        "conversations": [],
+    }
 
 
 def test_the_window_moves_with_the_clock(tmp_path: Path) -> None:
@@ -845,6 +1014,130 @@ def test_a_message_that_could_not_be_kept_is_reported_for_as_long_as_it_would_ha
     answer_probe(bridge, result=[])
 
     assert json.loads(bridge.answer()[1])["conversations"] == []
+
+
+# --- where the operator's messages cannot be vouched for ----------------------------------------
+
+
+class Ticking(Clock):
+    """A clock that has moved on a little every time it is read, as a real one has."""
+
+    def __call__(self) -> datetime:
+        reading = self.now
+        self.now += timedelta(seconds=0.7)
+        return reading
+
+
+def gaps_of(body: bytes) -> list[tuple[str, str]]:
+    return [(gap["from"], gap["to"]) for gap in json.loads(body)["outgoing_gaps"]]
+
+
+def test_a_bridge_that_is_listening_has_no_gap_at_the_end_whatever_the_clock_does_in_between(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    clock = Ticking()
+    bridge = probed_bridge(tmp_path, history, clock)
+    answer_probe(bridge, result=[])
+    history.cover(NOW - timedelta(hours=3), NOW)
+    for _ in range(3):
+        bridge.heartbeat()
+
+    status, body = bridge.answer()
+
+    # Only the time before it was first listening: nothing after the last note, however many
+    # fractions of a second the clock has gone on since, or `no` would never be said.
+    assert status == 200 and len(gaps_of(body)) == 1
+    assert gaps_of(body)[0][1] < "2026-01-10T09:30:00Z"
+
+
+def test_a_message_of_the_operator_that_cannot_be_placed_is_lost_and_puts_the_window_in_doubt(
+    tmp_path: Path,
+) -> None:
+    clock = Clock()
+    bridge = probed_bridge(tmp_path, clock=clock)
+    answer_probe(bridge, result=[])
+    bridge.heartbeat()
+
+    bridge.ingest(notification(sync({}, 5)))  # to nobody it can name
+    status, body = bridge.answer()
+
+    assert status == 200 and missing_messages(body) == 1
+    assert gaps_of(body)[-1] == ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z")
+
+
+def test_a_message_that_was_lost_is_remembered_across_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+    failing_once(history, monkeypatch)
+    bridge.ingest(notification(message(DAVE, 1, "lost words")))
+    monkeypatch.undo()
+
+    restarted = Bridge(
+        ACCOUNT,
+        tmp_path / "data" / "signal-cli",
+        History(tmp_path / "data" / "history.db"),
+        Clock(),
+    )
+    restarted.running = True
+    answer_probe(restarted, result=[])
+    status, body = restarted.answer()
+
+    assert status == 200 and gaps_of(body)[-1][1] == "2026-01-10T12:00:00Z"
+
+
+def test_a_message_of_the_operator_that_did_not_fit_the_document_puts_what_came_before_in_doubt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    clock = Clock()
+    bridge = probed_bridge(tmp_path, history, clock)
+    answer_probe(bridge, result=[])
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    sent(history, "old", NOW - timedelta(hours=2), conversation="dm:a")
+    history.apply(Event("add", "k", "dm:a", DAVE, "hello"), NOW - timedelta(hours=1))
+    monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", 110)  # room for the newer one only
+
+    status, body = bridge.answer()
+
+    assert status == 200 and missing_messages(body) == 1
+    assert (
+        "2025-12-11T12:00:00Z",
+        "2026-01-10T10:00:00Z",
+    ) in gaps_of(body)
+
+
+def test_the_gaps_of_a_bridge_that_flaps_are_capped_with_the_older_ones_as_one(
+    history: History,
+) -> None:
+    for number in range(signal_bridge.MAX_GAPS * 2):
+        start = NOW - timedelta(days=20) + timedelta(hours=number)
+        history.cover(start, start + timedelta(minutes=5))
+
+    gaps = history.gaps(NOW)
+
+    assert len(gaps) == signal_bridge.MAX_GAPS
+    assert gaps[0][0] == NOW - timedelta(days=30)
+    assert gaps[-1][1] == NOW
+
+
+def test_a_history_from_before_messages_were_dated_by_when_they_were_written_is_converted(
+    tmp_path: Path,
+) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    with closing(sqlite3.connect(path)) as database:
+        database.execute(
+            "create table sent (key text primary key, conversation text not null,"
+            " received integer not null, expires integer not null)"
+        )
+        database.execute("insert into sent values ('a', 'dm:a', ?, ?)", (int(NOW.timestamp()),) * 2)
+        database.commit()
+
+    history = History(path)
+
+    assert [row[0] for row in history.recent_sent(NOW - timedelta(minutes=1))] == ["a"]
 
 
 @pytest.mark.parametrize("line", ["[" * 200_000, "not json at all", "\x00\ud800 {", "123", "[]"])

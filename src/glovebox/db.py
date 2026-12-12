@@ -81,6 +81,18 @@ create table if not exists items (
     invalid_fields text
 );
 create index if not exists items_by_received on items (received desc, item_handle);
+create table if not exists outgoing (
+    account_handle text not null,
+    thread_handle text not null,
+    sent text not null,
+    primary key (account_handle, thread_handle, sent)
+) without rowid;
+create table if not exists outgoing_gaps (
+    account_handle text not null,
+    gap_start text not null,
+    gap_end text not null
+);
+create index if not exists outgoing_gaps_by_account on outgoing_gaps (account_handle, gap_end);
 create table if not exists events (
     event_handle text primary key,
     account_handle text not null,
@@ -96,7 +108,8 @@ create table if not exists sync_state (
     status text not null,
     last_sync text not null,
     skipped integer not null default 0,
-    coverage_end text not null default ''
+    coverage_end text not null default '',
+    outgoing_covered integer not null default 0
 );
 """
 
@@ -132,6 +145,11 @@ def prepare(path: Path) -> None:
         if "coverage_end" not in columns:
             database.execute(
                 "alter table sync_state add column coverage_end text not null default ''"
+            )
+        # A database from before `answered`: no account has delivered outgoing messages yet.
+        if "outgoing_covered" not in columns:
+            database.execute(
+                "alter table sync_state add column outgoing_covered integer not null default 0"
             )
 
 

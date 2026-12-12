@@ -722,6 +722,7 @@ async def test_inputs_are_closed_and_there_is_no_text_or_semantic_query(
                 "item_kind",
                 "urgency",
                 "classification_status",
+                "answered",
             }
             assert set(tools[COUNT_TOOL].input_schema["properties"]) == filters
             assert set(tools[LIST_TOOL].input_schema["properties"]) == filters | {
@@ -751,6 +752,7 @@ async def test_inputs_are_closed_and_there_is_no_text_or_semantic_query(
             bad_values: dict[str, list[object]] = {
                 "read_status": ["READ", "seen", "", 1, True, ["read"], {"is": "read"}],
                 "has_attachments": ["yes", "true", 1, 0, [True], {}],
+                "answered": ["YES", "maybe", "replied", "", 1, True, ["yes"], {"is": "yes"}],
                 "sender_handle": [
                     "",
                     "a" * 23,

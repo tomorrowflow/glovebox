@@ -78,6 +78,18 @@ CREDENTIALS_REQUIRED: frozenset[str] = frozenset(
 HTTP_SCHEMES = ("http", "https")
 IMAP_SCHEMES = ("imap", "imaps")
 
+# The keys of the messenger document that carry the operator's own messages: a message with
+# `from_me: true` is one (it is never an item), and `outgoing_included: true` at the top says
+# the source delivers them, which is what lets an item be `answered` `no` and not `unknown`.
+# `outgoing_gaps` lists the spans (`from`, `to`) in which it cannot vouch for having all of them:
+# an item whose later time is in a gap is `unknown` unless a message shows it answered.
+FROM_ME: Final = "from_me"
+OUTGOING_INCLUDED: Final = "outgoing_included"
+OUTGOING_GAPS: Final = "outgoing_gaps"
+# More gaps than this are no list worth reading: the whole window is then one gap. The Signal
+# bridge names at most half as many (`signal_bridge.MAX_GAPS`), so its own list is always read.
+MAX_OUTGOING_GAPS = 100
+
 MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
 FETCH_TIMEOUT_SECONDS = 10
 MAX_TEXT_CHARS = 16_000  # what the classifier is shown of one item; the rest is cut off
@@ -117,6 +129,27 @@ class SourceItem:
 
 
 @dataclass(frozen=True)
+class SourceOutgoing:
+    """One message of the operator, as the gate keeps it: where and when, never what. Only
+    `answered` is derived from it; it is never an item."""
+
+    thread_key: str  # the same key the thread of an incoming item has
+    sent: datetime  # UTC; the store keeps the minute
+
+
+@dataclass(frozen=True)
+class SourceGap:
+    """A span in which the source cannot vouch for having every message of the operator. An end
+    that is None is the end of the window, a start that is None its start."""
+
+    start: datetime | None
+    end: datetime | None
+
+
+WHOLE_WINDOW = SourceGap(None, None)
+
+
+@dataclass(frozen=True)
 class SourceMailbox:
     account_key: str
     items: list[SourceItem]
@@ -124,6 +157,13 @@ class SourceMailbox:
     # Items the gate already holds and the source did not hand over again, by upstream ID: only
     # their read status, as the source has it now.
     refreshed: dict[str, ReadStatus] = field(default_factory=dict)
+    # The operator's own messages of the window. None: the source does not deliver them, so
+    # nothing can be said of whether an item was answered (`unknown`), which is not the same as
+    # an empty list (`no`, for every item).
+    outgoing: list[SourceOutgoing] | None = None
+    # Where those messages are known to be incomplete (a bridge that was not listening, a row
+    # that could not be read, a cap): there an item with no message after it is not `no`.
+    outgoing_gaps: list[SourceGap] = field(default_factory=list)
 
 
 class SourceIncomplete(SourceError):
@@ -317,16 +357,28 @@ def store_item(
 
 
 def store_mailbox(
-    account_key: str, candidates: Iterable[SourceItem | None], skipped: int
+    account_key: str,
+    candidates: Iterable[SourceItem | None],
+    skipped: int,
+    sent: Iterable[SourceOutgoing],
+    sent_gap_end: datetime | None,
 ) -> SourceMailbox:
-    """The items of a local store, the first of any repeated ID kept; a None is counted."""
+    """The items of a local store, the first of any repeated ID kept; a None is counted. `sent`
+    is every message of the operator the store holds: a local store always delivers them, except
+    those it could not place or fit, which leave the window up to `sent_gap_end` in doubt."""
     items: dict[str, SourceItem] = {}
     for item in candidates:
         if item is None:
             skipped += 1
         else:
             items.setdefault(item.upstream_id, item)
-    return SourceMailbox(account_key=account_key, items=list(items.values()), skipped=skipped)
+    return SourceMailbox(
+        account_key=account_key,
+        items=list(items.values()),
+        skipped=skipped,
+        outgoing=list(dict.fromkeys(sent)),
+        outgoing_gaps=[] if sent_gap_end is None else [SourceGap(None, sent_gap_end)],
+    )
 
 
 class LocalOrBridgeSource(FixtureSource, ABC):
@@ -396,6 +448,8 @@ class WhatsAppSource(LocalOrBridgeSource):
                 for message in found.messages
             ),
             found.skipped,
+            [SourceOutgoing(sent.chat, sent.sent) for sent in found.sent],
+            found.sent_gap_end,
         )
 
 
@@ -429,6 +483,8 @@ class IMessageSource(LocalOrBridgeSource):
                 for message in found.messages
             ),
             found.skipped,
+            [SourceOutgoing(sent.chat, sent.sent) for sent in found.sent],
+            found.sent_gap_end,
         )
 
 
@@ -533,22 +589,71 @@ def parse_conversations(document: object) -> SourceMailbox:
     if not isinstance(account, str) or not account or not isinstance(conversations, list):
         raise SourceError
     items: dict[str, SourceItem] = {}
+    own: dict[SourceOutgoing, None] = {}
+    unplaced = False
     skipped = 0
     for conversation in conversations:
         key = conversation.get("id") if isinstance(conversation, Mapping) else None
         messages = conversation.get("messages") if isinstance(conversation, Mapping) else None
         if not isinstance(key, str) or not key or not isinstance(messages, list):
-            # What a conversation held cannot be told, so it counts for what it declared.
+            # What a conversation held cannot be told, so it counts for what it declared, and
+            # some of it may have been the operator's.
             skipped += len(messages) if isinstance(messages, list) else 1
+            unplaced = True
             continue
         repeats: dict[tuple[object, object], int] = {}
         for message in messages:
-            item = parse_chat_message(key, message, repeats)
-            if item is None:
+            direction = message.get(FROM_ME, False) if isinstance(message, Mapping) else False
+            if direction is False:
+                item = parse_chat_message(key, message, repeats)
+                if item is None:
+                    skipped += 1
+                    # One that names a sender other than the operator was not theirs; one that
+                    # names none (an empty placeholder, a value that is no message) may have been.
+                    if (
+                        not isinstance(message, Mapping)
+                        or chat_sender_key_of(message.get("from")) is None
+                    ):
+                        unplaced = True
+                elif item.upstream_id not in items:
+                    items[item.upstream_id] = item
+                continue
+            # The operator's own message: only where and when. A flag that is not a real
+            # boolean does not establish that the message was received, so it is skipped.
+            # It may have answered an item, so the window is then in doubt.
+            sent = parse_received(message.get("sent")) if direction is True else None
+            if sent is None:
                 skipped += 1
-            elif item.upstream_id not in items:
-                items[item.upstream_id] = item
-    return SourceMailbox(account_key=account, items=list(items.values()), skipped=skipped)
+                unplaced = True
+            else:
+                own[SourceOutgoing(key, sent)] = None
+    included = document.get(OUTGOING_INCLUDED) is True
+    gaps = parse_gaps(document.get(OUTGOING_GAPS)) if included else []
+    return SourceMailbox(
+        account_key=account,
+        items=list(items.values()),
+        skipped=skipped,
+        outgoing=list(own) if included else None,
+        outgoing_gaps=[*gaps, WHOLE_WINDOW] if unplaced else gaps,
+    )
+
+
+def parse_gaps(value: object) -> list[SourceGap]:
+    """The gaps a document names. A list that is not one, has too many entries or holds one that
+    cannot be read is not trusted to name where the messages are missing: the whole window is then
+    in doubt."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_OUTGOING_GAPS:
+        return [WHOLE_WINDOW]
+    gaps: list[SourceGap] = []
+    for entry in value:
+        start = parse_received(entry.get("from")) if isinstance(entry, Mapping) else None
+        end = parse_received(entry.get("to")) if isinstance(entry, Mapping) else None
+        if start is None or end is None:
+            return [WHOLE_WINDOW]
+        gaps.append(SourceGap(start, end))
+    return gaps
 
 
 def parse_chat_message(
