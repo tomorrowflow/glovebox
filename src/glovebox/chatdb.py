@@ -29,7 +29,9 @@ APPLE_EPOCH = datetime(2001, 1, 1, tzinfo=UTC)
 # seconds. No date in seconds reaches this for several thousand years.
 NANOSECOND_DATES = 100_000_000_000
 # The most messages one read returns. A window holding more is cut to the newest, and the
-# rest is reported as skipped, so that the account is `incomplete`, not `current`.
+# rest is reported as skipped, so that the account is `incomplete`, not `current`. Newest is
+# by the date in seconds (`SECONDS_OF_DATE`): a database can hold both units, and the raw
+# numbers of nanoseconds would all sort before any date in seconds.
 MAX_MESSAGES = 50_000
 BUSY_TIMEOUT_SECONDS = 5
 # Reactions (tapbacks) are messages of these types; they are not messages to triage.
@@ -59,7 +61,7 @@ where coalesce(m.is_from_me, 0) = 0
   {{recently_deleted}}
   and {SECONDS_OF_DATE} >= ?
   and {SECONDS_OF_DATE} < ?
-order by m.date desc
+order by {SECONDS_OF_DATE} desc
 limit ?
 """
 # The operator's own messages, by the same rules, but only where and when: the conversation's guid
@@ -80,7 +82,7 @@ where m.is_from_me = 1
   {{recently_deleted}}
   and {SECONDS_OF_DATE} >= ?
   and {SECONDS_OF_DATE} < ?
-order by m.date desc
+order by {SECONDS_OF_DATE} desc
 limit ?
 """
 RECENTLY_DELETED_TABLE = "chat_recoverable_message_join"

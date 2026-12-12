@@ -510,6 +510,58 @@ def test_the_imessage_reader_puts_what_it_could_not_fit_in_doubt(
     assert found.skipped == 1
 
 
+def store_in_seconds(db: MessagesDb, guid: str) -> None:
+    """Rewrite one message's date as older macOS stored it, in seconds and not nanoseconds."""
+    with closing(sqlite3.connect(db.path, isolation_level=None)) as database:
+        database.execute(
+            "update message set date = date / 1000000000 where guid = ?",
+            (guid,),
+        )
+
+
+def test_the_imessage_cap_keeps_the_newest_whichever_unit_a_date_is_in(
+    messages_db: MessagesDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for index, hour in enumerate((8, 9, 10)):
+        messages_db.receive(
+            f"o{index}",
+            OPERATOR_ID,
+            f"2026-01-05T{hour:02d}:30:00Z",
+            chat=f"chat{index}",
+            sent_by_me=True,
+        )
+        messages_db.receive(f"i{index}", BOB, f"2026-01-05T{hour:02d}:00:00Z", chat=f"chat{index}")
+    # The newest of each kind is in seconds, the older ones in nanoseconds: a raw date puts the
+    # nanoseconds first, however old they are.
+    store_in_seconds(messages_db, "o2")
+    store_in_seconds(messages_db, "i2")
+    monkeypatch.setattr(chatdb, "MAX_MESSAGES", 2)
+
+    found = chatdb.read_messages(messages_db.path, SINCE, now=NOW_TIME, max_silence=None)
+
+    assert [message.sent.hour for message in found.sent] == [10, 9]
+    assert [message.received.hour for message in found.messages] == [10, 9]
+    assert found.sent_gap_end == datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
+
+
+@pytest.mark.anyio
+async def test_a_reply_dated_in_seconds_answers_an_item_dated_in_nanoseconds(
+    start_gate: GateStarter, messages_db: MessagesDb
+) -> None:
+    messages_db.receive("i1", BOB, "2026-01-05T10:00:00Z", chat="iMessage;-;bob")
+    messages_db.receive(
+        "o1", OPERATOR_ID, "2026-01-05T10:30:00Z", chat="iMessage;-;bob", sent_by_me=True
+    )
+    store_in_seconds(messages_db, "o1")
+    with start_gate(
+        accounts={"chat": messages_db.path}, kinds={"chat": IMESSAGE}, extra_env=NO_SILENCE
+    ) as gate:
+        async with agent_client(gate) as client:
+            listing = await call(client, LIST_TOOL)
+
+    assert [item["answered"] for item in served(listing)] == ["yes"]
+
+
 def test_the_whatsapp_reader_puts_what_it_could_not_fit_in_doubt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
