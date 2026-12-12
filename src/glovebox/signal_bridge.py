@@ -299,12 +299,11 @@ class History:
         """Note that the bridge was listening from `start` to `end`, joining any span it touches."""
         first, last = int(start.timestamp()), int(end.timestamp())
         with self._lock:
-            touching = self._db.execute(
-                "select min(start), max(end) from coverage where start <= ? and end >= ?",
-                (last, first),
+            first, last = self._db.execute(
+                "select min(coalesce(min(start), ?), ?), max(coalesce(max(end), ?), ?)"
+                " from coverage where start <= ? and end >= ?",
+                (first, first, last, last, last, first),
             ).fetchone()
-            first = min(first, touching[0] if touching[0] is not None else first)
-            last = max(last, touching[1] if touching[1] is not None else last)
             self._db.execute("delete from coverage where start <= ? and end >= ?", (last, first))
             self._db.execute("insert into coverage values (?, ?)", (first, last))
 

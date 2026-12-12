@@ -775,8 +775,8 @@ def _gap_minutes(gaps: Sequence[SourceGap], first: str, last: str) -> list[tuple
     the window's own, and a gap with nothing of the window left is none."""
     cut = [
         (
-            max(first, first if gap.start is None else minute(gap.start)),
-            min(last, last if gap.end is None else minute(gap.end)),
+            first if gap.start is None else max(first, minute(gap.start)),
+            last if gap.end is None else min(last, minute(gap.end)),
         )
         for gap in gaps
     ]
