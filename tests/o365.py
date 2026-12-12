@@ -108,6 +108,11 @@ class Microsoft:
     def graph_requests(self) -> list[Seen]:
         return [seen for seen in self.requests if seen.path.startswith("/v1.0/")]
 
+    def inbox_requests(self) -> list[Seen]:
+        """The requests for inbox messages, which a gate sends to read and the Sent Items read
+        after each of them is not one of."""
+        return [seen for seen in self.graph_requests() if urlsplit(seen.path).path == GRAPH_PATH]
+
     def token_requests(self) -> list[Seen]:
         return [seen for seen in self.requests if seen.path.endswith("/oauth2/v2.0/token")]
 
