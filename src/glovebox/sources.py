@@ -532,12 +532,14 @@ class ImapMailSource:
         credentials: Secret,
         deadline: timedelta = imapmail.DEFAULT_READ_DEADLINE,
         known: imapmail.KnownKeys = imapmail.no_keys,
+        with_outgoing: bool = True,
     ) -> None:
         self.kind = kind
         self._source = source
         self._credentials = credentials
         self._deadline = deadline
         self._known = known
+        self._with_outgoing = with_outgoing
 
     def fetch(self, since: datetime, now: datetime) -> SourceMailbox:
         try:
@@ -545,7 +547,9 @@ class ImapMailSource:
             if login is None:
                 raise SourceBlocked
             location = imapmail.location_of(self._source)
-            found = imapmail.read_inbox(location, login, since, self._deadline, self._known)
+            found = imapmail.read_inbox(
+                location, login, since, self._deadline, self._known, self._with_outgoing
+            )
         except imapmail.MailboxBlocked:
             raise SourceBlocked from None
         except imapmail.IncompleteRead as incomplete:
@@ -578,7 +582,20 @@ class ImapMailSource:
         refreshed: dict[str, ReadStatus] = {
             key: "read" if read else "unread" for key, read in found.refreshed.items()
         }
-        return SourceMailbox(self.kind, list(items.values()), skipped, refreshed)
+        outgoing = None
+        gaps: list[SourceGap] = []
+        if found.sent is not None:
+            # One entry per thread id a reply names: the thread of the message it answers is
+            # among them (see `imapmail._threads_named`).
+            outgoing = list(
+                dict.fromkeys(
+                    SourceOutgoing(thread, reply.sent)
+                    for reply in found.sent.messages
+                    for thread in reply.threads
+                )
+            )
+            gaps = [WHOLE_WINDOW] if found.sent.unplaced else []
+        return SourceMailbox(self.kind, list(items.values()), skipped, refreshed, outgoing, gaps)
 
 
 def parse_conversations(document: object) -> SourceMailbox:
@@ -825,12 +842,14 @@ def open_source(
     mailbox_read_deadline: timedelta = imapmail.DEFAULT_READ_DEADLINE,
     whatsapp_max_silence: timedelta | None = None,
     known: imapmail.KnownKeys = imapmail.no_keys,
+    with_outgoing: bool = True,
 ) -> ItemSource:
     """The adapter for one account, once its credentials file has passed the mode check.
 
     `imessage_max_silence` is the setting of the iMessage source alone, `whatsapp_max_silence`
     that of the WhatsApp source, and `mailbox_read_deadline` and `known` (the IMAP messages the
-    gate holds) those of the IMAP sources.
+    gate holds) those of the IMAP sources. A mail source reads the operator's replies (the Sent
+    folder, Sent Items) unless `with_outgoing` is false, as it is for a caller that stores none.
     Raises CredentialsError, which carries no detail, if the file cannot be used.
     """
     secret = read_credentials(credentials) if credentials is not None else None
@@ -838,7 +857,7 @@ def open_source(
         if secret is None:
             raise SourceBlocked
         return ImapMailSource(
-            cast(SourceKind, kind), location, secret, mailbox_read_deadline, known
+            cast(SourceKind, kind), location, secret, mailbox_read_deadline, known, with_outgoing
         )
     if kind == "o365_mail":
         if secret is None or credentials is None:
@@ -846,7 +865,7 @@ def open_source(
         # Imported late: MSAL and its HTTP library load only for an account that needs them.
         from glovebox.o365 import O365MailSource
 
-        return O365MailSource(location, credentials, secret)
+        return O365MailSource(location, credentials, secret, with_outgoing)
     adapter = FIXTURE_SOURCES.get(kind)
     if adapter is None:
         raise SourceError
