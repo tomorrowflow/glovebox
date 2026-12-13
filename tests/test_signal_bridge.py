@@ -1241,7 +1241,8 @@ def test_a_message_of_the_operator_that_did_not_fit_the_document_puts_what_came_
     history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
     sent(history, "old", NOW - timedelta(hours=2), conversation="dm:a")
     history.apply(Event("add", "k", "dm:a", DAVE, "hello"), NOW - timedelta(hours=1))
-    monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", 110)  # room for the newer one only
+    monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", 110)  # room for the received one
+    monkeypatch.setattr(signal_bridge, "OUTGOING_BUDGET", 10)  # and none for the operator's
 
     status, body = bridge.answer()
 
@@ -1250,6 +1251,53 @@ def test_a_message_of_the_operator_that_did_not_fit_the_document_puts_what_came_
         "2025-12-11T12:00:00Z",
         "2026-01-10T10:00:00Z",
     ) in gaps_of(body)
+
+
+def served_ids(body: bytes) -> tuple[list[str], list[str]]:
+    """The ids of the received messages and of the operator's own in an answer, as listed."""
+    messages = [m for c in json.loads(body)["conversations"] for m in c["messages"] if m]
+    return (
+        [m["id"] for m in messages if not m.get("from_me")],
+        [m["id"] for m in messages if m.get("from_me")],
+    )
+
+
+def test_a_burst_of_the_operators_text_does_not_displace_a_received_message(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    # Received messages that fill most of the budget, as long as one can be.
+    for index in range(150):
+        text = f"{index:04d}".ljust(MAX_TEXT_CHARS, "r")
+        add(history, f"in-{index}", NOW - timedelta(hours=2, minutes=index), text=text)
+    alone_status, alone = bridge.answer()
+    assert alone_status == 200 and missing_messages(alone) == 0
+
+    # Then a burst of the operator's own long messages, newer than all of them: together with
+    # the received ones they weigh more than the whole budget.
+    for index in range(100):
+        text = f"{index:04d}".ljust(MAX_TEXT_CHARS, "o")
+        sent(history, f"out-{index}", NOW - timedelta(minutes=index + 1), text=text)
+    status, burst = bridge.answer()
+
+    assert status == 200
+    # What was received is served as before, whatever the operator wrote meanwhile.
+    assert served_ids(burst)[0] == served_ids(alone)[0]
+    # The answer stays bounded, and some of what the operator wrote is in it.
+    kept = served_ids(burst)[1]
+    assert 0 < len(kept) < 100
+    assert len(burst) < 4 * 1024 * 1024
+    # The rest is not silently dropped: one missing message makes the account incomplete, and
+    # nothing before the newest one left out is vouched for.
+    assert missing_messages(burst) == 1
+    newest_left_out = NOW - timedelta(minutes=len(kept) + 1)
+    assert (
+        "2025-12-11T12:00:00Z",
+        newest_left_out.strftime("%Y-%m-%dT%H:%M:00Z"),
+    ) in gaps_of(burst)
 
 
 def test_the_gaps_of_a_bridge_that_flaps_are_capped_with_the_older_ones_as_one(

@@ -47,8 +47,13 @@ from glovebox.sources import (
 
 WINDOW: Final = timedelta(days=30)
 # What one answer may weigh: the gate refuses a document over 4 MiB. Messages beyond it are
-# sent as empty objects, which the gate counts as missing (`incomplete`).
+# sent as empty objects, which the gate counts as missing (`incomplete`). The received messages
+# have DOCUMENT_BUDGET to themselves, as they had before the operator's own text was served, and
+# the operator's own messages a budget of their own on top of it, so that a burst of them (a
+# message may carry 16,000 characters of text) never displaces a received one; the two together
+# stay under the gate's limit.
 DOCUMENT_BUDGET: Final = 3 * 1024 * 1024
+OUTGOING_BUDGET: Final = 512 * 1024
 DEFAULT_PORT: Final = 9205
 RESTART_DELAY_SECONDS: Final = 5.0
 TICK_SECONDS: Final = 0.1
@@ -381,6 +386,22 @@ def _minute(epoch_seconds: int) -> str:
     return _spell(datetime.fromtimestamp(epoch_seconds, UTC))
 
 
+Entry = tuple[int, str, dict[str, object]]  # received (epoch seconds), conversation, message
+
+
+def _fit(entries: Sequence[Entry], budget: int) -> tuple[list[Entry], list[Entry]]:
+    """The entries, newest first, that fit in `budget` bytes of JSON, and the rest: once one does
+    not fit, no older one is kept either, so that what is dropped is a span ending in the past."""
+    spent = 0
+    kept: list[Entry] = []
+    for index, entry in enumerate(entries):
+        spent += len(json.dumps(entry[2]))
+        if spent > budget:
+            return kept, list(entries[index:])
+        kept.append(entry)
+    return kept, []
+
+
 class Bridge:
     """The history, the session state, and the document the gate reads."""
 
@@ -544,7 +565,7 @@ class Bridge:
         if not self.running or not self.verified():
             return 503, b""
         now = self.heartbeat()  # the one moment the document is made as of
-        entries: list[tuple[int, str, dict[str, object]]] = []
+        received_entries: list[tuple[int, str, dict[str, object]]] = []
         for key, conversation, sender, received, has_media, text in self._history.recent(now):
             message: dict[str, object] = {
                 "id": key,
@@ -554,11 +575,11 @@ class Bridge:
             }
             if has_media:
                 message["media"] = [{}]
-            entries.append((received, conversation, message))
+            received_entries.append((received, conversation, message))
         # The operator's own messages: where, when and the text for the classifier, and no
         # `from`. One per conversation, minute and text is all the gate can use (it tells two
-        # texts of one minute apart, and a message with none counts once), and keeps a chatty
-        # operator from crowding received messages out of the document's budget.
+        # texts of one minute apart, and a message with none counts once).
+        own_entries: list[tuple[int, str, dict[str, object]]] = []
         seen: set[tuple[str, str, str]] = set()
         for key, conversation, received, text in self._history.recent_sent(now):
             minute = _minute(received)
@@ -567,25 +588,23 @@ class Bridge:
                 outgoing: dict[str, object] = {"id": key, FROM_ME: True, "sent": minute}
                 if text:
                     outgoing["text"] = text
-                entries.append((received, conversation, outgoing))
-        entries.sort(key=lambda entry: entry[0], reverse=True)  # newest first, as the budget wants
+                own_entries.append((received, conversation, outgoing))
+        kept, dropped = _fit(received_entries, DOCUMENT_BUDGET)
+        kept_own, dropped_own = _fit(own_entries, OUTGOING_BUDGET)
+        entries = sorted([*kept, *kept_own], key=lambda entry: entry[0], reverse=True)
         conversations: dict[str, list[dict[str, object]]] = {}
-        spent = 0
-        missing = self._missed_messages()
-        # Up to when the operator's messages cannot be vouched for, besides the gaps of the
-        # history: one that did not fit the document (the older ones with it, as they come
-        # newest first), and the time of a notification the bridge dropped, which may have been
-        # one of theirs.
+        for _, conversation, message in entries:
+            conversations.setdefault(conversation, []).append(message)
+        # Every received message that did not fit is a missing one. The operator's own that did
+        # not fit are one more however many they are, which bounds the answer, and what is known
+        # of theirs ends where the newest of them begins: up to there, besides the gaps of the
+        # history and the time of a notification the bridge dropped (which may have been one of
+        # theirs), the document cannot vouch for them.
+        missing = self._missed_messages() + len(dropped) + bool(dropped_own)
         unsure_until = self._last_miss()
-        for received, conversation, message in entries:
-            spent += len(json.dumps(message))
-            if spent > DOCUMENT_BUDGET:
-                missing += 1
-                if message.get(FROM_ME):
-                    when = datetime.fromtimestamp(received, UTC)
-                    unsure_until = max(unsure_until or when, when)
-            else:
-                conversations.setdefault(conversation, []).append(message)
+        if dropped_own:
+            when = datetime.fromtimestamp(dropped_own[0][0], UTC)
+            unsure_until = max(unsure_until or when, when)
         listed: list[dict[str, object]] = [
             {"id": conversation, "messages": list(reversed(messages))}
             for conversation, messages in conversations.items()
