@@ -593,12 +593,13 @@ class Bridge:
         missed = self._missed_messages() + len(dropped)
         last_miss = self._last_miss()
 
-        def render(own_kept: int) -> bytes:
+        def render(own_kept: int | None) -> bytes:
             """The document with the newest `own_kept` messages of the operator. The ones left out
             are one missing message however many, and the document cannot vouch for the operator's
-            messages up to the newest of them."""
+            messages up to the newest of them. With None it does not deliver any of them, which
+            costs nothing to say: the gate then knows nothing of what the operator wrote."""
             entries = sorted(
-                [*kept, *own_entries[:own_kept]], key=lambda entry: entry[0], reverse=True
+                [*kept, *own_entries[: own_kept or 0]], key=lambda entry: entry[0], reverse=True
             )
             conversations: dict[str, list[dict[str, object]]] = {}
             for _, conversation, message in entries:
@@ -607,24 +608,24 @@ class Bridge:
                 {"id": conversation, "messages": list(reversed(messages))}
                 for conversation, messages in conversations.items()
             ]
-            omitted = own_entries[own_kept:]
+            omitted = own_entries[own_kept or 0 :] if own_kept is not None else []
             missing = missed + (1 if omitted else 0)
             if missing:
                 listed.append({"id": "missing", "messages": [{}] * missing})
-            unsure_until = last_miss
-            if omitted:
-                when = datetime.fromtimestamp(omitted[0][0], UTC)
-                unsure_until = max(unsure_until or when, when)
-            spans = [*gaps, (now - WINDOW, unsure_until)] if unsure_until is not None else gaps
-            document = {
-                "account": self.account,
+            document: dict[str, object] = {"account": self.account, "conversations": listed}
+            if own_kept is not None:
+                unsure_until = last_miss
+                if omitted:
+                    when = datetime.fromtimestamp(omitted[0][0], UTC)
+                    unsure_until = max(unsure_until or when, when)
+                spans = [*gaps, (now - WINDOW, unsure_until)] if unsure_until is not None else gaps
                 # The bridge keeps and serves the messages of the operator, which it says; where
                 # it could not have heard them is named, so that no one takes silence there for
                 # none.
-                OUTGOING_INCLUDED: True,
-                OUTGOING_GAPS: [{"from": _spell(start), "to": _spell(end)} for start, end in spans],
-                "conversations": listed,
-            }
+                document[OUTGOING_INCLUDED] = True
+                document[OUTGOING_GAPS] = [
+                    {"from": _spell(start), "to": _spell(end)} for start, end in spans
+                ]
             return json.dumps(document).encode()
 
         # The gate refuses a document over MAX_DOCUMENT_BYTES, so what the received messages
@@ -633,9 +634,14 @@ class Bridge:
         # the notes of omission are the same size, so each message kept adds to it and the size
         # grows with their number; with none omitted the notes are gone and it is tried first.
         # Received messages are never trimmed: a document that they alone push over the limit
-        # was refused before the operator's text was served, and stays so.
+        # was refused before the operator's text was served, and stays so. When they fill it so
+        # that not even the note of an omitted message of the operator fits, the answer says
+        # nothing of the operator's messages (no note, no gaps): every item is then `unknown`
+        # for `answered`, never a `no` that a message left out might have contradicted.
         body = render(len(own_entries))
         if len(body) > MAX_DOCUMENT_BYTES and own_entries:
+            if len(render(0)) > MAX_DOCUMENT_BYTES:
+                return 200, render(None)
             low, high = 0, len(own_entries) - 1
             while low < high:
                 middle = (low + high + 1) // 2

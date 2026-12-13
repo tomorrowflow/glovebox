@@ -27,7 +27,7 @@ import pytest
 
 from glovebox import signal_bridge
 from glovebox.signal_bridge import Bridge, Event, History, parse_envelope, private_directory
-from glovebox.sources import MAX_DOCUMENT_BYTES, MAX_TEXT_CHARS
+from glovebox.sources import MAX_DOCUMENT_BYTES, MAX_TEXT_CHARS, parse_conversations
 from tests.client import LIST_TOOL, agent_client
 from tests.conftest import GateStarter, operator
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
@@ -1239,18 +1239,49 @@ def test_a_message_of_the_operator_that_did_not_fit_the_document_puts_what_came_
     bridge = probed_bridge(tmp_path, history, clock)
     answer_probe(bridge, result=[])
     history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
-    sent(history, "old", NOW - timedelta(hours=2), conversation="dm:a")
+    sent(history, "old", NOW - timedelta(hours=2), conversation="dm:a", text="x" * 300)
     history.apply(Event("add", "k", "dm:a", DAVE, "hello"), NOW - timedelta(hours=1))
     monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", 110)  # room for the received one
-    monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", 1)  # no room for the operator's
+    everything = len(bridge.answer()[1])
+    # One byte short of all of it: the message of the operator goes, and the note of it fits.
+    monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", everything - 1)
 
     status, body = bridge.answer()
 
-    assert status == 200 and missing_messages(body) == 1
+    assert status == 200 and len(body) <= everything - 1
+    assert parse_conversations(json.loads(body)).outgoing == []  # the gate reads it
+    assert missing_messages(body) == 1
     assert (
         "2025-12-11T12:00:00Z",
         "2026-01-10T10:00:00Z",
     ) in gaps_of(body)
+
+
+def test_an_answer_that_the_received_messages_alone_fill_says_nothing_of_the_operators(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    for index in range(3):
+        add(history, f"in-{index}", NOW - timedelta(hours=2, minutes=index), text="hello")
+    status, alone = bridge.answer()
+    assert status == 200
+    # The gate reads that answer and no more: not a byte for a note that a message of the
+    # operator's was left out. Whatever they wrote is told by an answer that does not
+    # say it delivers it, which is smaller than this one and makes every item `unknown`.
+    monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", len(alone))
+    assert parse_conversations(json.loads(alone)).outgoing == []
+    sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will send it")
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= len(alone)
+    assert served_ids(body) == (served_ids(alone)[0], [])
+    mailbox = parse_conversations(json.loads(body))  # the gate can read it
+    assert mailbox.outgoing is None  # so no item is `answered: no` for want of a message
+    assert len(mailbox.items) == 3
 
 
 def served_ids(body: bytes) -> tuple[list[str], list[str]]:
