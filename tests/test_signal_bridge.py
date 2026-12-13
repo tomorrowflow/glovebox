@@ -1242,7 +1242,7 @@ def test_a_message_of_the_operator_that_did_not_fit_the_document_puts_what_came_
     sent(history, "old", NOW - timedelta(hours=2), conversation="dm:a")
     history.apply(Event("add", "k", "dm:a", DAVE, "hello"), NOW - timedelta(hours=1))
     monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", 110)  # room for the received one
-    monkeypatch.setattr(signal_bridge, "OUTGOING_BUDGET", 10)  # and none for the operator's
+    monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", 1)  # and none for the operator's
 
     status, body = bridge.answer()
 
@@ -1262,9 +1262,15 @@ def served_ids(body: bytes) -> tuple[list[str], list[str]]:
     )
 
 
+@pytest.mark.parametrize("distinct", [False, True], ids=["one conversation", "a conversation each"])
 def test_a_burst_of_the_operators_text_does_not_displace_a_received_message(
-    tmp_path: Path,
+    tmp_path: Path, distinct: bool
 ) -> None:
+    def where(kind: str, index: int) -> str:
+        """The conversation of a message: one for all, or one each with a long ID, so that the
+        wrappers around the messages weigh as much as the messages' own budget leaves room for."""
+        return f"group:{kind}{index:04d}".ljust(4000, "g") if distinct else "dm:x"
+
     history = History(private_directory(tmp_path / "data") / "history.db")
     bridge = probed_bridge(tmp_path, history)
     answer_probe(bridge, result=[])
@@ -1272,26 +1278,29 @@ def test_a_burst_of_the_operators_text_does_not_displace_a_received_message(
     # Received messages that fill most of the budget, as long as one can be.
     for index in range(185):
         text = f"{index:04d}".ljust(MAX_TEXT_CHARS, "r")
-        add(history, f"in-{index}", NOW - timedelta(hours=2, minutes=index), text=text)
+        when = NOW - timedelta(hours=2, minutes=index)
+        add(history, f"in-{index}", when, text=text, conversation=where("in", index))
     alone_status, alone = bridge.answer()
     assert alone_status == 200 and missing_messages(alone) == 0
+    assert len(alone) <= MAX_DOCUMENT_BYTES  # the gate can read it
 
     # Then a burst of the operator's own long messages, newer than all of them: together with
-    # the received ones they weigh more than the whole budget.
+    # the received ones they weigh more than the gate accepts.
     for index in range(100):
         text = f"{index:04d}".ljust(MAX_TEXT_CHARS, "o")
-        sent(history, f"out-{index}", NOW - timedelta(minutes=index + 1), text=text)
+        when = NOW - timedelta(minutes=index + 1)
+        sent(history, f"out-{index}", when, text=text, conversation=where("out", index))
     status, burst = bridge.answer()
 
     assert status == 200
     # What was received is served as before, whatever the operator wrote meanwhile.
     assert served_ids(burst)[0] == served_ids(alone)[0]
-    # The answer stays under what the gate accepts with both budgets in use, and some of what
-    # the operator wrote is in it.
+    # The whole answer, wrappers and envelope included, is one the gate accepts, and some of
+    # what the operator wrote is in it.
     kept = served_ids(burst)[1]
     assert 0 < len(kept) < 100
     assert len(alone) > signal_bridge.DOCUMENT_BUDGET * 0.9
-    assert len(burst) < MAX_DOCUMENT_BYTES
+    assert len(burst) <= MAX_DOCUMENT_BYTES
     # The rest is not silently dropped: one missing message makes the account incomplete, and
     # nothing before the newest one left out is vouched for.
     assert missing_messages(burst) == 1

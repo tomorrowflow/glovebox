@@ -39,6 +39,7 @@ from typing import IO, Final, Literal
 from glovebox.credentials import CredentialsError, read_credentials
 from glovebox.sources import (
     FROM_ME,
+    MAX_DOCUMENT_BYTES,
     MAX_TEXT_CHARS,
     OUTGOING_GAPS,
     OUTGOING_INCLUDED,
@@ -46,12 +47,11 @@ from glovebox.sources import (
 )
 
 WINDOW: Final = timedelta(days=30)
-# What one answer may weigh: the gate refuses a document over 4 MiB. Messages beyond it are
-# sent as empty objects, which the gate counts as missing (`incomplete`). The operator's own
-# messages have a budget of their own, so that a burst of them never displaces a received one;
-# the two together stay under the gate's limit (`MAX_DOCUMENT_BYTES`).
+# What the received messages of one answer may weigh: the gate refuses a document over
+# `MAX_DOCUMENT_BYTES`, wrappers and all. Messages beyond it are sent as empty objects, which the
+# gate counts as missing (`incomplete`). The operator's own messages never displace a received
+# one: they get what the received messages leave of the whole document.
 DOCUMENT_BUDGET: Final = 3 * 1024 * 1024
-OUTGOING_BUDGET: Final = 512 * 1024
 DEFAULT_PORT: Final = 9205
 RESTART_DELAY_SECONDS: Final = 5.0
 TICK_SECONDS: Final = 0.1
@@ -589,39 +589,62 @@ class Bridge:
                     outgoing["text"] = text
                 own_entries.append((received, conversation, outgoing))
         kept, dropped = _fit(received_entries, DOCUMENT_BUDGET)
-        kept_own, dropped_own = _fit(own_entries, OUTGOING_BUDGET)
-        entries = sorted([*kept, *kept_own], key=lambda entry: entry[0], reverse=True)
-        conversations: dict[str, list[dict[str, object]]] = {}
-        for _, conversation, message in entries:
-            conversations.setdefault(conversation, []).append(message)
-        # Every received message that did not fit is a missing one. The operator's own that did
-        # not fit are one more however many they are, which bounds the answer, and what is known
-        # of theirs ends where the newest of them begins: up to there, besides the gaps of the
-        # history and the time of a notification the bridge dropped (which may have been one of
-        # theirs), the document cannot vouch for them.
-        missing = self._missed_messages() + len(dropped) + (1 if dropped_own else 0)
-        unsure_until = self._last_miss()
-        if dropped_own:
-            when = datetime.fromtimestamp(dropped_own[0][0], UTC)
-            unsure_until = max(unsure_until or when, when)
-        listed: list[dict[str, object]] = [
-            {"id": conversation, "messages": list(reversed(messages))}
-            for conversation, messages in conversations.items()
-        ]
-        if missing:
-            listed.append({"id": "missing", "messages": [{}] * missing})
         gaps = self._history.gaps(now)
-        if unsure_until is not None:
-            gaps.append((now - WINDOW, unsure_until))
-        document = {
-            "account": self.account,
-            # The bridge keeps and serves the messages of the operator, which it says; where it
-            # could not have heard them is named, so that no one takes silence there for none.
-            OUTGOING_INCLUDED: True,
-            OUTGOING_GAPS: [{"from": _spell(start), "to": _spell(end)} for start, end in gaps],
-            "conversations": listed,
-        }
-        return 200, json.dumps(document).encode()
+        missed = self._missed_messages() + len(dropped)
+        last_miss = self._last_miss()
+
+        def render(own_kept: int) -> bytes:
+            """The document with the newest `own_kept` messages of the operator. Every received
+            message that did not fit is a missing one. The operator's own that did not fit are
+            one more however many they are, which bounds the answer, and what is known of theirs
+            ends where the newest of them begins: up to there, besides the gaps of the history
+            and the time of a notification the bridge dropped (which may have been one of
+            theirs), the document cannot vouch for them."""
+            entries = sorted(
+                [*kept, *own_entries[:own_kept]], key=lambda entry: entry[0], reverse=True
+            )
+            conversations: dict[str, list[dict[str, object]]] = {}
+            for _, conversation, message in entries:
+                conversations.setdefault(conversation, []).append(message)
+            listed: list[dict[str, object]] = [
+                {"id": conversation, "messages": list(reversed(messages))}
+                for conversation, messages in conversations.items()
+            ]
+            omitted = own_entries[own_kept:]
+            missing = missed + (1 if omitted else 0)
+            if missing:
+                listed.append({"id": "missing", "messages": [{}] * missing})
+            unsure_until = last_miss
+            if omitted:
+                when = datetime.fromtimestamp(omitted[0][0], UTC)
+                unsure_until = max(unsure_until or when, when)
+            spans = [*gaps, (now - WINDOW, unsure_until)] if unsure_until is not None else gaps
+            document = {
+                "account": self.account,
+                # The bridge keeps and serves the messages of the operator, which it says; where
+                # it could not have heard them is named, so that no one takes silence there for
+                # none.
+                OUTGOING_INCLUDED: True,
+                OUTGOING_GAPS: [{"from": _spell(start), "to": _spell(end)} for start, end in spans],
+                "conversations": listed,
+            }
+            return json.dumps(document).encode()
+
+        # The gate refuses a document over MAX_DOCUMENT_BYTES, so what the received messages
+        # leave of it is all the operator's own can have, wrappers and envelope counted: the
+        # newest that fit, found on the size of the whole serialized document (which only grows
+        # with each one, until the last, whose notes of omission are then not needed).
+        body = render(len(own_entries))
+        if len(body) > MAX_DOCUMENT_BYTES and own_entries:
+            low, high = 0, len(own_entries) - 1
+            while low < high:
+                middle = (low + high + 1) // 2
+                if len(render(middle)) <= MAX_DOCUMENT_BYTES:
+                    low = middle
+                else:
+                    high = middle - 1
+            body = render(low)
+        return 200, body
 
 
 def make_server(bridge: Bridge, token: str, host: str, port: int) -> ThreadingHTTPServer:
