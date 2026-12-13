@@ -865,14 +865,13 @@ class Store:
         closed_through = minute(now - timedelta(days=COMMITMENT_OPEN_DAYS))
         now_minute = minute(now)
         marks = ", ".join("?" for _ in accounts)
-        parameters: list[object] = [*accounts, first, last, closed_through] * 2
+        parameters: list[object] = [now_minute, *[*accounts, first, last, closed_through] * 2]
         conditions: list[str] = []
         for condition, value in (
             ("direction = ?", filters.direction),
             ("due >= ?", filters.due_from),
             ("due <= ?", filters.due_to),
-            ("due < ?", now_minute if filters.overdue == "yes" else None),
-            ("due >= ?", now_minute if filters.overdue == "no" else None),
+            ("overdue = ?", filters.overdue),
         ):
             if value is not None:
                 conditions.append(condition)
@@ -880,7 +879,8 @@ class Store:
         with self._reader() as database:
             rows = database.execute(
                 "select direction, account_handle, thread_handle, sender_handle, sender_label,"
-                f" account_label, due from ({_open_commitments(marks)})"
+                " account_label, due, case when due < ? then 'yes' else 'no' end as overdue"
+                f" from ({_open_commitments(marks)})"
                 f" where {' and '.join(conditions) or '1'}"
                 f" order by {COMMITMENT_SORT_ORDERS[order]} limit ? offset ?",
                 (*parameters, limit, offset),
@@ -894,7 +894,7 @@ class Store:
                 "sender_label": row[4],
                 "account_label": row[5],
                 "due": row[6],
-                "overdue": "yes" if row[6] < now_minute else "no",
+                "overdue": row[7],
             }
             for row in rows
         ]

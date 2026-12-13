@@ -194,8 +194,8 @@ class CommitmentRow(BaseModel):
     sender_handle: Handle | None = Field(
         description="Handle of the other side: for `of_me` the sender of the item that asks; "
         "for `by_me` the sender of the latest item in the thread before the promise (the "
-        "earliest after it if none came before). Null for a `by_me` commitment in a thread in "
-        "which nobody has written to the account owner."
+        "earliest after it if none came before), a best guess in a group thread. Null for a "
+        "`by_me` commitment in a thread in which nobody has written to the account owner."
     )
     sender_label: Label | None = Field(description=SENDER_LABEL_TEXT)
     direction: Direction
