@@ -565,7 +565,7 @@ class Bridge:
         if not self.running or not self.verified():
             return 503, b""
         now = self.heartbeat()  # the one moment the document is made as of
-        received_entries: list[tuple[int, str, dict[str, object]]] = []
+        received_entries: list[Entry] = []
         for key, conversation, sender, received, has_media, text in self._history.recent(now):
             message: dict[str, object] = {
                 "id": key,
@@ -579,7 +579,7 @@ class Bridge:
         # The operator's own messages: where, when and the text for the classifier, and no
         # `from`. One per conversation, minute and text is all the gate can use (it tells two
         # texts of one minute apart, and a message with none counts once).
-        own_entries: list[tuple[int, str, dict[str, object]]] = []
+        own_entries: list[Entry] = []
         seen: set[tuple[str, str, str]] = set()
         for key, conversation, received, text in self._history.recent_sent(now):
             minute = _minute(received)
