@@ -596,11 +596,11 @@ class Bridge:
         def render(own_kept: int | None) -> bytes:
             """The document with the newest `own_kept` messages of the operator. The ones left out
             are one missing message however many, and the document cannot vouch for the operator's
-            messages up to the newest of them. With None it does not deliver any of them, which
-            costs nothing to say: the gate then knows nothing of what the operator wrote."""
-            entries = sorted(
-                [*kept, *own_entries[: own_kept or 0]], key=lambda entry: entry[0], reverse=True
-            )
+            messages up to the newest of them. With None it does not say that it delivers any of
+            them: the gate then takes every item as `answered: unknown`."""
+            delivered = [] if own_kept is None else own_entries[:own_kept]
+            omitted = [] if own_kept is None else own_entries[own_kept:]
+            entries = sorted([*kept, *delivered], key=lambda entry: entry[0], reverse=True)
             conversations: dict[str, list[dict[str, object]]] = {}
             for _, conversation, message in entries:
                 conversations.setdefault(conversation, []).append(message)
@@ -608,7 +608,6 @@ class Bridge:
                 {"id": conversation, "messages": list(reversed(messages))}
                 for conversation, messages in conversations.items()
             ]
-            omitted = own_entries[own_kept or 0 :] if own_kept is not None else []
             missing = missed + (1 if omitted else 0)
             if missing:
                 listed.append({"id": "missing", "messages": [{}] * missing})

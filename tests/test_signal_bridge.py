@@ -1249,7 +1249,7 @@ def test_a_message_of_the_operator_that_did_not_fit_the_document_puts_what_came_
     status, body = bridge.answer()
 
     assert status == 200 and len(body) <= everything - 1
-    assert parse_conversations(json.loads(body)).outgoing == []  # the gate reads it
+    assert parse_conversations(json.loads(body)).outgoing == []
     assert missing_messages(body) == 1
     assert (
         "2025-12-11T12:00:00Z",
@@ -1268,9 +1268,8 @@ def test_an_answer_that_the_received_messages_alone_fill_says_nothing_of_the_ope
         add(history, f"in-{index}", NOW - timedelta(hours=2, minutes=index), text="hello")
     status, alone = bridge.answer()
     assert status == 200
-    # The gate reads that answer and no more: not a byte for a note that a message of the
-    # operator's was left out. Whatever they wrote is told by an answer that does not
-    # say it delivers it, which is smaller than this one and makes every item `unknown`.
+    # The limit is exactly what that answer weighs: no byte to spare for the note that a message
+    # of the operator's was left out, so the answer must not claim to deliver them at all.
     monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", len(alone))
     assert parse_conversations(json.loads(alone)).outgoing == []
     sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will send it")
@@ -1279,8 +1278,9 @@ def test_an_answer_that_the_received_messages_alone_fill_says_nothing_of_the_ope
 
     assert status == 200 and len(body) <= len(alone)
     assert served_ids(body) == (served_ids(alone)[0], [])
-    mailbox = parse_conversations(json.loads(body))  # the gate can read it
-    assert mailbox.outgoing is None  # so no item is `answered: no` for want of a message
+    mailbox = parse_conversations(json.loads(body))
+    # None, not an empty list: the gate then has no message to call an item unanswered for.
+    assert mailbox.outgoing is None
     assert len(mailbox.items) == 3
 
 
