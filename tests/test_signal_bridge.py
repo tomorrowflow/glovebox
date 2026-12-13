@@ -27,7 +27,7 @@ import pytest
 
 from glovebox import signal_bridge
 from glovebox.signal_bridge import Bridge, Event, History, parse_envelope, private_directory
-from glovebox.sources import MAX_TEXT_CHARS
+from glovebox.sources import MAX_DOCUMENT_BYTES, MAX_TEXT_CHARS
 from tests.client import LIST_TOOL, agent_client
 from tests.conftest import GateStarter, operator
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
@@ -1270,7 +1270,7 @@ def test_a_burst_of_the_operators_text_does_not_displace_a_received_message(
     answer_probe(bridge, result=[])
     history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
     # Received messages that fill most of the budget, as long as one can be.
-    for index in range(150):
+    for index in range(185):
         text = f"{index:04d}".ljust(MAX_TEXT_CHARS, "r")
         add(history, f"in-{index}", NOW - timedelta(hours=2, minutes=index), text=text)
     alone_status, alone = bridge.answer()
@@ -1286,10 +1286,12 @@ def test_a_burst_of_the_operators_text_does_not_displace_a_received_message(
     assert status == 200
     # What was received is served as before, whatever the operator wrote meanwhile.
     assert served_ids(burst)[0] == served_ids(alone)[0]
-    # The answer stays bounded, and some of what the operator wrote is in it.
+    # The answer stays under what the gate accepts with both budgets in use, and some of what
+    # the operator wrote is in it.
     kept = served_ids(burst)[1]
     assert 0 < len(kept) < 100
-    assert len(burst) < 4 * 1024 * 1024
+    assert len(alone) > signal_bridge.DOCUMENT_BUDGET * 0.9
+    assert len(burst) < MAX_DOCUMENT_BYTES
     # The rest is not silently dropped: one missing message makes the account incomplete, and
     # nothing before the newest one left out is vouched for.
     assert missing_messages(burst) == 1

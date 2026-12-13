@@ -47,11 +47,9 @@ from glovebox.sources import (
 
 WINDOW: Final = timedelta(days=30)
 # What one answer may weigh: the gate refuses a document over 4 MiB. Messages beyond it are
-# sent as empty objects, which the gate counts as missing (`incomplete`). The received messages
-# have DOCUMENT_BUDGET to themselves, as they had before the operator's own text was served, and
-# the operator's own messages a budget of their own on top of it, so that a burst of them (a
-# message may carry 16,000 characters of text) never displaces a received one; the two together
-# stay under the gate's limit.
+# sent as empty objects, which the gate counts as missing (`incomplete`). The operator's own
+# messages have a budget of their own, so that a burst of them never displaces a received one;
+# the two together stay under the gate's limit (`MAX_DOCUMENT_BYTES`).
 DOCUMENT_BUDGET: Final = 3 * 1024 * 1024
 OUTGOING_BUDGET: Final = 512 * 1024
 DEFAULT_PORT: Final = 9205
@@ -390,8 +388,9 @@ Entry = tuple[int, str, dict[str, object]]  # received (epoch seconds), conversa
 
 
 def _fit(entries: Sequence[Entry], budget: int) -> tuple[list[Entry], list[Entry]]:
-    """The entries, newest first, that fit in `budget` bytes of JSON, and the rest: once one does
-    not fit, no older one is kept either, so that what is dropped is a span ending in the past."""
+    """Of `entries`, which must be newest first, those that fit in `budget` bytes of JSON, and the
+    rest: once one does not fit, no older one is kept either, so that what is dropped is a span
+    ending in the past."""
     spent = 0
     kept: list[Entry] = []
     for index, entry in enumerate(entries):
@@ -600,7 +599,7 @@ class Bridge:
         # of theirs ends where the newest of them begins: up to there, besides the gaps of the
         # history and the time of a notification the bridge dropped (which may have been one of
         # theirs), the document cannot vouch for them.
-        missing = self._missed_messages() + len(dropped) + bool(dropped_own)
+        missing = self._missed_messages() + len(dropped) + (1 if dropped_own else 0)
         unsure_until = self._last_miss()
         if dropped_own:
             when = datetime.fromtimestamp(dropped_own[0][0], UTC)
