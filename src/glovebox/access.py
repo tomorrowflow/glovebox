@@ -196,9 +196,9 @@ class Access:
 
         What was last synced came from the old source, so the account is stale until it
         is read from the new one. What the old source said of the operator's own messages
-        stands for nothing of the new one: those messages, the spans in which they were
-        incomplete and the fact that the source delivered them are dropped, and an item is
-        `answered` `unknown` until the new source has been read.
+        stands for nothing of the new one: those messages and the commitments made of them, the
+        spans in which they were incomplete and the fact that the source delivered them are
+        dropped, and an item is `answered` `unknown` until the new source has been read.
         """
         with db.transaction(self._path) as database:
             account = _account_named(database, name)
@@ -210,12 +210,12 @@ class Access:
                 " where account_handle = ?",
                 (account.handle,),
             )
-            for table in ("outgoing", "outgoing_gaps"):
+            for table in ("outgoing", "outgoing_gaps", "commitments"):
                 database.execute(f"delete from {table} where account_handle = ?", (account.handle,))
 
     def remove_account(self, name: str) -> None:
-        """Remove an account, its stored items, outgoing messages and calendar events, and its
-        sync state.
+        """Remove an account, its stored items, outgoing messages and their commitments and
+        calendar events, and its sync state.
 
         The account also leaves every token's scope.
         """
@@ -227,6 +227,7 @@ class Access:
                 "items",
                 "outgoing",
                 "outgoing_gaps",
+                "commitments",
                 "events",
                 "sync_state",
                 "token_accounts",

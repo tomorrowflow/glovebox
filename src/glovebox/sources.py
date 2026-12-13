@@ -82,7 +82,8 @@ IMAP_SCHEMES = ("imap", "imaps")
 # `from_me: true` is one (it is never an item), and `outgoing_included: true` at the top says
 # the source delivers them, which is what lets an item be `answered` `no` and not `unknown`.
 # `outgoing_gaps` lists the spans (`from`, `to`) in which it cannot vouch for having all of them:
-# an item whose later time is in a gap is `unknown` unless a message shows it answered.
+# an item whose later time is in a gap is `unknown` unless a message shows it answered. The
+# `text` of such a message, if it has one, is read by the classifier for a promise.
 FROM_ME: Final = "from_me"
 OUTGOING_INCLUDED: Final = "outgoing_included"
 OUTGOING_GAPS: Final = "outgoing_gaps"
@@ -131,10 +132,13 @@ class SourceItem:
 @dataclass(frozen=True)
 class SourceOutgoing:
     """One message of the operator, as the gate keeps it: where and when, never what. Only
-    `answered` is derived from it; it is never an item."""
+    `answered` and the commitments are derived from it; it is never an item. `text` is for the
+    classifier alone, as an item's is: a source hands it over with the message and nothing keeps
+    it. None where the source gave none, or the message has none."""
 
     thread_key: str  # the same key the thread of an incoming item has
     sent: datetime  # UTC; the store keeps the minute
+    text: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -356,6 +360,12 @@ def store_item(
     )
 
 
+def outgoing_text(text: str) -> str | None:
+    """The text of a message of the operator as the classifier is shown it: cut to the limit,
+    and None for a message that has none."""
+    return text[:MAX_TEXT_CHARS] or None
+
+
 def store_mailbox(
     account_key: str,
     candidates: Iterable[SourceItem | None],
@@ -448,7 +458,7 @@ class WhatsAppSource(LocalOrBridgeSource):
                 for message in found.messages
             ),
             found.skipped,
-            [SourceOutgoing(sent.chat, sent.sent) for sent in found.sent],
+            [SourceOutgoing(sent.chat, sent.sent, outgoing_text(sent.text)) for sent in found.sent],
             found.sent_gap_end,
         )
 
@@ -483,7 +493,7 @@ class IMessageSource(LocalOrBridgeSource):
                 for message in found.messages
             ),
             found.skipped,
-            [SourceOutgoing(sent.chat, sent.sent) for sent in found.sent],
+            [SourceOutgoing(sent.chat, sent.sent, outgoing_text(sent.text)) for sent in found.sent],
             found.sent_gap_end,
         )
 
@@ -643,7 +653,7 @@ def parse_conversations(document: object) -> SourceMailbox:
                 skipped += 1
                 unplaced = True
             else:
-                own[SourceOutgoing(key, sent)] = None
+                own[SourceOutgoing(key, sent, outgoing_text(chat_text_of(message)))] = None
     included = document.get(OUTGOING_INCLUDED) is True
     gaps = parse_gaps(document.get(OUTGOING_GAPS)) if included else []
     return SourceMailbox(

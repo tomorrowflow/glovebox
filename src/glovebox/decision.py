@@ -19,7 +19,7 @@ import http
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Final
 
 from glovebox.classification import ClassifierRefused, Topic
@@ -61,6 +61,7 @@ REPLY_NEEDED: Final = "reply_needed"
 ACTION_REQUESTED: Final = "action_requested"
 ITEM_KIND: Final = "item_kind"
 URGENCY: Final = "urgency"
+COMMITMENT: Final = "commitment"
 
 ITEM_KINDS = {
     "invoice": "a bill or payment request",
@@ -107,6 +108,19 @@ def questions(topics: Sequence[Topic], description_chars: int | None = None) -> 
     }
 
 
+def commitment_questions() -> dict[str, Any]:
+    """The question asked of a message the operator wrote: whether it promises something."""
+    return {
+        COMMITMENT: _choice(
+            "Does the writer promise to do something or to deliver something?",
+            {
+                "yes": "the writer promises to do something or to deliver something",
+                "no": "the writer promises nothing",
+            },
+        )
+    }
+
+
 def _choice(instructions: str, criteria: Mapping[str, str]) -> dict[str, Any]:
     return {"type": "choice", "instructions": instructions, "criteria": dict(criteria)}
 
@@ -120,16 +134,17 @@ def _units(text: str) -> int:
 
 
 def _fitted_questions(
-    topics: Sequence[Topic], budget: int, item: str
+    build: Callable[[int | None], dict[str, Any]], budget: int, item: str
 ) -> tuple[dict[str, Any], int]:
-    """The questions with as much of the topics' descriptions as leaves room for the item in
-    the `budget` of units, and the units that are left. The room needed is the item's own, or
-    `MIN_ITEM_TOKENS` of it when it is longer. All the topics stay as options: only their
-    descriptions give way. When even the bare names leave less than that, the item is given
-    what they leave; ValueError only when they leave nothing."""
+    """The questions `build` makes, with as much of the topics' descriptions (the cap it is
+    given, None for all of it) as leaves room for the item in the `budget` of units, and the
+    units that are left. The room needed is the item's own, or `MIN_ITEM_TOKENS` of it when it
+    is longer. All the topics stay as options: only their descriptions give way. When even the
+    bare names leave less than that, the item is given what they leave; ValueError only when
+    they leave nothing."""
     needed = min(_units(item), MIN_ITEM_TOKENS * UNITS_PER_TOKEN)
     for cap in DESCRIPTION_CAPS:
-        asked = questions(topics, cap)
+        asked = build(cap)
         room = budget - _units(json.dumps(asked, ensure_ascii=False))
         if room > 0 and room >= needed:
             return asked, room
@@ -169,7 +184,12 @@ class DecisionClassifier(JsonPoster):
         never empty. An item Ollama refuses as too long is sent once more, cut by the ratio it
         measured; ClassifierRefused when that is refused too.
         """
-        return self._guarded(lambda: self._ask(text, topics))
+        return self._guarded(lambda: self._ask(text, lambda cap: questions(topics, cap)))
+
+    def decide_commitment(self, text: str) -> dict[str, str]:
+        """The accepted answer to whether a message the operator wrote promises something
+        (`commitment`), fitted and refused as `decide` does."""
+        return self._guarded(lambda: self._ask(text, lambda _: commitment_questions()))
 
     def _context(self) -> int:
         """The model's `num_ctx`, read from Ollama once and kept for this configuration.
@@ -192,9 +212,9 @@ class DecisionClassifier(JsonPoster):
             self._num_ctx = DEFAULT_NUM_CTX if found is None else int(found.group(1))
         return self._num_ctx
 
-    def _ask(self, text: str, topics: Sequence[Topic]) -> dict[str, str]:
+    def _ask(self, text: str, build: Callable[[int | None], dict[str, Any]]) -> dict[str, str]:
         budget = (self._context() - TEMPLATE_TOKENS) * UNITS_PER_TOKEN
-        asked, room = _fitted_questions(topics, budget, text)
+        asked, room = _fitted_questions(build, budget, text)
         state = _prefix(text, room)
         if text and not state:
             # The room is smaller than the item's first character: nothing of it can be read.

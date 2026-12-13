@@ -24,7 +24,7 @@ from typing import Any, get_args
 from glovebox import db
 from glovebox.availability import look_ahead_range
 from glovebox.calendars import BLOCKING_STATUSES, SourceCalendar, clip_to_look_ahead, look_ahead
-from glovebox.classification import SEMANTIC_FIELDS, UNKNOWN, Classification, Times
+from glovebox.classification import SEMANTIC_FIELDS, UNKNOWN, Classification, Commitment, Times
 from glovebox.db import MINT_ATTEMPTS, new_handle
 from glovebox.fields import ClassificationStatus
 from glovebox.formats import (
@@ -145,6 +145,24 @@ class PreparedItem:
 
 
 @dataclass(frozen=True)
+class PreparedMessage:
+    """An in-window message of the operator that has text, with a keyed digest of its thread,
+    minute and text: what a stored commitment is known by."""
+
+    message_digest: str
+    message: SourceOutgoing
+
+
+@dataclass(frozen=True)
+class WaitingMessage:
+    """A stored commitment that waits for a classification, with the digest of the message it
+    was stored for."""
+
+    message_digest: str
+    sent: str
+
+
+@dataclass(frozen=True)
 class WaitingItem:
     """A stored item that waits for a classification, with the digest of the text it was
     stored for: the text to classify is the one with this digest."""
@@ -177,6 +195,8 @@ class PreparedMailbox:
     outgoing: list[SourceOutgoing] | None = None
     # The spans (first and last minute) of the window in which they may be missing.
     outgoing_gaps: list[tuple[str, str]] = field(default_factory=list)
+    # The messages among them that have text, for the classifier to read.
+    commitments: list[PreparedMessage] = field(default_factory=list)
 
 
 class Store:
@@ -227,19 +247,27 @@ class Store:
                 for item in mailbox.items
                 if window_start <= minute(item.received) <= window_end
             ]
-        return PreparedMailbox(
-            account,
-            items,
-            mailbox.skipped,
-            {handle: mailbox.refreshed[upstream] for upstream, handle in refreshed.items()},
+        outgoing = (
             None
             if mailbox.outgoing is None
             else [
                 message
                 for message in mailbox.outgoing
                 if window_start <= minute(message.sent) <= window_end
-            ],
+            ]
+        )
+        return PreparedMailbox(
+            account,
+            items,
+            mailbox.skipped,
+            {handle: mailbox.refreshed[upstream] for upstream, handle in refreshed.items()},
+            outgoing,
             _gap_minutes(mailbox.outgoing_gaps, window_start, window_end),
+            [
+                PreparedMessage(_message_digest(content_key, message), message)
+                for message in outgoing or []
+                if message.text
+            ],
         )
 
     def commit_mailbox(
@@ -250,6 +278,7 @@ class Store:
         synced_at: datetime,
         unanswered: Classification,
         complete: bool = True,
+        commitment_digest: str | None = None,
     ) -> int:
         """Make the account's stored items match one fetch, in one transaction.
 
@@ -267,7 +296,14 @@ class Store:
         stored items it did not come back to stay, so that the next read continues from there,
         and the sync state, which the caller marks as the failure it is, is left alone.
 
-        Returns how many items now wait for the classifier.
+        The messages of the operator that have text are kept as commitments the same way, under
+        `commitment_digest`: one made for exactly that message and configuration stays, whatever
+        its status, and any other waits as `unanswered` says (`pending`, or `unavailable` for
+        an account with no classifier). They too are replaced as a whole by a complete fetch, so
+        a message the source no longer holds, or a source that stopped delivering their text,
+        leaves none. None for `commitment_digest` leaves them as they are.
+
+        Returns how many items and commitments now wait for the classifier.
         """
         window_start, _ = window(synced_at)
         account = prepared.account
@@ -361,7 +397,12 @@ class Store:
                 )
             database.execute("delete from outgoing where sent < ?", (window_start,))
             database.execute("delete from outgoing_gaps where gap_end < ?", (window_start,))
+            database.execute("delete from commitments where sent < ?", (window_start,))
             if complete:
+                if commitment_digest is not None:
+                    waiting += self._commit_commitments(
+                        database, key, prepared, commitment_digest, unanswered.status
+                    )
                 # The operator's messages are replaced as a whole, like the items: what the
                 # source no longer holds is gone, and a source that stopped delivering them
                 # leaves none behind, nor the spans in which it said they were incomplete.
@@ -397,6 +438,85 @@ class Store:
                     ),
                 )
         return waiting
+
+    def _commit_commitments(
+        self,
+        database: sqlite3.Connection,
+        key: bytes,
+        prepared: PreparedMailbox,
+        config_digest: str,
+        unanswered: ClassificationStatus,
+    ) -> int:
+        """Make the account's commitments match the messages of one complete fetch. Returns how
+        many commitments now wait for their first classification."""
+        account = prepared.account
+        stored = dict(
+            database.execute(
+                "select message_digest, config_digest from commitments where account_handle = ?",
+                (account,),
+            ).fetchall()
+        )
+        fetched = {prepared_message.message_digest for prepared_message in prepared.commitments}
+        database.executemany(
+            "delete from commitments where account_handle = ? and message_digest = ?",
+            [(account, digest) for digest in stored if digest not in fetched],
+        )
+        for prepared_message in prepared.commitments:
+            if stored.get(prepared_message.message_digest) == config_digest:
+                continue
+            message = prepared_message.message
+            database.execute(
+                "insert or replace into commitments values (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    account,
+                    prepared_message.message_digest,
+                    _handle(database, key, "thread", account, message.thread_key),
+                    minute(message.sent),
+                    UNKNOWN,
+                    None,
+                    unanswered,
+                    config_digest,
+                ),
+            )
+        (waiting,) = database.execute(
+            "select count(*) from commitments where account_handle = ? and status = 'pending'",
+            (account,),
+        ).fetchone()
+        return int(waiting)
+
+    def waiting_commitments(
+        self, account: str, config_digest: str, limit: int = -1
+    ) -> list[WaitingMessage]:
+        """The account's stored commitments that have no answer under the current classifier
+        configuration, newest first, the order they are worth classifying in; the first `limit`
+        of them (all, for a negative one)."""
+        with self._reader() as database:
+            rows = database.execute(
+                "select message_digest, sent from commitments where account_handle = ?"
+                " and (status in ('pending', 'unavailable') or config_digest != ?)"
+                " order by sent desc, message_digest limit ?",
+                (account, config_digest, limit),
+            ).fetchall()
+        return [WaitingMessage(*row) for row in rows]
+
+    def store_commitment(
+        self, account: str, message_digest: str, config_digest: str, result: Commitment
+    ) -> None:
+        """Store one message's commitment, on its own, so that no one waits for the rest. A
+        message a read has since dropped from the window is not written to."""
+        with self._transaction() as database:
+            database.execute(
+                "update commitments set commitment = ?, due = ?, status = ?, config_digest = ?"
+                " where account_handle = ? and message_digest = ?",
+                (
+                    result.commitment,
+                    result.due,
+                    result.status,
+                    config_digest,
+                    account,
+                    message_digest,
+                ),
+            )
 
     def known_items(
         self,
@@ -869,6 +989,14 @@ def _content_digest(key: bytes, text: str) -> str:
     """A keyed digest of an item's text: enough to tell that it changed, not to recover or
     guess it."""
     return hmac.new(key, text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
+
+
+def _message_digest(key: bytes, message: SourceOutgoing) -> str:
+    """A keyed digest of a message of the operator's thread, minute and text: what a stored
+    commitment is known by. Not the text itself, and not a way back to it."""
+    return _content_digest(
+        key, json.dumps([message.thread_key, minute(message.sent), message.text])
+    )
 
 
 def _stored_classification(

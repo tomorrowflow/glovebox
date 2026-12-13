@@ -3,7 +3,9 @@
 The database is the Mac's own history, written by Messages. The gate opens it read-only
 and takes only what an item needs: the message's guid, the sender's address, the
 conversation's guid, the time, the read flag, whether it has attachments and its text, which
-goes to the quarantined classifier and nowhere else. Contact and group names, display names,
+goes to the quarantined classifier and nowhere else. The operator's own messages are read for
+their conversation, time and text (`SENT_QUERY`): `answered` and the commitments are made of
+them, and nothing of them is kept. Contact and group names, display names,
 attachment names and types, reactions and every other column are never selected. Nothing is
 copied: the rows are read where they are, so the gate keeps no archive of them (ADR 0004).
 
@@ -64,14 +66,14 @@ where coalesce(m.is_from_me, 0) = 0
 order by {SECONDS_OF_DATE} desc, m.ROWID desc
 limit ?
 """
-# The operator's own messages, by the same rules, but only where and when: the conversation's guid
-# and the date. No text, no handle and no attachment are selected. Only `is_from_me = 1`
-# establishes that a message is the operator's.
+# The operator's own messages, by the same rules: the conversation's guid, the date and the text,
+# which only the classifier reads (a commitment is all that is kept of it). No handle and no
+# attachment are selected. Only `is_from_me = 1` establishes that a message is the operator's.
 SENT_QUERY_TEMPLATE = f"""
 select
   (select c.guid from chat c where c.ROWID =
     (select min(j.chat_id) from chat_message_join j where j.message_id = m.ROWID)),
-  m.date,
+  m.date, m.text, m.attributedBody,
   count(*) over ()
 from message m
 where m.is_from_me = 1
@@ -131,10 +133,12 @@ class ChatMessage:
 
 @dataclass(frozen=True)
 class ChatSent:
-    """A message of the operator: the conversation it was written in and when, nothing else."""
+    """A message of the operator: the conversation it was written in, when, and its text, for
+    the classifier alone."""
 
     chat: str
     sent: datetime  # UTC
+    text: str = field(default="", repr=False)
 
 
 @dataclass(frozen=True)
@@ -226,13 +230,13 @@ def read_messages(
     sent_total = int(sent_rows[0][-1]) if sent_rows else 0
     sent: list[ChatSent] = []
     gap_end: datetime | None = None
-    for chat, date, _ in sent_rows:
+    for chat, date, text, body, _ in sent_rows:
         written = time_of(date)
         if not isinstance(chat, str) or not chat or written is None:
             skipped += 1
             gap_end = now
         else:
-            sent.append(ChatSent(chat, written))
+            sent.append(ChatSent(chat, written, _text_of(text, body)))
     if sent_total > len(sent_rows):
         oldest = min((message.sent for message in sent), default=now)
         gap_end = max(gap_end or oldest, oldest)
@@ -253,8 +257,6 @@ def _message_of(row: tuple[object, ...]) -> ChatMessage | None:
         or received is None
     ):
         return None
-    if not isinstance(text, str) or not text:
-        text = text_of_body(body) if isinstance(body, bytes) else ""
     return ChatMessage(
         guid=guid,
         sender=sender,
@@ -262,9 +264,17 @@ def _message_of(row: tuple[object, ...]) -> ChatMessage | None:
         received=received,
         is_read=bool(is_read) if isinstance(is_read, int) else None,
         has_attachments=bool(attachments) if isinstance(attachments, int) else False,
-        # U+FFFC stands for an attachment inside the text; it is not text.
-        text=text.replace("￼", ""),
+        text=_text_of(text, body),
     )
+
+
+def _text_of(text: object, body: object) -> str:
+    """A message's text: its `text` column, or where that is empty the string in its
+    `attributedBody`; "" if there is none."""
+    if not isinstance(text, str) or not text:
+        text = text_of_body(body) if isinstance(body, bytes) else ""
+    # U+FFFC stands for an attachment inside the text; it is not text.
+    return str(text).replace("￼", "")
 
 
 def time_of(date: object) -> datetime | None:

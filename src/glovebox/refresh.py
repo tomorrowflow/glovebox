@@ -96,12 +96,14 @@ class MailboxRefresh:
     def _store_mailbox(
         self, account: Account, mailbox: SourceMailbox, now: datetime, complete: bool
     ) -> int:
-        """Store one fetch of the account; how many items now wait for the classifier.
+        """Store one fetch of the account; how many items and commitments now wait for the
+        classifier.
 
         A read never classifies: an item keeps what is stored for its text and the account's
         classifier configuration (its own inference settings are part of it), and any other is
-        `pending` until the background classifier has been to it. Without a classifier to ask,
-        the answer is known: `unavailable`.
+        `pending` until the background classifier has been to it. The messages of the operator
+        are kept the same way, as commitments. Without a classifier to ask, the answer is
+        known: `unavailable`.
         """
         prepared = self._store.prepare_mailbox(account.handle, mailbox, now)
         answers = self._classifier_for(account.name).answers
@@ -112,4 +114,5 @@ class MailboxRefresh:
             now,
             PENDING if answers else UNAVAILABLE,
             complete=complete,
+            commitment_digest=self._config.commitment_digest(account.name),
         )

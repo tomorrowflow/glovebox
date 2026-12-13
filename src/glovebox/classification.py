@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Final, Literal, Protocol, get_args
+from typing import Final, Literal, Protocol, get_args, runtime_checkable
 from zoneinfo import ZoneInfo
 
 from glovebox.calendars import look_ahead
@@ -95,6 +95,12 @@ class Reference:
     zone: ZoneInfo
 
 
+@dataclass(frozen=True)
+class SentReference(Reference):
+    """The same for a message of the operator: `received` is the moment it was sent. It adds
+    no input, only the word the request uses for that moment."""
+
+
 class Classifier(Protocol):
     def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
         """The classifier's raw proposal for one item: text in, text out.
@@ -102,6 +108,36 @@ class Classifier(Protocol):
         Raises ClassifierUnavailable when it cannot answer.
         """
         ...
+
+
+@runtime_checkable
+class CommitmentClassifier(Protocol):
+    """A backend that can also read the operator's own message for a promise."""
+
+    def commitment(self, text: str, reference: Reference) -> str:
+        """The backend's raw proposal for one outgoing message: text in, text out. The
+        reference is the time the message was sent (`SentReference`).
+
+        Raises ClassifierUnavailable when it cannot answer.
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class Commitment:
+    """What the classifier made of one message of the operator: whether it promises something
+    (`yes`, `no` or `unknown`) and the minute the promise is due (None for `unknown`; only a
+    `yes` has one). `refused` is the same mark as on a `Classification`."""
+
+    commitment: str
+    due: str | None
+    status: ClassificationStatus
+    refused: bool = False
+
+
+COMMITMENT_UNAVAILABLE = Commitment(UNKNOWN, None, "unavailable")
+COMMITMENT_REFUSED = replace(COMMITMENT_UNAVAILABLE, refused=True)
+COMMITMENT_INVALID = Commitment(UNKNOWN, None, "invalid")
 
 
 @dataclass(frozen=True)
@@ -201,6 +237,40 @@ class QuarantinedClassifier:
         return validate(
             raw, {topic.id for topic in self._topics}, *self._range.bounds(now), look_ahead(now)
         )
+
+    def classify_outgoing(self, text: str, now: datetime, *, sent: datetime) -> Commitment:
+        """The commitment of one message of the operator, sent at `sent`, made at `now`. The
+        text is the operator's own, but the output is no more trusted than an item's."""
+        backend = self._backend
+        if not isinstance(backend, CommitmentClassifier):
+            return COMMITMENT_UNAVAILABLE
+        try:
+            raw = backend.commitment(text, SentReference(sent, self._zone))
+        except ClassifierRefused:
+            logger.warning("classifier refused the message")
+            return COMMITMENT_REFUSED
+        except ClassifierUnavailable:
+            logger.warning("classifier unavailable")
+            return COMMITMENT_UNAVAILABLE
+        except Exception as error:
+            logger.warning("classifier failed: %s", type(error).__name__)
+            return COMMITMENT_UNAVAILABLE
+        return validate_commitment(raw, *self._range.bounds(now))
+
+
+def validate_commitment(raw: object, earliest: datetime, latest: datetime) -> Commitment:
+    """Check a raw proposal for a message of the operator. The output holds nothing of `raw`
+    itself: a constant of this module or a parsed minute. A proposal that is no object, or whose
+    `commitment` is not `yes`, `no` or `unknown`, is `invalid` and all `unknown`. The due minute
+    is read only for a `yes`; one that is not valid leaves a `partial` commitment."""
+    proposal = _parse(raw)
+    commitment = None if proposal is None else _yes_no(proposal.get("commitment"))
+    if proposal is None or commitment is None:
+        return COMMITMENT_INVALID
+    if commitment != "yes":
+        return Commitment(commitment, None, "classified")
+    due_valid, due = _deadline(proposal.get("due"), earliest, latest)
+    return Commitment(commitment, due, "classified" if due_valid else "partial")
 
 
 def validate(
