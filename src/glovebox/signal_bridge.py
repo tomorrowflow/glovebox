@@ -594,12 +594,9 @@ class Bridge:
         last_miss = self._last_miss()
 
         def render(own_kept: int) -> bytes:
-            """The document with the newest `own_kept` messages of the operator. Every received
-            message that did not fit is a missing one. The operator's own that did not fit are
-            one more however many they are, which bounds the answer, and what is known of theirs
-            ends where the newest of them begins: up to there, besides the gaps of the history
-            and the time of a notification the bridge dropped (which may have been one of
-            theirs), the document cannot vouch for them."""
+            """The document with the newest `own_kept` messages of the operator. The ones left out
+            are one missing message however many, and the document cannot vouch for the operator's
+            messages up to the newest of them."""
             entries = sorted(
                 [*kept, *own_entries[:own_kept]], key=lambda entry: entry[0], reverse=True
             )
@@ -632,8 +629,11 @@ class Bridge:
 
         # The gate refuses a document over MAX_DOCUMENT_BYTES, so what the received messages
         # leave of it is all the operator's own can have, wrappers and envelope counted: the
-        # newest that fit, found on the size of the whole serialized document (which only grows
-        # with each one, until the last, whose notes of omission are then not needed).
+        # newest that fit, found by size of the whole serialized document. While any is omitted
+        # the notes of omission are the same size, so each message kept adds to it and the size
+        # grows with their number; with none omitted the notes are gone and it is tried first.
+        # Received messages are never trimmed: a document that they alone push over the limit
+        # was refused before the operator's text was served, and stays so.
         body = render(len(own_entries))
         if len(body) > MAX_DOCUMENT_BYTES and own_entries:
             low, high = 0, len(own_entries) - 1

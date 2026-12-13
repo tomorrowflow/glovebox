@@ -1242,7 +1242,7 @@ def test_a_message_of_the_operator_that_did_not_fit_the_document_puts_what_came_
     sent(history, "old", NOW - timedelta(hours=2), conversation="dm:a")
     history.apply(Event("add", "k", "dm:a", DAVE, "hello"), NOW - timedelta(hours=1))
     monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", 110)  # room for the received one
-    monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", 1)  # and none for the operator's
+    monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", 1)  # no room for the operator's
 
     status, body = bridge.answer()
 
@@ -1301,6 +1301,8 @@ def test_a_burst_of_the_operators_text_does_not_displace_a_received_message(
     assert 0 < len(kept) < 100
     assert len(alone) > signal_bridge.DOCUMENT_BUDGET * 0.9
     assert len(burst) <= MAX_DOCUMENT_BYTES
+    # As many as fit: the room left is less than one more message of the operator would take.
+    assert MAX_DOCUMENT_BYTES - len(burst) < MAX_TEXT_CHARS
     # The rest is not silently dropped: one missing message makes the account incomplete, and
     # nothing before the newest one left out is vouched for.
     assert missing_messages(burst) == 1
