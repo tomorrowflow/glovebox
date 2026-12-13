@@ -86,6 +86,8 @@ class Microsoft:
     # A status the Sent Items folder alone answers with (the inbox still reads), as a mailbox
     # whose Sent Items the login may not open does.
     sent_status: int | None = None
+    # The same for a read of Sent Items that selects the body, as the background worker's does.
+    sent_text_status: int | None = None
     delay: float = 0.0
     page_size: int | None = None  # a smaller page than the gate asked for
     requests: list[Seen] = field(default_factory=list)
@@ -374,6 +376,12 @@ def microsoft_serving(
                 self._send(status, HOSTILE_ERROR, {"Retry-After": retry_after})
             elif path == SENT_PATH and stand_in.sent_status is not None:
                 self._send(stand_in.sent_status, HOSTILE_ERROR)
+            elif (
+                path == SENT_PATH
+                and stand_in.sent_text_status is not None
+                and "body" in query.get("$select", [""])[0]
+            ):
+                self._send(stand_in.sent_text_status, HOSTILE_ERROR)
             elif fault in GRAPH_FAULTS:
                 headers = {"Retry-After": "120"} if fault == "throttled" else {}
                 self._send(GRAPH_FAULTS[fault], HOSTILE_ERROR, headers)

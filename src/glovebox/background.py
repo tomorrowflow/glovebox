@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from glovebox.access import Access, Account
-from glovebox.classification import QuarantinedClassifier
+from glovebox.classification import COMMITMENT_INVALID, QuarantinedClassifier
 from glovebox.classifier_config import ClassifierConfig
 from glovebox.credentials import CredentialsError
 from glovebox.sources import CALENDAR_KINDS, SourceError, SourceIncomplete, SourceMailbox
@@ -81,16 +81,21 @@ class BackgroundClassifier:
         sync: AbstractContextManager[bool],
         retry: timedelta = RETRY_AFTER,
         refused_retry: timedelta = REFUSED_RETRY_AFTER,
+        fetch_outgoing: Callable[[Account, datetime], SourceMailbox] | None = None,
     ) -> None:
         """`sync` is the lock that serializes the reads, each of which stores all its accounts
         under it. The worker holds it to read a source and to choose its next item, never
-        while the model answers. `fetch` reads an account's source and is called with it held."""
+        while the model answers. `fetch` reads an account's source and is called with it held;
+        `fetch_outgoing` reads it for the text of the messages of the operator that wait, where
+        that is another read than the items' (a mailbox's Sent folder), and is `fetch` if none
+        is given."""
         self._store = store
         self._access = access
         self._clock = clock
         self._classifier_for = classifier_for
         self._config = config
         self._fetch = fetch
+        self._fetch_outgoing = fetch_outgoing or fetch
         self._sync = sync
         self._retry = retry
         self._refused_retry = refused_retry
@@ -314,10 +319,20 @@ class BackgroundClassifier:
             if message is None:
                 return False  # gone from the source since the read stored it
         del held[account.handle][waiting.message_digest]
+        if message.message.text is None:
+            # The source has the message and no text of it: nothing to ask the model, and the
+            # answer is `unknown`, as for a model's answer that cannot be used.
+            self._store.store_commitment(
+                account.handle,
+                waiting.message_digest,
+                chosen.commitment_digest,
+                COMMITMENT_INVALID,
+            )
+            return False
         now = self._clock()
         began = time.monotonic()
         result = chosen.classifier.classify_outgoing(
-            message.message.text or "", now, sent=message.message.sent
+            message.message.text, now, sent=message.message.sent
         )
         self._message_seconds += time.monotonic() - began
         self._messages_read += 1
@@ -335,7 +350,7 @@ class BackgroundClassifier:
     def _snapshot(self, account: Account, config_digest: str) -> dict[str, PreparedItem] | None:
         """The items of the account that wait, by handle, with their text as the source holds
         it now; None if the source cannot be read."""
-        prepared = self._prepared(account)
+        prepared = self._prepared(account, self._fetch)
         if prepared is None:
             return None
         waiting = {w.item_handle for w in self._store.waiting_items(account.handle, config_digest)}
@@ -346,7 +361,7 @@ class BackgroundClassifier:
     ) -> dict[str, PreparedMessage] | None:
         """The messages of the operator that wait, by digest, with their text as the source
         holds it now; None if the source cannot be read."""
-        prepared = self._prepared(account)
+        prepared = self._prepared(account, self._fetch_outgoing)
         if prepared is None:
             return None
         waiting = {
@@ -359,14 +374,17 @@ class BackgroundClassifier:
             if message.message_digest in waiting
         }
 
-    def _prepared(self, account: Account) -> PreparedMailbox | None:
-        """One read of the account's source, ready for the store; None if it cannot be read."""
+    def _prepared(
+        self, account: Account, fetch: Callable[[Account, datetime], SourceMailbox]
+    ) -> PreparedMailbox | None:
+        """One read of the account's source by `fetch`, ready for the store; None if it cannot
+        be read."""
         with self._sync:
             now = self._clock()
             try:
-                mailbox = self._fetch(account, now)
+                mailbox = fetch(account, now)
             except SourceIncomplete as incomplete:
-                # A source too large to read in one go still hands over the newest items'
+                # A source too large to read in one go still hands over the newest messages'
                 # text: the pass classifies those, and the next one fetches the rest.
                 mailbox = incomplete.mailbox
             except (CredentialsError, SourceError):

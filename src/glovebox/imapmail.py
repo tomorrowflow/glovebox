@@ -15,14 +15,21 @@ so what the gate stored of a known one stays true except its read state. A read 
 it has fetched some messages hands them on (`IncompleteRead`), so that a first read of a mailbox
 too large for the time limit is continued by the next one.
 
-After the inbox the read looks at the operator's Sent folder, for `answered` only. It finds the
-folder the way `glovebox label suggest` does (`find_sent_folder`: the `\\Sent` flag of `LIST`,
-asked for with `(SPECIAL-USE)` where the server has it, never guessed from a name), opens it
-with `EXAMINE` and fetches, peeking, the server's `INTERNALDATE` and the `References` and
-`In-Reply-To` headers of each message of the window: the thread ids and the minute, no body,
-subject or recipient, and no message becomes an item. A Sent folder that is not marked or cannot
-be read leaves `InboxRead.sent` None, and every item `unknown` for `answered`, which the inbox
-being served does not change.
+After the inbox the read looks at the operator's Sent folder, for `answered` and for the
+commitments. It finds the folder the way `glovebox label suggest` does (`find_sent_folder`: the
+`\\Sent` flag of `LIST`, asked for with `(SPECIAL-USE)` where the server has it, never guessed
+from a name), opens it with `EXAMINE` and fetches, peeking, the server's `INTERNALDATE` and the
+`References`, `In-Reply-To` and `Message-ID` headers of each message of the window: the minute,
+the thread ids and the message's own place in the folder (`SentMessage.key`), no body, subject
+or recipient, and no message becomes an item. A Sent folder that is not marked or cannot be read
+leaves `InboxRead.sent` None, and every item `unknown` for `answered`, which the inbox being
+served does not change.
+
+The text of the Sent folder is read apart from that, only by the background worker
+(`read_inbox(settled=...)`): the inbox is not read, and the messages of the window that the
+caller does not name as settled are fetched the way inbox messages are (`Session.fetch`, newest
+first, `BODY.PEEK`, under the same cap and the same time limit, and a read cut off hands on what
+it fetched). A message whose text cannot be read, or has none, is handed over with no text.
 
 Only these IMAP commands past login are ever sent: `CAPABILITY` and `LIST` (to find the Sent
 folder), `EXAMINE`, `UID SEARCH`, `UID FETCH` with peeking items, and `LOGOUT`. That is
@@ -88,9 +95,9 @@ CONNECT_TIMEOUT_SECONDS = 10
 # a read that has not finished by then is an outage, never a smaller success.
 DEFAULT_READ_DEADLINE = timedelta(seconds=120)
 FLAG_ITEMS = ["FLAGS"]
-# What is asked of a Sent message: the time and the two headers that name the thread it is in,
-# peeking. No body, subject, recipient or flag.
-SENT_ITEMS = ["INTERNALDATE", "BODY.PEEK[HEADER.FIELDS (REFERENCES IN-REPLY-TO)]"]
+# What is asked of a Sent message by a read: the time and the headers that name the thread it is
+# in and itself, peeking. No body, subject, recipient or flag.
+SENT_ITEMS = ["INTERNALDATE", "BODY.PEEK[HEADER.FIELDS (REFERENCES IN-REPLY-TO MESSAGE-ID)]"]
 # A reply's thread ids kept from each end of the list it names (a long thread's list is long).
 REPLY_IDS_KEPT = 8
 META_ITEMS = ["FLAGS", "INTERNALDATE", "BODYSTRUCTURE", "RFC822.SIZE"]
@@ -155,11 +162,20 @@ class InboxMessage:
 
 @dataclass(frozen=True)
 class SentMessage:
-    """One message of the operator's Sent folder that answers or continues a thread: when the
-    server recorded it and the thread ids its headers name. Nothing else of it is kept."""
+    """One message of the operator's Sent folder: when the server recorded it, where it is in
+    the folder, the thread it is in and the thread ids its headers name. Nothing else of it is
+    kept but, for the background worker alone, its text."""
 
+    key: str  # the folder's UIDVALIDITY and the UID: stable for the message, across reads
     sent: datetime  # UTC
+    # The thread's root as an incoming message names it (`_thread_of`): the first message ID of
+    # `References`, else the parent's, else the message's own, else its `key`.
+    thread: str
+    # The ids a reply names, for `answered`; none for a message that starts a thread.
     threads: tuple[str, ...]
+    # The subject and the readable body, or None if there is none or it could not be read.
+    # Only a read of the text has it.
+    text: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -176,9 +192,10 @@ class InboxRead:
     skipped: int = 0  # messages the server held that could not be understood, or did not fit
     # The read state of the messages the caller already had (`known`), by key: not fetched again.
     refreshed: dict[str, bool] = field(default_factory=dict)
-    # The operator's replies of the window. None: they were not read, because the server marks
+    # The operator's messages of the window. None: they were not read, because the server marks
     # no Sent folder or it could not be read, or because the caller did not ask for them
-    # (`with_outgoing=False`).
+    # (`with_outgoing=False`). A read of the text (`settled`) has only those it was not told were
+    # settled, and has their text.
     sent: SentRead | None = None
 
 
@@ -205,15 +222,14 @@ def no_keys(keys: Sequence[str]) -> Collection[str]:
 
 
 @dataclass
-class _Kept:
-    """What a read has fetched so far, which a failed read hands on."""
+class _Fetched[T]:
+    """The messages of one folder a read has fetched in full so far."""
 
-    messages: list[InboxMessage] = field(default_factory=list)
+    messages: list[T] = field(default_factory=list)
     skipped: int = 0
-    refreshed: dict[str, bool] = field(default_factory=dict)
     done: set[int] = field(default_factory=set)  # the UIDs kept or skipped, which a retry omits
 
-    def keep(self, uid: int, message: InboxMessage | None) -> None:
+    def keep(self, uid: int, message: T | None) -> None:
         """Record one message the moment it is read, so that a failure after it hands it on.
         A message that could not be understood is a skip."""
         self.done.add(uid)
@@ -222,8 +238,21 @@ class _Kept:
         else:
             self.messages.append(message)
 
+
+@dataclass
+class _Kept:
+    """What a read has fetched so far, which a failed read hands on."""
+
+    inbox: _Fetched[InboxMessage] = field(default_factory=_Fetched)
+    sent: _Fetched[SentMessage] = field(default_factory=_Fetched)
+    refreshed: dict[str, bool] = field(default_factory=dict)
+
     def read(self) -> InboxRead:
-        return InboxRead(list(self.messages), self.skipped, dict(self.refreshed))
+        """The read so far. Only a read of the Sent folder's text has fetched any of its
+        messages in full: they are its `sent`, as far as it got."""
+        fetched = self.sent.messages or self.sent.skipped
+        sent = SentRead(list(self.sent.messages), self.sent.skipped) if fetched else None
+        return InboxRead(list(self.inbox.messages), self.inbox.skipped, dict(self.refreshed), sent)
 
 
 def is_loopback_host(host: str) -> bool:
@@ -509,6 +538,7 @@ def read_inbox(
     limit: timedelta = DEFAULT_READ_DEADLINE,
     known: KnownKeys = no_keys,
     with_outgoing: bool = True,
+    settled: KnownKeys | None = None,
 ) -> InboxRead:
     """The inbox window: messages received on or after `since` (UTC), to the minute.
 
@@ -518,6 +548,11 @@ def read_inbox(
     are fetched in full, newest first. With `with_outgoing`, the Sent folder's window is read after
     the inbox, for the threads the operator replied in (`InboxRead.sent`).
 
+    With `settled`, which says which of some Sent messages' keys need no text (the commitment of
+    each is made), the inbox is not read: the Sent folder's other messages of the window are
+    fetched in full, newest first, with their text (`InboxRead.sent`), and `with_outgoing` is
+    not looked at.
+
     Raises MailboxBlocked if the server refuses the login and MailboxError for any other
     failure, including a read that takes longer than `limit`. A failure after some messages
     were fetched is an IncompleteRead, which holds them.
@@ -526,7 +561,7 @@ def read_inbox(
     kept = _Kept()
     try:
         with budget:
-            return _read(location, login, since, budget, known, kept, with_outgoing)
+            return _read(location, login, since, budget, known, kept, with_outgoing, settled)
     except Exception as failure:
         raise _outage(failure, budget, kept) from None
 
@@ -544,22 +579,26 @@ def _outage(failure: Exception, budget: Budget, kept: _Kept) -> MailboxError:
         outage = MailboxError() if budget.spent() else MailboxBlocked()
     else:
         outage = MailboxError()
-    if kept.messages and not isinstance(outage, MailboxBlocked):
+    fetched = kept.inbox.messages or kept.sent.messages
+    if fetched and not isinstance(outage, MailboxBlocked):
         return IncompleteRead(kept.read())
     return outage
 
 
 class Session:
-    """The read-only connection of one read: logged in, with the inbox examined.
+    """The read-only connection of one read: logged in, with a folder examined, the inbox to
+    begin with and the Sent folder once `enter_sent` has opened it.
 
     A response the library cannot take leaves its connection unusable: `reopen` replaces it
-    with a new one. Use it as a context manager, which logs out of the current connection.
+    with a new one, with the same folder examined. Use it as a context manager, which logs out
+    of the current connection.
     """
 
     def __init__(self, location: Location, login: Login, budget: Budget) -> None:
         self._location = location
         self._login = login
         self._budget = budget
+        self._folder = FOLDER
         self.validity = 0
         self._client = self._open()
 
@@ -576,15 +615,32 @@ class Session:
         try:
             client.normalise_times = False  # keep the offset the server gave
             client.login(self._login.username, self._login.password.reveal())
-            folder: dict[bytes, Any] = client.select_folder(FOLDER, readonly=True)
-            validity = folder.get(b"UIDVALIDITY")
-            if not isinstance(validity, int) or self.validity not in (0, validity):
-                raise MailboxError
+            validity = self._examine(client)
         except BaseException:
             client.__exit__(None, None, None)
             raise
         self.validity = validity
         return client
+
+    def _examine(self, client: MailClient) -> int:
+        """Open the session's folder read-only and return its `UIDVALIDITY`. Raises MailboxError
+        if there is none, or if it is not the one this folder had before."""
+        folder: dict[bytes, Any] = client.select_folder(self._folder, readonly=True)
+        validity = folder.get(b"UIDVALIDITY")
+        if not isinstance(validity, int) or self.validity not in (0, validity):
+            raise MailboxError
+        return validity
+
+    def enter_sent(self) -> bool:
+        """Examine the folder the server marks `\\Sent` instead of the inbox, which is no longer
+        the open folder. False, with nothing changed, if the server marks no such folder."""
+        name = self._client.sent_folder()
+        if name is None:
+            return False
+        self._folder = decode_folder(name)
+        self.validity = 0
+        self.validity = self._examine(self._client)
+        return True
 
     def reopen(self) -> None:
         try:
@@ -606,14 +662,12 @@ class Session:
         return {uid: _is_read(data) for uid, data in found.items()}
 
     def sent(self, since: datetime) -> SentRead | None:
-        """The operator's replies of the window, read from the folder the server marks `\\Sent`:
-        the time the server recorded and the thread ids of the headers `References` and
-        `In-Reply-To`, nothing else, peeking. None if the server marks no such folder. The
-        inbox is no longer the open folder afterwards."""
-        name = self._client.sent_folder()
-        if name is None:
+        """The operator's messages of the window, read from the folder the server marks
+        `\\Sent`: the time the server recorded, the thread ids of the headers `References` and
+        `In-Reply-To` and the message's own ID, nothing else, peeking. None if the server marks
+        no such folder. The inbox is no longer the open folder afterwards."""
+        if not self.enter_sent():
             return None
-        self._client.select_folder(decode_folder(name), readonly=True)
         found: list[SentMessage] = []
         unplaced = 0
         uids = self.search(since)
@@ -622,11 +676,11 @@ class Session:
             batch = uids[start : start + FLAG_BATCH_SIZE]
             answered: dict[int, dict[bytes, Any]] = self._client.fetch(batch, SENT_ITEMS)
             unplaced += len(batch) - len(answered)
-            for data in answered.values():
-                message = _sent_message(data)
+            for uid, data in answered.items():
+                message = _sent_headers(f"{self.validity}:{uid}", data)
                 if message is None:
                     unplaced += 1
-                elif message.threads:  # a message that answers nothing is of no use
+                else:
                     found.append(message)
         return SentRead(found, unplaced)
 
@@ -725,42 +779,85 @@ def _read(
     known: KnownKeys,
     kept: _Kept,
     with_outgoing: bool,
+    settled: KnownKeys | None,
 ) -> InboxRead:
     with Session(location, login, budget) as session:  # logs out on the way out
-        wanted = session.search(since)
-        keys = {uid: f"{session.validity}:{uid}" for uid in wanted}
-        have = set(known(list(keys.values())))
-        stored = [uid for uid in wanted if keys[uid] in have]
-        for start in range(0, len(stored), FLAG_BATCH_SIZE):
-            budget.check()
-            batch = stored[start : start + FLAG_BATCH_SIZE]
-            kept.refreshed.update({keys[uid]: read for uid, read in session.flags(batch).items()})
-        new = [uid for uid in reversed(wanted) if keys[uid] not in have]  # the newest first
-        for start in range(0, len(new), BATCH_SIZE):
-            _keep_batch(session, new[start : start + BATCH_SIZE], since, budget, kept)
-        sent = _read_sent(session, since, budget) if with_outgoing else None
+        if settled is None:
+            _read_inbox(session, since, budget, known, kept)
+        sent = (
+            _read_sent(session, since, budget, kept, settled)
+            if with_outgoing or settled is not None
+            else None
+        )
     # A read that ran out of time on its last command, or on the logout whose failure the
     # client swallows, is no success either.
     budget.check()
     return replace(kept.read(), sent=sent)
 
 
-def _read_sent(session: "Session", since: datetime, budget: Budget) -> SentRead | None:
-    """The Sent folder's window, or None if it cannot be had. The inbox is already read when
-    this runs, and a Sent folder that is missing, refused or unreadable costs the answer to
-    `answered` only: the items are then `unknown`, which is the truth. A read that ran out of
-    time is another thing, and an outage."""
+def _read_inbox(
+    session: Session, since: datetime, budget: Budget, known: KnownKeys, kept: _Kept
+) -> None:
+    wanted = session.search(since)
+    keys = {uid: f"{session.validity}:{uid}" for uid in wanted}
+    have = set(known(list(keys.values())))
+    stored = [uid for uid in wanted if keys[uid] in have]
+    for start in range(0, len(stored), FLAG_BATCH_SIZE):
+        budget.check()
+        batch = stored[start : start + FLAG_BATCH_SIZE]
+        kept.refreshed.update({keys[uid]: read for uid, read in session.flags(batch).items()})
+    new = [uid for uid in reversed(wanted) if keys[uid] not in have]  # the newest first
+    for start in range(0, len(new), BATCH_SIZE):
+        _keep_batch(session, new[start : start + BATCH_SIZE], since, budget, kept.inbox, _message)
+
+
+def _read_sent(
+    session: Session, since: datetime, budget: Budget, kept: _Kept, settled: KnownKeys | None
+) -> SentRead | None:
+    """The Sent folder's window, or None if it cannot be had. Where the inbox is read this runs
+    after it, and a Sent folder that is missing, refused or unreadable costs the answer to
+    `answered` and the commitments only: the items are then `unknown`, which is the truth. A read
+    that ran out of time is another thing, and an outage.
+
+    With `settled`, the messages that are not are fetched in full, and a failure part way leaves
+    those of them already fetched (`kept`) as its read."""
     try:
-        return session.sent(since)
+        if settled is None:
+            return session.sent(since)
+        if not session.enter_sent():
+            return None
+        _keep_sent_texts(session, since, budget, kept, settled)
+        return SentRead(list(kept.sent.messages), kept.sent.skipped)
     except Exception:
         budget.check()  # raises MailboxError if the whole read's time is spent
-        return None
+        return kept.read().sent
 
 
-def _keep_batch(
-    session: Session, uids: Sequence[int], since: datetime, budget: Budget, kept: _Kept
+def _keep_sent_texts(
+    session: Session, since: datetime, budget: Budget, kept: _Kept, settled: KnownKeys
 ) -> None:
-    """Add a batch of messages to `kept`, and count those that could not be understood.
+    """Fetch, newest first, the messages of the Sent folder's window whose keys `settled` does
+    not name."""
+    uids = session.search(since)
+    keys = {uid: f"{session.validity}:{uid}" for uid in uids}
+    done = set(settled(list(keys.values())))
+    new = [uid for uid in reversed(uids) if keys[uid] not in done]
+    for start in range(0, len(new), BATCH_SIZE):
+        _keep_batch(
+            session, new[start : start + BATCH_SIZE], since, budget, kept.sent, _sent_message
+        )
+
+
+def _keep_batch[T](
+    session: Session,
+    uids: Sequence[int],
+    since: datetime,
+    budget: Budget,
+    kept: _Fetched[T],
+    build: Callable[[str, dict[bytes, Any], Any], T | None],
+) -> None:
+    """Add a batch of messages to `kept`, each as `build` makes it, and count those that could
+    not be understood.
 
     A response the library cannot take is retried a message at a time, so that one malformed
     message costs one skip and not the batch. Text that breaks the connection (iCloud's
@@ -777,7 +874,7 @@ def _keep_batch(
     def deliver(uid: int, data: dict[bytes, Any], raw: Any) -> None:
         nonlocal delivered
         delivered += 1
-        kept.keep(uid, _message(f"{session.validity}:{uid}", data, raw))
+        kept.keep(uid, build(f"{session.validity}:{uid}", data, raw))
 
     try:
         too_old = session.fetch(uids, since, deliver)
@@ -789,7 +886,7 @@ def _keep_batch(
             if len(uids) == 1:
                 kept.keep(uid, None)
             else:
-                _keep_batch(session, [uid], since, budget, kept)
+                _keep_batch(session, [uid], since, budget, kept, build)
         return
     # Asked for, and neither answered nor left out for its time.
     kept.skipped += len(uids) - delivered - too_old
@@ -820,28 +917,57 @@ def _message(key: str, data: dict[bytes, Any], raw: Any) -> InboxMessage | None:
         return None
 
 
-def _sent_message(data: dict[bytes, Any]) -> SentMessage | None:
-    """One answer of the Sent fetch as a message, or None if its time or its header block is
-    missing or cannot be read."""
+def _sent_headers(key: str, data: dict[bytes, Any]) -> SentMessage | None:
+    """One answer of the Sent fetch of headers as a message, or None if its time or its header
+    block is missing or cannot be read."""
     try:
-        sent = data[b"INTERNALDATE"]
+        sent = _sent_time(data)
         header = next(
             value
-            for key, value in data.items()
-            if key.upper().startswith(b"BODY[HEADER.FIELDS") and isinstance(value, bytes)
+            for name, value in data.items()
+            if name.upper().startswith(b"BODY[HEADER.FIELDS") and isinstance(value, bytes)
         )
-        if not isinstance(sent, datetime) or sent.tzinfo is None:
+        if sent is None:
             return None
         parsed = message_from_bytes(header, policy=policy.default)
         assert isinstance(parsed, EmailMessage)
-        return SentMessage(sent.astimezone(UTC), _threads_named(parsed))
+        return SentMessage(key, sent, _thread_of(parsed) or key, _threads_named(parsed))
     except Exception:
         return None  # whatever is wrong with this message is not the gate's to explain
 
 
+def _sent_message(key: str, data: dict[bytes, Any], raw: Any) -> SentMessage | None:
+    """One Sent message fetched in full as a message with its text, or None if its time is
+    missing or cannot be read. A message that cannot be parsed has no thread of its own and no
+    text, and a text that cannot be had or holds no word is None."""
+    sent = _sent_time(data)
+    if sent is None:
+        return None
+    try:
+        parsed = message_from_bytes(raw, policy=policy.default)
+        assert isinstance(parsed, EmailMessage)
+        thread, threads = _thread_of(parsed) or key, _threads_named(parsed)
+    except Exception:
+        return SentMessage(key, sent, key, ())
+    try:
+        text: str | None = _text_of(parsed)
+    except Exception:
+        text = None  # whatever is wrong with the text is not the gate's to explain
+    return SentMessage(key, sent, thread, threads, text if text and text.strip() else None)
+
+
+def _sent_time(data: dict[bytes, Any]) -> datetime | None:
+    """When the server recorded a message, in UTC, or None if it says nothing that can be read."""
+    sent = data.get(b"INTERNALDATE")
+    if not isinstance(sent, datetime) or sent.tzinfo is None:
+        return None
+    return sent.astimezone(UTC)
+
+
 def _threads_named(message: EmailMessage) -> tuple[str, ...]:
     """The thread ids a reply carries: every ID of `References` and `In-Reply-To`, of which the
-    first few and the last few are kept. An incoming message takes its thread from one of
+    first few and the last few are kept (none for a message that starts a thread). An incoming
+    message takes its thread from one of
     these (`_thread_of`: the first of `References`, else its parent, else its own ID), and a
     reply names the ancestors of its parent and the parent itself, so that the thread of
     whatever it answers is among them however that message's own headers were written."""

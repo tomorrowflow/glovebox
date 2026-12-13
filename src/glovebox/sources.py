@@ -15,7 +15,7 @@ import json
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
@@ -134,11 +134,20 @@ class SourceOutgoing:
     """One message of the operator, as the gate keeps it: where and when, never what. Only
     `answered` and the commitments are derived from it; it is never an item. `text` is for the
     classifier alone, as an item's is: a source hands it over with the message and nothing keeps
-    it. None where the source gave none, or the message has none."""
+    it. None where the source gave none, or the message has none.
+
+    A source that does not hand over text with every read (mail: its bodies are read apart from
+    a read, by the background worker) names a message by `key`, its upstream ID, so that the
+    commitment a read stores for it is the one the worker finds again with the text
+    (`Store.prepare_mailbox`). A message with a `key` and no `text` is a commitment that waits
+    for it. `answers` is false for a message that starts a thread: it answers none, and is here
+    for its commitment alone."""
 
     thread_key: str  # the same key the thread of an incoming item has
     sent: datetime  # UTC; the store keeps the minute
     text: str | None = field(default=None, repr=False)
+    key: str | None = None
+    answers: bool = True
 
 
 @dataclass(frozen=True)
@@ -533,6 +542,10 @@ class ImapMailSource:
     The window is read incrementally: a message `known` says the gate holds is not fetched
     again, only its read status, and the text of the others is fetched and none is kept. A read
     that fails part way raises `SourceIncomplete` with what it fetched.
+
+    The operator's messages of the Sent folder come with the minute, the thread and the key of
+    each, and no text. Only a source given `settled` (the keys of those whose commitment is made)
+    reads their text, and then reads nothing else: the worker's read of the messages that wait.
     """
 
     def __init__(
@@ -543,6 +556,7 @@ class ImapMailSource:
         deadline: timedelta = imapmail.DEFAULT_READ_DEADLINE,
         known: imapmail.KnownKeys = imapmail.no_keys,
         with_outgoing: bool = True,
+        settled: imapmail.KnownKeys | None = None,
     ) -> None:
         self.kind = kind
         self._source = source
@@ -550,6 +564,7 @@ class ImapMailSource:
         self._deadline = deadline
         self._known = known
         self._with_outgoing = with_outgoing
+        self._settled = settled
 
     def fetch(self, since: datetime, now: datetime) -> SourceMailbox:
         try:
@@ -558,7 +573,13 @@ class ImapMailSource:
                 raise SourceBlocked
             location = imapmail.location_of(self._source)
             found = imapmail.read_inbox(
-                location, login, since, self._deadline, self._known, self._with_outgoing
+                location,
+                login,
+                since,
+                self._deadline,
+                self._known,
+                self._with_outgoing,
+                self._settled,
             )
         except imapmail.MailboxBlocked:
             raise SourceBlocked from None
@@ -595,17 +616,25 @@ class ImapMailSource:
         outgoing = None
         gaps: list[SourceGap] = []
         if found.sent is not None:
-            # One entry per thread id a reply names: the thread of the message it answers is
-            # among them (see `imapmail._threads_named`).
             outgoing = list(
                 dict.fromkeys(
-                    SourceOutgoing(thread, reply.sent)
-                    for reply in found.sent.messages
-                    for thread in reply.threads
+                    entry for reply in found.sent.messages for entry in _entries_of(reply)
                 )
             )
             gaps = [WHOLE_WINDOW] if found.sent.unplaced else []
         return SourceMailbox(self.kind, list(items.values()), skipped, refreshed, outgoing, gaps)
+
+
+def _entries_of(reply: imapmail.SentMessage) -> Iterator[SourceOutgoing]:
+    """A message of the operator's Sent folder as outgoing messages: first as itself, in its own
+    thread, with its key and text, and then once more under each other thread id it names, the
+    thread of the message it answers being among them (see `imapmail._threads_named`). A message
+    that names none starts a thread and answers none."""
+    text = None if reply.text is None else outgoing_text(reply.text)
+    yield SourceOutgoing(reply.thread, reply.sent, text, reply.key, answers=bool(reply.threads))
+    for thread in reply.threads:
+        if thread != reply.thread:
+            yield SourceOutgoing(thread, reply.sent)
 
 
 def parse_conversations(document: object) -> SourceMailbox:
@@ -853,13 +882,17 @@ def open_source(
     whatsapp_max_silence: timedelta | None = None,
     known: imapmail.KnownKeys = imapmail.no_keys,
     with_outgoing: bool = True,
+    settled: imapmail.KnownKeys | None = None,
 ) -> ItemSource:
     """The adapter for one account, once its credentials file has passed the mode check.
 
     `imessage_max_silence` is the setting of the iMessage source alone, `whatsapp_max_silence`
     that of the WhatsApp source, and `mailbox_read_deadline` and `known` (the IMAP messages the
-    gate holds) those of the IMAP sources. A mail source reads the operator's replies (the Sent
-    folder, Sent Items) unless `with_outgoing` is false, as it is for a caller that stores none.
+    gate holds) those of the IMAP sources. A mail source reads the operator's messages (the Sent
+    folder, Sent Items) unless `with_outgoing` is false, as it is for a caller that stores none,
+    without their text. With `settled` (which of some Sent messages' keys have their commitment
+    made) it reads the text of the others and nothing else, as the worker needs it to read them
+    for a promise; no other kind looks at it.
     Raises CredentialsError, which carries no detail, if the file cannot be used.
     """
     secret = read_credentials(credentials) if credentials is not None else None
@@ -867,7 +900,13 @@ def open_source(
         if secret is None:
             raise SourceBlocked
         return ImapMailSource(
-            cast(SourceKind, kind), location, secret, mailbox_read_deadline, known, with_outgoing
+            cast(SourceKind, kind),
+            location,
+            secret,
+            mailbox_read_deadline,
+            known,
+            with_outgoing,
+            settled,
         )
     if kind == "o365_mail":
         if secret is None or credentials is None:
@@ -875,7 +914,7 @@ def open_source(
         # Imported late: MSAL and its HTTP library load only for an account that needs them.
         from glovebox.o365 import O365MailSource
 
-        return O365MailSource(location, credentials, secret, with_outgoing)
+        return O365MailSource(location, credentials, secret, with_outgoing, settled)
     adapter = FIXTURE_SOURCES.get(kind)
     if adapter is None:
         raise SourceError

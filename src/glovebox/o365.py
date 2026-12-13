@@ -33,6 +33,7 @@ from zoneinfo import ZoneInfo
 import msal
 
 from glovebox.credentials import CredentialsError, Secret, write_credentials
+from glovebox.imapmail import KnownKeys
 from glovebox.sources import (
     BLOCKED_HTTP_STATUSES,
     FETCH_TIMEOUT_SECONDS,
@@ -42,6 +43,7 @@ from glovebox.sources import (
     SourceBlocked,
     SourceError,
     SourceGap,
+    SourceIncomplete,
     SourceItem,
     SourceKind,
     SourceMailbox,
@@ -95,10 +97,12 @@ MAX_MESSAGES = 5_000
 # One read, its token and all its pages, ends by then whatever the servers do.
 READ_DEADLINE_SECONDS = 60
 MESSAGES_PATH = "/me/mailFolders/inbox/messages"
-# The operator's Sent Items, read for `answered`: two fields of each message, so a page can be
-# long.
+# The operator's Sent Items, read for `answered` and the commitments: the message's ID, the
+# conversation it is in and the minute it was sent, so a page can be long. The text, `subject`
+# and `body`, is asked for only by the read the background worker makes for it.
 SENT_PATH = "/me/mailFolders/sentitems/messages"
-SENT_FIELDS = "conversationId,sentDateTime"
+SENT_FIELDS = "id,conversationId,sentDateTime"
+SENT_TEXT_FIELDS = f"{SENT_FIELDS},subject,body"
 SENT_PAGE_SIZE = 100
 FIELDS = "id,conversationId,from,receivedDateTime,isRead,hasAttachments,subject,body"
 # Plain text bodies, and message IDs that stay the same when a message is moved to another
@@ -278,17 +282,27 @@ class O365MailSource:
 
     The account's source is the Graph endpoint and its credentials file the login made by
     `glovebox o365-login`. A message that cannot be understood is skipped and counted.
+
+    The operator's Sent Items come with the minute, the conversation and the ID of each, and no
+    text. Only a source given `settled` (the IDs of those whose commitment is made) reads their
+    text, and then reads nothing else: the worker's read of the messages that wait.
     """
 
     kind: SourceKind = "o365_mail"
 
     def __init__(
-        self, location: str, credentials: Path, secret: Secret, with_outgoing: bool = True
+        self,
+        location: str,
+        credentials: Path,
+        secret: Secret,
+        with_outgoing: bool = True,
+        settled: KnownKeys | None = None,
     ) -> None:
         self._location = location
         self._credentials = credentials
         self._secret = secret
         self._with_outgoing = with_outgoing
+        self._settled = settled
 
     def fetch(self, since: datetime, now: datetime) -> SourceMailbox:
         deadline = time.monotonic() + READ_DEADLINE_SECONDS
@@ -315,8 +329,27 @@ class O365MailSource:
     def _remember(self, session: Session) -> None:
         remember(self._credentials, session)
 
+    def _read_outgoing_text(
+        self, base: str, token: str, since: datetime, deadline: float, settled: KnownKeys
+    ) -> SourceMailbox:
+        """The Sent Items that wait for a commitment, with their text, and nothing of the inbox.
+        Sent Items that cannot be read (refused, or no answer) leave none, as for `answered`,
+        and are no failure of the account; a read cut off after it had some hands those on, as
+        the inbox read of an IMAP account does."""
+        try:
+            replies = read_sent(base, token, since, deadline, settled)
+        except SourceError:
+            logger.warning("the Sent Items of an Office 365 account could not be read")
+            return SourceMailbox(account_key="o365", items=[])
+        mailbox = SourceMailbox(account_key="o365", items=[], outgoing=replies.messages)
+        if not replies.complete:
+            raise SourceIncomplete(mailbox)
+        return mailbox
+
     def _read(self, token: str, since: datetime, deadline: float) -> SourceMailbox:
         base = self._location.rstrip("/")
+        if self._settled is not None:
+            return self._read_outgoing_text(base, token, since, deadline, self._settled)
         first = (
             f"{base}{MESSAGES_PATH}?$select={FIELDS}"
             f"&$filter={quote('receivedDateTime ge ' + utc_text(since))}"
@@ -367,48 +400,68 @@ class O365MailSource:
 
 @dataclass(frozen=True)
 class SentItems:
-    """The operator's replies of the window as the source hands them over, and where it cannot
-    vouch for having every one."""
+    """The operator's messages of the window as the source hands them over, and where it cannot
+    vouch for having every one. Not `complete`: a read of the text that failed after it had
+    some, which are these."""
 
     messages: list[SourceOutgoing]
     gaps: list[SourceGap]
+    complete: bool = True
 
 
-def read_sent(base: str, token: str, since: datetime, deadline: float) -> SentItems:
-    """Sent Items from `since` on, newest first: for each message the conversation it is in and
-    the minute it was sent, which are the only two fields selected (never a body, a subject or
-    a recipient). Conversation IDs are Exchange's own threading, the key an inbox message of
+def read_sent(
+    base: str, token: str, since: datetime, deadline: float, settled: KnownKeys | None = None
+) -> SentItems:
+    """Sent Items from `since` on, newest first: for each message its ID, the conversation it is
+    in and the minute it was sent, which are the only fields selected (never a body, a subject
+    or a recipient). Conversation IDs are Exchange's own threading, the key an inbox message of
     the same conversation has.
 
     A message with no readable conversation or time may be the reply that answers an item, so
     it puts the whole window in doubt; more messages than `MAX_MESSAGES` leave the window before
     the oldest one kept in doubt. Raises SourceBlocked or SourceError as a Graph read does.
+
+    With `settled`, which says which of some message IDs need no text (the commitment of each
+    is made), the subject and the body are selected too, and only the messages that are not
+    settled are returned, with their text. No gaps are named then: the caller stores none of
+    it. A read that fails after it has some of them returns those, not `complete`.
     """
+    with_text = settled is not None
     first = (
-        f"{base}{SENT_PATH}?$select={SENT_FIELDS}"
+        f"{base}{SENT_PATH}?$select={SENT_TEXT_FIELDS if with_text else SENT_FIELDS}"
         f"&$filter={quote('sentDateTime ge ' + utc_text(since))}"
         f"&$orderby={quote('sentDateTime desc')}&$top={SENT_PAGE_SIZE}"
     )
     origin = urlsplit(base)[:2]
     found: dict[SourceOutgoing, None] = {}
     unplaced = False
+    complete = True
     page: str | None = first
     while page is not None:
-        document = get_page(page, token, deadline)
+        try:
+            document = get_page(page, token, deadline)
+        except SourceError:
+            if not (with_text and found):
+                raise
+            complete = False
+            break
         messages = document.get("value")
         if not isinstance(messages, list):
             raise SourceError
-        for message in messages:
-            reply = parse_graph_sent(message)
-            if reply is None:
-                unplaced = True
-            else:
-                found[reply] = None
+        replies = [parse_graph_sent(message, with_text) for message in messages]
+        unplaced = unplaced or None in replies
+        placed = [reply for reply in replies if reply is not None]
+        if settled is not None:
+            done = settled([reply.key for reply in placed if reply.key is not None])
+            placed = [reply for reply in placed if reply.key not in done]
+        found.update(dict.fromkeys(placed))
         page = next_page(document, origin)
         if len(found) >= MAX_MESSAGES:
             break
     kept = list(found)[:MAX_MESSAGES]
     gaps: list[SourceGap] = []
+    if with_text:
+        return SentItems(kept, gaps, complete)
     if unplaced:
         gaps.append(WHOLE_WINDOW)
     elif page is not None or len(kept) < len(found):
@@ -417,16 +470,24 @@ def read_sent(base: str, token: str, since: datetime, deadline: float) -> SentIt
     return SentItems(kept, gaps)
 
 
-def parse_graph_sent(message: object) -> SourceOutgoing | None:
+def parse_graph_sent(message: object, with_text: bool = False) -> SourceOutgoing | None:
     """One Sent Items message as an outgoing message, or None if it has no conversation or time
-    that can be read."""
+    that can be read. A message with no ID has no key, and no commitment waits for it. The text
+    is the subject and the body, read only `with_text`: None if there is none."""
     if not isinstance(message, Mapping):
         return None
     conversation = message.get("conversationId")
     sent = parse_received(message.get("sentDateTime"))
     if not isinstance(conversation, str) or not conversation or sent is None:
         return None
-    return SourceOutgoing(conversation, sent)
+    identifier = message.get("id")
+    text = graph_text_of(message) if with_text else ""
+    return SourceOutgoing(
+        conversation,
+        sent,
+        text if text.strip() else None,
+        identifier if isinstance(identifier, str) and identifier else None,
+    )
 
 
 def remember(credentials: Path, session: Session) -> None:

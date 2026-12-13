@@ -162,8 +162,9 @@ class PreparedItem:
 
 @dataclass(frozen=True)
 class PreparedMessage:
-    """An in-window message of the operator that has text, with a keyed digest of its thread,
-    minute and text: what a stored commitment is known by."""
+    """An in-window message of the operator that has text or a key, with a keyed digest of its
+    thread, minute and text (of its key alone, where it has one): what a stored commitment is
+    known by."""
 
     message_digest: str
     message: SourceOutgoing
@@ -211,7 +212,8 @@ class PreparedMailbox:
     outgoing: list[SourceOutgoing] | None = None
     # The spans (first and last minute) of the window in which they may be missing.
     outgoing_gaps: list[tuple[str, str]] = field(default_factory=list)
-    # The messages among them that have text, for the classifier to read.
+    # The messages among them that have text, for the classifier to read, or a key, which
+    # names the commitment that waits for the text a source hands over apart from a read.
     commitments: list[PreparedMessage] = field(default_factory=list)
 
 
@@ -272,6 +274,13 @@ class Store:
                 if window_start <= minute(message.sent) <= window_end
             ]
         )
+        # One commitment for each message, though a mail names it under several threads: its
+        # first entry, the one with its own thread, is the one kept.
+        messages: dict[str, PreparedMessage] = {}
+        for message in outgoing or []:
+            if message.text or message.key:
+                digest = _message_digest(content_key, message)
+                messages.setdefault(digest, PreparedMessage(digest, message))
         return PreparedMailbox(
             account,
             items,
@@ -279,11 +288,7 @@ class Store:
             {handle: mailbox.refreshed[upstream] for upstream, handle in refreshed.items()},
             outgoing,
             _gap_minutes(mailbox.outgoing_gaps, window_start, window_end),
-            [
-                PreparedMessage(_message_digest(content_key, message), message)
-                for message in outgoing or []
-                if message.text
-            ],
+            list(messages.values()),
         )
 
     def commit_mailbox(
@@ -312,7 +317,8 @@ class Store:
         stored items it did not come back to stay, so that the next read continues from there,
         and the sync state, which the caller marks as the failure it is, is left alone.
 
-        The messages of the operator that have text are kept as commitments the same way, under
+        The messages of the operator that have text, or a key where the text is read apart from
+        a read, are kept as commitments the same way, under
         `commitment_digest`: one made for exactly that message and configuration stays, whatever
         its status, and any other waits as `unanswered` says (`pending`, or `unavailable` for
         an account with no classifier). They too are replaced as a whole by a complete fetch, so
@@ -437,6 +443,7 @@ class Store:
                             minute(message.sent),
                         )
                         for message in prepared.outgoing or []
+                        if message.answers
                     ],
                 )
                 status: SyncStatus = "incomplete" if prepared.skipped else "current"
@@ -514,6 +521,27 @@ class Store:
                 (account, config_digest, limit),
             ).fetchall()
         return [WaitingMessage(*row) for row in rows]
+
+    def settled_messages(self, account: str, keys: Sequence[str], config_digest: str) -> set[str]:
+        """The keys among `keys` of the account's messages of the operator whose commitment is
+        made under `config_digest`: a source that reads their text apart from a read need not
+        read it again. One that waits for the classifier, or is to be made again under another
+        configuration, is not among them."""
+        with self._reader() as database:
+            content_key = _meta_key(database, "content_key")
+            by_digest = {_key_digest(content_key, key): key for key in keys}
+            wanted = list(by_digest)
+            settled: set[str] = set()
+            for start in range(0, len(wanted), SQL_VARIABLES):
+                chunk = wanted[start : start + SQL_VARIABLES]
+                rows = database.execute(
+                    "select message_digest from commitments where account_handle = ?"
+                    " and config_digest = ? and status not in ('pending', 'unavailable')"
+                    f" and message_digest in ({', '.join('?' * len(chunk))})",
+                    (account, config_digest, *chunk),
+                )
+                settled.update(by_digest[row[0]] for row in rows)
+        return settled
 
     def store_commitment(
         self, account: str, message_digest: str, config_digest: str, result: Commitment
@@ -1113,11 +1141,19 @@ def _content_digest(key: bytes, text: str) -> str:
 
 
 def _message_digest(key: bytes, message: SourceOutgoing) -> str:
-    """A keyed digest of a message of the operator's thread, minute and text: what a stored
-    commitment is known by. Not the text itself, and not a way back to it."""
+    """A keyed digest of a message of the operator's thread, minute and text, or of its key
+    alone where it has one (a message does not change once it is in the Sent folder): what a
+    stored commitment is known by. Not the text itself, and not a way back to it."""
+    if message.key is not None:
+        return _key_digest(key, message.key)
     return _content_digest(
         key, json.dumps([message.thread_key, minute(message.sent), message.text])
     )
+
+
+def _key_digest(key: bytes, upstream_key: str) -> str:
+    """The digest of a message of the operator that a source names by its upstream ID."""
+    return _content_digest(key, json.dumps(["key", upstream_key]))
 
 
 def _stored_classification(
