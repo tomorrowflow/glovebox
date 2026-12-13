@@ -452,7 +452,6 @@ async def observe_gate(gate: RunningGate) -> dict[str, str]:
         channels["commitment-page"] = commitment_page.model_dump_json(by_alias=True)
         foreign_cursor_calls: list[tuple[str, dict[str, object]]] = []
         if (cursor := next_cursor(commitment_page)) is not None:
-            # A fixture with no open commitment has no second page, which is not a gap here.
             foreign_cursor_calls += [
                 (COMMITMENTS_TOOL, {"limit": 1, "sort": "due_desc", "cursor": cursor}),
                 (COMMITMENTS_TOOL, {"limit": 1, "direction": "by_me", "cursor": cursor}),
