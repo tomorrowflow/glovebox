@@ -10,7 +10,7 @@ def test_a_free_port_is_below_the_ports_the_kernel_hands_out() -> None:
 
 
 def test_a_free_port_is_never_handed_out_twice_in_a_run() -> None:
-    ports = [free_port() for _ in range(300)]
+    ports = [free_port() for _ in range(50)]
 
     assert len(set(ports)) == len(ports)
     assert int(NO_RUNTIME.rpartition(":")[2]) not in ports

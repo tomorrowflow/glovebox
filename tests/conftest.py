@@ -2,6 +2,7 @@ import fcntl
 import json
 import os
 import random
+import resource
 import socket
 import subprocess
 import sys
@@ -43,10 +44,6 @@ def raise_open_file_limit() -> None:
     Each test starts its own gate and stand-ins, and a worker of `pytest -n auto` runs many of
     them, so the usual soft limit of 1024 runs out ("Too many open files") at random. Children
     inherit the raised limit."""
-    try:
-        import resource
-    except ImportError:
-        return
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     if soft == hard:
         return
@@ -69,7 +66,7 @@ def anyio_backend() -> str:
 # A port is picked, released and bound by a service a moment later. Workers of `pytest -n auto`,
 # and runs on one machine, must not pick the same one, and the kernel must not hand it out in
 # between: these ports are below the range it hands out (32768 on Linux, 49152 on macOS), and
-# each is claimed by a lock on a file kept open until the process ends.
+# each is claimed by a lock on a file kept open (one descriptor) until the process ends.
 PORT_RANGE = range(12000, 32000)
 PORT_LOCKS = Path(tempfile.gettempdir()) / f"glovebox-test-ports-{os.getuid()}"
 _claimed: list[IO[bytes]] = []
