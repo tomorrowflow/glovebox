@@ -1,11 +1,11 @@
 """Acceptance tests of `by_me` commitments (ADR 0001, 0002 and its addendum, 0006, GLB-1.69).
 
 The text of the operator's own messages reaches the classifier and goes no further: what rests
-is a closed value (`yes`, `no`, `unknown`) and a due minute. No tool serves a commitment yet
-(`list_commitments` is a later ticket), so the tests that look at what was made read the
-database file and say so; what must never cross the gate is checked through every tool and
-every stored file. The classifier is the scripted stub, which records what it is asked and can
-be made as slow as a model.
+is a closed value (`yes`, `no`, `unknown`) and a due minute. `list_commitments` serves only the
+open ones (`tests/test_list_commitments.py`), so the tests that look at everything that was made
+read the database file and say so; what must never cross the gate is checked through every tool
+and every stored file. The classifier is the scripted stub, which records what it is asked and
+can be made as slow as a model.
 """
 
 import json

@@ -63,6 +63,9 @@ TopicId = Annotated[
     str, StringConstraints(pattern=TOPIC_ID_PATTERN, min_length=1, max_length=TOPIC_ID_MAX_LENGTH)
 ]
 YesNoUnknown = Literal["yes", "no", "unknown"]
+YesNo = Literal["yes", "no"]
+# Whose commitment it is: `of_me` was asked of the account owner, `by_me` promised by them.
+Direction = Literal["of_me", "by_me"]
 # What the `answered` field and its filter mean, for the output schema and the input schema alike.
 ANSWERED_TEXT = (
     "Whether the account owner wrote in the item's thread in a later minute than the item "

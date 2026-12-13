@@ -69,6 +69,7 @@ MAX_PROPOSED_TIMES = 3
 
 # Limits that bound side channels (ADR 0001).
 WINDOW_DAYS = 30  # mail is neither ingested nor served beyond this
+COMMITMENT_OPEN_DAYS = 7  # a commitment is open until its due minute and this many days after
 LOOK_AHEAD_DAYS = 90  # calendar events are neither ingested nor served beyond this
 MAX_EVENTS = 2000  # events kept for one calendar account; later ones count as skipped
 MAX_ITEMS = 50  # items, events, windows or groups in one response

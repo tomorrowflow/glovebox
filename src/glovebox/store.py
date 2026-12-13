@@ -28,16 +28,26 @@ from glovebox.classification import SEMANTIC_FIELDS, UNKNOWN, Classification, Co
 from glovebox.db import MINT_ATTEMPTS, new_handle
 from glovebox.fields import ClassificationStatus
 from glovebox.formats import (
+    COMMITMENT_OPEN_DAYS,
     COUNT_CAP,
     COUNT_CAPPED,
     MAX_EVENTS,
+    MINUTE_LENGTH,
     SKIPPED_CAP,
     SKIPPED_CAPPED,
     WINDOW_DAYS,
     minute,
 )
 from glovebox.labels import contact_digest, sender_identity
-from glovebox.query import EventFilters, EventSortOrder, Filters, GroupBy, SortOrder
+from glovebox.query import (
+    CommitmentFilters,
+    CommitmentSortOrder,
+    EventFilters,
+    EventSortOrder,
+    Filters,
+    GroupBy,
+    SortOrder,
+)
 from glovebox.sources import (
     READ_ONLY_ENFORCEMENT,
     ReadStatus,
@@ -70,6 +80,12 @@ SORT_ORDERS: dict[SortOrder, str] = {
 EVENT_SORT_ORDERS: dict[EventSortOrder, str] = {
     "start_asc": "start_time, end_time, event_handle",
     "start_desc": "start_time desc, end_time desc, event_handle",
+}
+# The fixed sort orders of commitments, each ending in what tells two of them apart (the item's
+# handle or the message's digest) so that a page boundary is stable.
+COMMITMENT_SORT_ORDERS: dict[CommitmentSortOrder, str] = {
+    "due_asc": "due, direction, row_key",
+    "due_desc": "due desc, direction, row_key",
 }
 EVENT_COLUMNS = (
     "event_handle, account_handle, start_time, end_time, all_day, busy_status, accounts.label"
@@ -827,6 +843,62 @@ class Store:
             for row in rows
         ]
 
+    def list_commitments(
+        self,
+        accounts: Sequence[str],
+        now: datetime,
+        filters: CommitmentFilters,
+        order: CommitmentSortOrder,
+        limit: int,
+        offset: int,
+    ) -> list[dict[str, Any]]:
+        """One page of the open commitments of `accounts`, as stored: the incoming items that ask
+        for a reply or an action with a known deadline and that the operator has not answered
+        (`of_me`), and the promises the classifier found in the operator's own messages (`by_me`).
+
+        A commitment is open until its due minute and `COMMITMENT_OPEN_DAYS` days after, so one
+        due exactly that long ago is closed. It is overdue once the minute of `now` is past the
+        due minute. Nothing here vouches for the values. Commitments of any other account in the
+        database are not served.
+        """
+        first, last = window(now)
+        closed_through = minute(now - timedelta(days=COMMITMENT_OPEN_DAYS))
+        now_minute = minute(now)
+        marks = ", ".join("?" for _ in accounts)
+        parameters: list[object] = [now_minute, *[*accounts, first, last, closed_through] * 2]
+        conditions: list[str] = []
+        for condition, value in (
+            ("direction = ?", filters.direction),
+            ("due >= ?", filters.due_from),
+            ("due <= ?", filters.due_to),
+            ("overdue = ?", filters.overdue),
+        ):
+            if value is not None:
+                conditions.append(condition)
+                parameters.append(value)
+        with self._reader() as database:
+            rows = database.execute(
+                "select direction, account_handle, thread_handle, sender_handle, sender_label,"
+                " account_label, due, case when due < ? then 'yes' else 'no' end as overdue"
+                f" from ({_open_commitments(marks)})"
+                f" where {' and '.join(conditions) or '1'}"
+                f" order by {COMMITMENT_SORT_ORDERS[order]} limit ? offset ?",
+                (*parameters, limit, offset),
+            ).fetchall()
+        return [
+            {
+                "direction": row[0],
+                "account_handle": row[1],
+                "thread_handle": row[2],
+                "sender_handle": row[3],
+                "sender_label": row[4],
+                "account_label": row[5],
+                "due": row[6],
+                "overdue": row[7],
+            }
+            for row in rows
+        ]
+
     def list_events(
         self,
         accounts: Sequence[str],
@@ -874,6 +946,55 @@ class Store:
                 (*parameters, *BLOCKING_STATUSES),
             ).fetchall()
         return [_event(row) for row in rows]
+
+
+# The item of a commitment's thread nearest to its message on one side: the received minute and
+# the item handle, joined (both are of a fixed length), so that the nearest is the `max` or the
+# `min` of them. SQLite takes no outer column in the `order by` of a subquery, but does in a
+# `where`.
+_NEARBY_ITEM = (
+    "(select {pick}(nearby.received || nearby.item_handle) from items as nearby"
+    " where nearby.account_handle = commitments.account_handle"
+    " and nearby.thread_handle = commitments.thread_handle"
+    " and nearby.received {side} commitments.sent)"
+)
+
+
+def _open_commitments(marks: str) -> str:
+    """The query that selects every open commitment of the accounts the `marks` stand for, one
+    row each, with the columns `list_commitments` reads. Its parameters, twice over (once for
+    each half): the accounts, the first and last minute of the window and the last minute at
+    which a due minute is already closed.
+
+    `of_me` rows are the stored items; `by_me` rows are the stored commitments that are a
+    promise with a due minute. The other side of a promise is the sender of the item in its
+    thread that the operator most likely wrote to: the latest before the message was sent, else
+    the earliest after it, else none. Column names come from this module; every value is a
+    parameter.
+    """
+    return (
+        "select 'of_me' as direction, items.account_handle as account_handle,"
+        " items.thread_handle as thread_handle, items.sender_handle as sender_handle,"
+        " contact_labels.label as sender_label, accounts.label as account_label,"
+        " items.deadline as due, items.item_handle as row_key"
+        f" from {ITEMS_WITH_LABELS}"
+        f" where items.account_handle in ({marks}) and items.received >= ? and items.received <= ?"
+        " and items.deadline > ?"
+        " and (items.reply_needed = 'yes' or items.action_requested = 'yes')"
+        f" and {ANSWERED} != 'yes'"
+        " union all"
+        " select 'by_me', promise.account_handle, promise.thread_handle,"
+        " other.sender_handle, contact_labels.label, accounts.label, promise.due,"
+        " promise.message_digest"
+        " from (select account_handle, thread_handle, due, message_digest,"
+        f" substr(coalesce({_NEARBY_ITEM.format(pick='max', side='<=')},"
+        f" {_NEARBY_ITEM.format(pick='min', side='>')}), {MINUTE_LENGTH + 1}) as other_item"
+        f" from commitments where account_handle in ({marks})"
+        " and sent >= ? and sent <= ? and due > ? and commitment = 'yes') as promise"
+        " left join items as other on other.item_handle = promise.other_item"
+        " left join contact_labels on contact_labels.digest = other.contact_digest"
+        " left join accounts on accounts.handle = promise.account_handle"
+    )
 
 
 def _event(row: Sequence[Any]) -> dict[str, Any]:
