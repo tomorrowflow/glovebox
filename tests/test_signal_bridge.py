@@ -27,6 +27,7 @@ import pytest
 
 from glovebox import signal_bridge
 from glovebox.signal_bridge import Bridge, Event, History, parse_envelope, private_directory
+from glovebox.sources import MAX_TEXT_CHARS
 from tests.client import LIST_TOOL, agent_client
 from tests.conftest import GateStarter, operator
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
@@ -103,7 +104,7 @@ def sync(destination: dict[str, object], sent: int = 1, **data: object) -> dict[
     )
 
 
-def test_a_message_the_operator_sent_elsewhere_is_a_sent_event_with_no_text() -> None:
+def test_a_message_the_operator_sent_elsewhere_is_a_sent_event_with_its_text() -> None:
     direct = parse_envelope(sync({"destinationNumber": DAVE}, sent=7))
     uuid = parse_envelope(sync({"destinationUuid": "u-9"}, sent=8))
     group = parse_envelope(sync({"groupInfo": {"groupId": "g1"}}, sent=9))
@@ -111,12 +112,28 @@ def test_a_message_the_operator_sent_elsewhere_is_a_sent_event_with_no_text() ->
         sync({"destinationNumber": DAVE}, sent=10, message=None, attachments=[{}])
     )
 
-    # Only where and when it was written: the conversation, named as an incoming message names
-    # it, and the timestamp the operator's own device gave it.
-    assert direct == Event("sent", f"dm:{DAVE}|7", f"dm:{DAVE}", sent_at=7)
-    assert uuid == Event("sent", "dm:u-9|8", "dm:u-9", sent_at=8)
-    assert group == Event("sent", "group:g1|9", "group:g1", sent_at=9)
+    # Where and when it was written: the conversation, named as an incoming message names it, and
+    # the timestamp the operator's own device gave it; and the text, for the classifier.
+    assert direct == Event("sent", f"dm:{DAVE}|7", f"dm:{DAVE}", text="mine", sent_at=7)
+    assert uuid == Event("sent", "dm:u-9|8", "dm:u-9", text="mine", sent_at=8)
+    assert group == Event("sent", "group:g1|9", "group:g1", text="mine", sent_at=9)
     assert media == Event("sent", f"dm:{DAVE}|10", f"dm:{DAVE}", sent_at=10)
+
+
+def test_the_text_of_the_operators_sent_message_is_cut_and_nothing_else_is_read() -> None:
+    long = parse_envelope(sync({"destinationNumber": DAVE}, message="x" * 20_000))
+    odd = parse_envelope(sync({"destinationNumber": DAVE}, message=5, attachments=[{}]))
+    quoted = parse_envelope(
+        sync(
+            {"destinationNumber": DAVE},
+            quote={"text": "quoted words"},
+            previews=[{"title": "preview words"}],
+        )
+    )
+
+    assert long is not None and len(long.text) == MAX_TEXT_CHARS
+    assert odd is not None and odd.text == ""
+    assert quoted is not None and quoted.text == "mine"
 
 
 def test_a_disappearing_message_of_the_operator_carries_its_lifetime() -> None:
@@ -279,17 +296,21 @@ def sent(
     history.apply(event, delivered)
 
 
-def test_the_operators_messages_are_kept_as_where_and_when_for_the_same_time_as_others(
+def test_the_operators_messages_are_kept_with_their_text_for_the_same_time_as_others(
     history: History,
 ) -> None:
-    sent(history, "a", NOW, conversation="dm:a")
+    sent(history, "a", NOW, conversation="dm:a", text="first words")
     sent(history, "c", NOW, conversation="dm:c", expires_in=timedelta(hours=1))
-    sent(history, "a", NOW + timedelta(minutes=10), conversation="dm:other")  # delivered twice
+    # Delivered twice: the first delivery is kept, as for a received message.
+    sent(history, "a", NOW + timedelta(minutes=10), conversation="dm:other", text="again")
 
     first = history.recent_sent(NOW + timedelta(minutes=30))
     sent(history, "b", NOW + timedelta(days=29), conversation="group:g")
 
-    assert first == [("a", "dm:a", int(NOW.timestamp())), ("c", "dm:c", int(NOW.timestamp()))]
+    assert first == [
+        ("a", "dm:a", int(NOW.timestamp()), "first words"),
+        ("c", "dm:c", int(NOW.timestamp()), ""),
+    ]
     assert [row[0] for row in history.recent_sent(NOW + timedelta(days=29, hours=1))] == ["b", "a"]
     assert [row[0] for row in history.recent_sent(NOW + timedelta(days=30, seconds=1))] == ["b"]
     assert history.recent_sent(NOW + timedelta(days=60)) == []
@@ -310,23 +331,83 @@ def test_a_message_of_the_operator_is_dated_when_it_was_written_not_when_it_arri
 
     rows = history.recent_sent(NOW + timedelta(hours=1))
 
-    assert [(key, when) for key, _, when in rows] == [
+    assert [(key, when) for key, _, when, _ in rows] == [
         ("ahead", int(NOW.timestamp())),
         ("late", int((NOW - timedelta(hours=1)).timestamp())),
     ]
 
 
-def test_a_message_of_the_operator_leaves_no_text_in_the_history_file(
+def test_a_message_of_the_operator_holds_no_sender_in_the_history_file(
     history: History, tmp_path: Path
 ) -> None:
-    columns = {
-        row[1]
-        for row in sqlite3.connect(tmp_path / "data" / "history.db").execute(
-            "pragma table_info(sent)"
-        )
-    }
+    with closing(sqlite3.connect(tmp_path / "data" / "history.db")) as database:
+        columns = {row[1] for row in database.execute("pragma table_info(sent)")}
 
-    assert columns == {"key", "conversation", "sent", "expires"}
+    assert columns == {"key", "conversation", "sent", "expires", "text"}
+
+
+def stored_sent_texts(path: Path) -> list[str]:
+    """The text the history file holds of the operator's own messages, read without going
+    through the bridge (and so without anything that prunes)."""
+    with closing(sqlite3.connect(path)) as database:
+        return [row[0] for row in database.execute("select text from sent where text != ''")]
+
+
+def test_the_text_of_the_operators_messages_leaves_the_file_with_the_thirty_days(
+    history: History, tmp_path: Path
+) -> None:
+    path = tmp_path / "data" / "history.db"
+    sent(history, "old", NOW, text="month old words")
+    sent(history, "fading", NOW, text="fading words", expires_in=timedelta(hours=1))
+    assert sorted(stored_sent_texts(path)) == ["fading words", "month old words"]
+
+    history.prune(NOW + timedelta(hours=2))
+    assert stored_sent_texts(path) == ["month old words"]
+    assert b"fading words" not in path.read_bytes()
+
+    sent(history, "new", NOW + timedelta(days=20), text="newer words")
+    assert sorted(stored_sent_texts(path)) == ["month old words", "newer words"]
+
+    history.prune(NOW + timedelta(days=30, seconds=1))
+    assert stored_sent_texts(path) == ["newer words"]
+    assert b"month old words" not in path.read_bytes()
+
+    history.prune(NOW + timedelta(days=51))
+    assert stored_sent_texts(path) == []
+    assert b"newer words" not in path.read_bytes()
+
+
+def test_text_written_before_the_window_is_never_kept_however_late_it_arrives(
+    history: History, tmp_path: Path
+) -> None:
+    sent(history, "ancient", NOW, written=NOW - timedelta(days=31), text="ancient words")
+
+    assert stored_sent_texts(tmp_path / "data" / "history.db") == []
+    assert b"ancient words" not in (tmp_path / "data" / "history.db").read_bytes()
+
+
+def test_a_history_from_before_the_operators_text_was_kept_gains_the_column(
+    tmp_path: Path,
+) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    with closing(sqlite3.connect(path)) as database:
+        database.execute(
+            "create table sent (key text primary key, conversation text not null,"
+            " sent integer not null, expires integer not null)"
+        )
+        database.execute(
+            "insert into sent values ('a', 'dm:a', ?, ?)",
+            (int(NOW.timestamp()), int((NOW + timedelta(days=30)).timestamp())),
+        )
+        database.commit()
+
+    history = History(path)
+    history.apply(Event("sent", "b", "dm:b", text="new words", sent_at=millis(NOW)), NOW)
+
+    assert history.recent_sent(NOW) == [
+        ("a", "dm:a", int(NOW.timestamp()), ""),
+        ("b", "dm:b", int(NOW.timestamp()), "new words"),
+    ]
 
 
 def test_the_history_holds_gaps_where_the_bridge_was_not_listening(history: History) -> None:
@@ -894,6 +975,68 @@ def test_a_restart_after_a_long_stop_clears_what_expired_while_it_was_down(tmp_p
         wait_for(lambda: stored_texts(path) == [], "the startup prune")
 
     assert b"left behind" not in path.read_bytes()
+
+
+def test_expired_outgoing_text_leaves_the_file_with_no_message_and_no_read(tmp_path: Path) -> None:
+    """The bridge is never linked, so it refuses every read, and nothing arrives: only the
+    housekeeping can remove the text of the operator's own messages."""
+    clock = Clock()
+    config = private_directory(private_directory(tmp_path / "data") / "signal-cli")
+    path = tmp_path / "data" / "history.db"
+    history = History(path)
+    bridge = Bridge(ACCOUNT, config, history, clock)
+    sent(history, "a", NOW, text="month words")
+    sent(history, "b", NOW, text="fading words", expires_in=timedelta(hours=1))
+    assert len(stored_sent_texts(path)) == 2
+
+    with housekeeping_running(bridge):
+        clock.now = NOW + timedelta(hours=2)
+        wait_for(lambda: stored_sent_texts(path) == ["month words"], "the disappearing text to go")
+        assert b"fading words" not in path.read_bytes()
+        clock.now = NOW + timedelta(days=31)
+        wait_for(lambda: stored_sent_texts(path) == [], "the month-old text to go")
+
+    assert bridge.answer() == (403, b"")
+    assert b"month words" not in path.read_bytes()
+
+
+def served_outgoing(body: bytes) -> list[dict[str, Any]]:
+    """The messages of the operator in a document the bridge answered, oldest first."""
+    document = json.loads(body)
+    return [
+        message
+        for conversation in document["conversations"]
+        for message in conversation["messages"]
+        if message.get("from_me")
+    ]
+
+
+def test_the_bridge_serves_the_text_of_the_operators_messages_on_their_entries(
+    tmp_path: Path,
+) -> None:
+    written = millis(NOW - timedelta(minutes=5))
+    with running_bridge(tmp_path) as bridge:
+        for offset, text in enumerate(("I will send it", "And call you", "I will send it", None)):
+            bridge.receive(
+                sync(
+                    {"destinationNumber": DAVE},
+                    written + offset,
+                    message=text,
+                    attachments=[{}] if text is None else [],
+                )
+            )
+        wait_for(lambda: len(bridge.history.recent_sent(NOW)) == 4, "the messages of the operator")
+        status, body = bridge.get()
+
+    assert status == 200
+    # One per conversation, minute and text: a repeated line is one message, and a message with
+    # no text is only where and when, as before.
+    assert sorted(message.get("text", "") for message in served_outgoing(body)) == [
+        "",
+        "And call you",
+        "I will send it",
+    ]
+    assert all("from" not in message for message in served_outgoing(body))
 
 
 @pytest.mark.anyio

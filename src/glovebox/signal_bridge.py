@@ -90,7 +90,7 @@ def says_session_lost(text: str) -> bool:
 class Event:
     """One thing a received envelope means for the history."""
 
-    # `sent`: a message the operator wrote on another device, kept as where and when only.
+    # `sent`: a message the operator wrote on another device, kept as where, when and what.
     # `unreadable`: something that claims to be a message of the operator and cannot be placed.
     action: Literal["add", "edit", "delete", "sent", "unreadable"]
     key: str  # the sender and the sender's timestamp of the message the event is about
@@ -118,10 +118,11 @@ def _group(message: Mapping[str, object]) -> str | None:
 
 
 def _sent_event(sync: Mapping[str, object]) -> Event | None:
-    """A message the operator wrote on another device, as told to this one: only the
-    conversation and the timestamp are read, never the text, the quote or anything else. The
-    same rule as for a received message decides whether it is one: it carries text, an
-    attachment or a sticker, and is no reaction or deletion."""
+    """A message the operator wrote on another device, as told to this one: the conversation,
+    the timestamp and the text, which is kept 30 days at most and only for the classifier to
+    read for a promise; never the quote, the previews or anything else. The same rule as for a
+    received message decides whether it is one: it carries text, an attachment or a sticker, and
+    is no reaction or deletion."""
     message = sync.get("sentMessage")
     if not isinstance(message, Mapping) or "reaction" in message:
         return None
@@ -145,6 +146,7 @@ def _sent_event(sync: Mapping[str, object]) -> Event | None:
         "sent",
         f"{conversation}|{sent}",
         conversation=conversation,
+        text=_text(message.get("message")),
         expires_in=timedelta(seconds=min(expires, WINDOW // timedelta(seconds=1)))
         if isinstance(expires, int) and expires > 0
         else None,
@@ -222,15 +224,20 @@ class History:
             " sender text not null, received integer not null, expires integer not null,"
             " has_media integer not null, text text not null)"
         )
-        # The operator's own messages from other devices: where and when they were written, no
-        # text and no sender, kept as long as the received ones and not a day more.
+        # The operator's own messages from other devices: where and when they were written, and
+        # the text, so that the gate's classifier can read it for a promise. No sender. Kept as
+        # long as the received ones and not a day more: the text leaves with the row.
         self._db.execute(
             "create table if not exists sent (key text primary key, conversation text not null,"
-            " sent integer not null, expires integer not null)"
+            " sent integer not null, expires integer not null, text text not null default '')"
         )
+        columns = {row[1] for row in self._db.execute("pragma table_info(sent)")}
         # A table from before messages were dated by when they were written.
-        if "received" in {row[1] for row in self._db.execute("pragma table_info(sent)")}:
+        if "received" in columns:
             self._db.execute("alter table sent rename column received to sent")
+        # A table from before the text of the operator's messages was kept.
+        if "text" not in columns:
+            self._db.execute("alter table sent add column text text not null default ''")
         # The spans in which the bridge was listening (epoch seconds), so that what it could not
         # have heard is known: a gap is where nothing can be said of what the operator wrote.
         self._db.execute(
@@ -251,8 +258,8 @@ class History:
                     event.expires_in or WINDOW, WINDOW
                 )
                 self._db.execute(
-                    "insert or ignore into sent values (?, ?, ?, ?)",
-                    (event.key, event.conversation, written, int(expires.timestamp())),
+                    "insert or ignore into sent values (?, ?, ?, ?, ?)",
+                    (event.key, event.conversation, written, int(expires.timestamp()), event.text),
                 )
             elif event.action == "add":
                 expires = now + min(event.expires_in or WINDOW, WINDOW)
@@ -293,15 +300,16 @@ class History:
             ).fetchall()
         return [(k, c, s, r, bool(m), t) for k, c, s, r, m, t in rows]
 
-    def recent_sent(self, now: datetime) -> list[tuple[str, str, int]]:
+    def recent_sent(self, now: datetime) -> list[tuple[str, str, int, str]]:
         """The operator's messages inside the window, newest first: key, conversation, when they
-        wrote it (epoch seconds). Nothing else is kept of them."""
+        wrote it (epoch seconds), text (empty for a message with none). Nothing else is kept of
+        them."""
         with self._lock:
             self._prune(int(now.timestamp()))
             rows = self._db.execute(
-                "select key, conversation, sent from sent order by sent desc, key"
+                "select key, conversation, sent, text from sent order by sent desc, key"
             ).fetchall()
-        return [(k, c, s) for k, c, s in rows]
+        return [(k, c, s, t) for k, c, s, t in rows]
 
     def note_miss(self, now: datetime) -> None:
         """Note that a message was lost at `now`."""
@@ -546,16 +554,18 @@ class Bridge:
             if has_media:
                 message["media"] = [{}]
             entries.append((received, conversation, message))
-        # The operator's own messages: where and when only, and no `from` or text to carry.
-        # One per conversation and minute is all the gate can use, and keeps a chatty operator
-        # from crowding received messages out of the document's budget.
-        seen: set[tuple[str, str]] = set()
-        for key, conversation, received in self._history.recent_sent(now):
-            if (conversation, _minute(received)) not in seen:
-                seen.add((conversation, _minute(received)))
-                entries.append(
-                    (received, conversation, {"id": key, FROM_ME: True, "sent": _minute(received)})
-                )
+        # The operator's own messages: where, when and the text for the classifier, and no
+        # `from`. One per conversation, minute and text is all the gate can use (it tells two
+        # texts of one minute apart, and a message with none counts once), and keeps a chatty
+        # operator from crowding received messages out of the document's budget.
+        seen: set[tuple[str, str, str]] = set()
+        for key, conversation, received, text in self._history.recent_sent(now):
+            if (conversation, _minute(received), text) not in seen:
+                seen.add((conversation, _minute(received), text))
+                outgoing: dict[str, object] = {"id": key, FROM_ME: True, "sent": _minute(received)}
+                if text:
+                    outgoing["text"] = text
+                entries.append((received, conversation, outgoing))
         entries.sort(key=lambda entry: entry[0], reverse=True)  # newest first, as the budget wants
         conversations: dict[str, list[dict[str, object]]] = {}
         spent = 0
