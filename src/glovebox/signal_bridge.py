@@ -2,8 +2,9 @@
 
 Signal gives a linked device messages once, as they arrive, and no history. The bridge runs
 the maintained `signal-cli` (JSON-RPC mode, linked to the operator's account), keeps the
-received messages for the 30-day window in a local history and serves them to the gate as the
-messenger document of `glovebox.sources.parse_conversations`. It holds the raw text and a
+received messages, and the text of those the operator wrote on their other devices, for the
+30-day window in a local history and serves them to the gate as the messenger document of
+`glovebox.sources.parse_conversations`. It holds the raw text and a
 session that could send (ADR 0004, 0005): agents never reach it, the gate asks it with GET only,
 and the bridge itself writes exactly one kind of request to `signal-cli`, the read-only
 `listDevices` query that proves the session is still linked (`PROBE_METHOD`); it sends no
@@ -560,9 +561,10 @@ class Bridge:
         # operator from crowding received messages out of the document's budget.
         seen: set[tuple[str, str, str]] = set()
         for key, conversation, received, text in self._history.recent_sent(now):
-            if (conversation, _minute(received), text) not in seen:
-                seen.add((conversation, _minute(received), text))
-                outgoing: dict[str, object] = {"id": key, FROM_ME: True, "sent": _minute(received)}
+            minute = _minute(received)
+            if (conversation, minute, text) not in seen:
+                seen.add((conversation, minute, text))
+                outgoing: dict[str, object] = {"id": key, FROM_ME: True, "sent": minute}
                 if text:
                     outgoing["text"] = text
                 entries.append((received, conversation, outgoing))
