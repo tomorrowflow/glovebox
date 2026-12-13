@@ -850,8 +850,9 @@ async def test_the_operators_messages_from_another_device_answer_signal_items(
         "2026-01-10T11:00Z": "no",
     }
     assert (answered["count"], unanswered["count"]) == ("2", "3")
-    # What the bridge handed the gate and what the gate stored say where and when, never what.
-    assert status == 200 and secret not in body.decode()
+    # The bridge hands the gate the text for the classifier alone (see test_commitments_sources);
+    # what the gate stored says where and when, never what.
+    assert status == 200 and secret in body.decode()
     assert secret.encode() not in b"".join(files.values())
 
 
@@ -929,7 +930,8 @@ async def test_hostile_signal_sync_messages_reach_no_channel_and_rest_nowhere_as
                         "destinationName": text,
                     },
                     millis(at("09:00")) + index,
-                    message=text,
+                    # The text is the one field the bridge serves; its corpus test is in
+                    # test_commitments_sources.
                     quote={"id": 1, "author": text, "text": text},
                     previews=[{"url": f"https://evil.test/{text}", "title": text}],
                     attachments=[{"filename": text, "contentType": text}],

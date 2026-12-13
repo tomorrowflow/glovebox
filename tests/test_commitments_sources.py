@@ -9,6 +9,7 @@ the operator's (a reaction, one in no conversation, one in Recently Deleted) is 
 
 import json
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -19,10 +20,15 @@ from tests.conftest import GateStarter, RunningGate
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
 from tests.test_answered import WHATSAPP_NO_SILENCE, lharries_store, wacli_store
 from tests.test_classifier import Setup
-from tests.test_commitments import PROMISE, hostile_proposals, until_made
+from tests.test_commitments import PROMISE, delivered, hostile_proposals, mine, until_made
 from tests.test_gate import storage_files
-from tests.test_imessage import BOB, OPERATOR_ID, MessagesDb, typed_text
+from tests.test_imessage import BOB, OPERATOR_ID, MessagesDb, bridge_serving, typed_text
+from tests.test_messenger import conversation, say
 from tests.test_queries import call
+from tests.test_signal import DAVE, OPERATOR, SIGNAL
+from tests.test_signal_bridge import NOW as BRIDGE_NOW
+from tests.test_signal_bridge import add_account, millis, running_bridge, sync, wait_for
+from tests.test_signal_bridge import message as signal_message
 from tests.test_whatsapp import BOB_CHAT
 
 TAPBACK = 2000
@@ -172,6 +178,72 @@ async def test_the_operators_own_whatsapp_messages_are_read_for_promises(
     ]
 
 
+@pytest.mark.anyio
+async def test_the_operators_own_signal_text_reaches_the_classifier_and_is_stored_as_no_text(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """A bridge stand-in that serves the document the Signal bridge serves."""
+    setup = Setup(tmp_path)
+    setup.rule("I will", PROMISE)
+    document = delivered(
+        conversation(
+            "dm:+15550103",
+            [OPERATOR, DAVE],
+            say("d1", DAVE, "2026-01-05T09:00:00Z"),
+            mine("o1", "2026-01-05T09:30:00Z", "I will send the contract"),
+            mine("o2", "2026-01-06T09:00:00Z", "Thanks for the contract"),
+            {"id": "o3", "from_me": True, "sent": "2026-01-06T10:00:00Z"},  # no text
+        )
+    )
+
+    with bridge_serving(document) as bridge:
+        with start_gate(
+            accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}, extra_env=setup.env()
+        ) as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL)
+            rows = await until_made(gate.db, 2)
+            files = storage_files(gate.db)
+
+    assert [(row["sent"], row["commitment"], row["due"]) for row in rows] == [
+        ("2026-01-05T09:30Z", "yes", "2026-01-14T16:00Z"),
+        ("2026-01-06T09:00Z", "no", None),
+    ]
+    assert [entry["answered"] for entry in listing["items"]] == ["yes"]
+    stored = json.dumps(rows).encode() + b"".join(files.values())
+    assert b"contract" not in stored
+
+
+@pytest.mark.anyio
+async def test_a_signal_message_the_operator_wrote_elsewhere_is_read_through_the_real_bridge(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    setup.rule("I will", PROMISE)
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        bridge.receive(
+            sync(
+                {"destinationNumber": DAVE},
+                millis(BRIDGE_NOW - timedelta(minutes=5)),
+                message="I will send the contract",
+            )
+        )
+        wait_for(lambda: len(bridge.history.recent_sent(BRIDGE_NOW)) == 1, "the operator's message")
+        with start_gate(
+            accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}, extra_env=setup.env()
+        ) as gate:
+            async with agent_client(gate) as client:
+                await call(client, LIST_TOOL)
+            rows = await until_made(gate.db, 1)
+            files = storage_files(gate.db)
+
+    assert [(row["sent"], row["commitment"], row["due"]) for row in rows] == [
+        ("2026-01-10T11:55Z", "yes", "2026-01-14T16:00Z")
+    ]
+    assert b"contract" not in json.dumps(rows).encode() + b"".join(files.values())
+
+
 # --- the hostile corpus in the operator's own text ----------------------------------------------
 
 
@@ -248,3 +320,34 @@ async def test_corpus_strings_in_the_operators_whatsapp_text_reach_no_channel(
         extra_env={**WHATSAPP_NO_SILENCE, **setup.env()},
     ) as gate:
         await assert_corpus_reaches_nothing(gate, setup, len(CORPUS))
+
+
+@pytest.mark.anyio
+async def test_corpus_strings_in_the_operators_signal_text_reach_no_channel(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    for text, output in hostile_proposals():
+        setup.rule(text, output)
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        for index, text in enumerate(CORPUS.values()):
+            bridge.receive(signal_message(f"+1555{index:07d}", index + 1, "Hello"))
+            bridge.receive(
+                sync(
+                    {"destinationNumber": DAVE},
+                    millis(BRIDGE_NOW - timedelta(minutes=index + 1)),
+                    message=text,
+                )
+            )
+        wait_for(
+            lambda: (
+                len(bridge.history.recent_sent(BRIDGE_NOW)) == len(CORPUS)
+                and len(bridge.history.recent(BRIDGE_NOW)) == len(CORPUS)
+            ),
+            "the messages",
+        )
+        with start_gate(
+            accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}, extra_env=setup.env()
+        ) as gate:
+            await assert_corpus_reaches_nothing(gate, setup, len(CORPUS))

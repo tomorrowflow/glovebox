@@ -2,8 +2,9 @@
 
 Signal gives a linked device messages once, as they arrive, and no history. The bridge runs
 the maintained `signal-cli` (JSON-RPC mode, linked to the operator's account), keeps the
-received messages for the 30-day window in a local history and serves them to the gate as the
-messenger document of `glovebox.sources.parse_conversations`. It holds the raw text and a
+received messages, and the text of those the operator wrote on their other devices, for the
+30-day window in a local history and serves them to the gate as the messenger document of
+`glovebox.sources.parse_conversations`. It holds the raw text and a
 session that could send (ADR 0004, 0005): agents never reach it, the gate asks it with GET only,
 and the bridge itself writes exactly one kind of request to `signal-cli`, the read-only
 `listDevices` query that proves the session is still linked (`PROBE_METHOD`); it sends no
@@ -38,6 +39,7 @@ from typing import IO, Final, Literal
 from glovebox.credentials import CredentialsError, read_credentials
 from glovebox.sources import (
     FROM_ME,
+    MAX_DOCUMENT_BYTES,
     MAX_TEXT_CHARS,
     OUTGOING_GAPS,
     OUTGOING_INCLUDED,
@@ -45,8 +47,10 @@ from glovebox.sources import (
 )
 
 WINDOW: Final = timedelta(days=30)
-# What one answer may weigh: the gate refuses a document over 4 MiB. Messages beyond it are
-# sent as empty objects, which the gate counts as missing (`incomplete`).
+# What the received messages of one answer may weigh: the gate refuses a document over
+# `MAX_DOCUMENT_BYTES`, wrappers and all. Messages beyond it are sent as empty objects, which the
+# gate counts as missing (`incomplete`). The operator's own messages never displace a received
+# one: they get what the received messages leave of the whole document.
 DOCUMENT_BUDGET: Final = 3 * 1024 * 1024
 DEFAULT_PORT: Final = 9205
 RESTART_DELAY_SECONDS: Final = 5.0
@@ -90,7 +94,7 @@ def says_session_lost(text: str) -> bool:
 class Event:
     """One thing a received envelope means for the history."""
 
-    # `sent`: a message the operator wrote on another device, kept as where and when only.
+    # `sent`: a message the operator wrote on another device, kept as where, when and what.
     # `unreadable`: something that claims to be a message of the operator and cannot be placed.
     action: Literal["add", "edit", "delete", "sent", "unreadable"]
     key: str  # the sender and the sender's timestamp of the message the event is about
@@ -118,10 +122,11 @@ def _group(message: Mapping[str, object]) -> str | None:
 
 
 def _sent_event(sync: Mapping[str, object]) -> Event | None:
-    """A message the operator wrote on another device, as told to this one: only the
-    conversation and the timestamp are read, never the text, the quote or anything else. The
-    same rule as for a received message decides whether it is one: it carries text, an
-    attachment or a sticker, and is no reaction or deletion."""
+    """A message the operator wrote on another device, as told to this one: the conversation,
+    the timestamp and the text, which is kept 30 days at most and only for the classifier to
+    read for a promise; never the quote, the previews or anything else. The same rule as for a
+    received message decides whether it is one: it carries text, an attachment or a sticker, and
+    is no reaction or deletion."""
     message = sync.get("sentMessage")
     if not isinstance(message, Mapping) or "reaction" in message:
         return None
@@ -145,6 +150,7 @@ def _sent_event(sync: Mapping[str, object]) -> Event | None:
         "sent",
         f"{conversation}|{sent}",
         conversation=conversation,
+        text=_text(message.get("message")),
         expires_in=timedelta(seconds=min(expires, WINDOW // timedelta(seconds=1)))
         if isinstance(expires, int) and expires > 0
         else None,
@@ -222,15 +228,20 @@ class History:
             " sender text not null, received integer not null, expires integer not null,"
             " has_media integer not null, text text not null)"
         )
-        # The operator's own messages from other devices: where and when they were written, no
-        # text and no sender, kept as long as the received ones and not a day more.
+        # The operator's own messages from other devices: where and when they were written, and
+        # the text, so that the gate's classifier can read it for a promise. No sender. Kept as
+        # long as the received ones and not a day more: the text leaves with the row.
         self._db.execute(
             "create table if not exists sent (key text primary key, conversation text not null,"
-            " sent integer not null, expires integer not null)"
+            " sent integer not null, expires integer not null, text text not null default '')"
         )
+        columns = {row[1] for row in self._db.execute("pragma table_info(sent)")}
         # A table from before messages were dated by when they were written.
-        if "received" in {row[1] for row in self._db.execute("pragma table_info(sent)")}:
+        if "received" in columns:
             self._db.execute("alter table sent rename column received to sent")
+        # A table from before the text of the operator's messages was kept.
+        if "text" not in columns:
+            self._db.execute("alter table sent add column text text not null default ''")
         # The spans in which the bridge was listening (epoch seconds), so that what it could not
         # have heard is known: a gap is where nothing can be said of what the operator wrote.
         self._db.execute(
@@ -251,8 +262,8 @@ class History:
                     event.expires_in or WINDOW, WINDOW
                 )
                 self._db.execute(
-                    "insert or ignore into sent values (?, ?, ?, ?)",
-                    (event.key, event.conversation, written, int(expires.timestamp())),
+                    "insert or ignore into sent values (?, ?, ?, ?, ?)",
+                    (event.key, event.conversation, written, int(expires.timestamp()), event.text),
                 )
             elif event.action == "add":
                 expires = now + min(event.expires_in or WINDOW, WINDOW)
@@ -293,15 +304,16 @@ class History:
             ).fetchall()
         return [(k, c, s, r, bool(m), t) for k, c, s, r, m, t in rows]
 
-    def recent_sent(self, now: datetime) -> list[tuple[str, str, int]]:
+    def recent_sent(self, now: datetime) -> list[tuple[str, str, int, str]]:
         """The operator's messages inside the window, newest first: key, conversation, when they
-        wrote it (epoch seconds). Nothing else is kept of them."""
+        wrote it (epoch seconds), text (empty for a message with none). Nothing else is kept of
+        them."""
         with self._lock:
             self._prune(int(now.timestamp()))
             rows = self._db.execute(
-                "select key, conversation, sent from sent order by sent desc, key"
+                "select key, conversation, sent, text from sent order by sent desc, key"
             ).fetchall()
-        return [(k, c, s) for k, c, s in rows]
+        return [(k, c, s, t) for k, c, s, t in rows]
 
     def note_miss(self, now: datetime) -> None:
         """Note that a message was lost at `now`."""
@@ -370,6 +382,23 @@ def _spell(moment: datetime) -> str:
 
 def _minute(epoch_seconds: int) -> str:
     return _spell(datetime.fromtimestamp(epoch_seconds, UTC))
+
+
+Entry = tuple[int, str, dict[str, object]]  # received (epoch seconds), conversation, message
+
+
+def _fit(entries: Sequence[Entry], budget: int) -> tuple[list[Entry], list[Entry]]:
+    """Of `entries`, which must be newest first, those that fit in `budget` bytes of JSON, and the
+    rest: once one does not fit, no older one is kept either, so that what is dropped is a span
+    ending in the past."""
+    spent = 0
+    kept: list[Entry] = []
+    for index, entry in enumerate(entries):
+        spent += len(json.dumps(entry[2]))
+        if spent > budget:
+            return kept, list(entries[index:])
+        kept.append(entry)
+    return kept, []
 
 
 class Bridge:
@@ -535,7 +564,7 @@ class Bridge:
         if not self.running or not self.verified():
             return 503, b""
         now = self.heartbeat()  # the one moment the document is made as of
-        entries: list[tuple[int, str, dict[str, object]]] = []
+        received_entries: list[Entry] = []
         for key, conversation, sender, received, has_media, text in self._history.recent(now):
             message: dict[str, object] = {
                 "id": key,
@@ -545,53 +574,82 @@ class Bridge:
             }
             if has_media:
                 message["media"] = [{}]
-            entries.append((received, conversation, message))
-        # The operator's own messages: where and when only, and no `from` or text to carry.
-        # One per conversation and minute is all the gate can use, and keeps a chatty operator
-        # from crowding received messages out of the document's budget.
-        seen: set[tuple[str, str]] = set()
-        for key, conversation, received in self._history.recent_sent(now):
-            if (conversation, _minute(received)) not in seen:
-                seen.add((conversation, _minute(received)))
-                entries.append(
-                    (received, conversation, {"id": key, FROM_ME: True, "sent": _minute(received)})
-                )
-        entries.sort(key=lambda entry: entry[0], reverse=True)  # newest first, as the budget wants
-        conversations: dict[str, list[dict[str, object]]] = {}
-        spent = 0
-        missing = self._missed_messages()
-        # Up to when the operator's messages cannot be vouched for, besides the gaps of the
-        # history: one that did not fit the document (the older ones with it, as they come
-        # newest first), and the time of a notification the bridge dropped, which may have been
-        # one of theirs.
-        unsure_until = self._last_miss()
-        for received, conversation, message in entries:
-            spent += len(json.dumps(message))
-            if spent > DOCUMENT_BUDGET:
-                missing += 1
-                if message.get(FROM_ME):
-                    when = datetime.fromtimestamp(received, UTC)
-                    unsure_until = max(unsure_until or when, when)
-            else:
-                conversations.setdefault(conversation, []).append(message)
-        listed: list[dict[str, object]] = [
-            {"id": conversation, "messages": list(reversed(messages))}
-            for conversation, messages in conversations.items()
-        ]
-        if missing:
-            listed.append({"id": "missing", "messages": [{}] * missing})
+            received_entries.append((received, conversation, message))
+        # The operator's own messages: where, when and the text for the classifier, and no
+        # `from`. One per conversation, minute and text is all the gate can use (it tells two
+        # texts of one minute apart, and a message with none counts once).
+        own_entries: list[Entry] = []
+        seen: set[tuple[str, str, str]] = set()
+        for key, conversation, received, text in self._history.recent_sent(now):
+            minute = _minute(received)
+            if (conversation, minute, text) not in seen:
+                seen.add((conversation, minute, text))
+                outgoing: dict[str, object] = {"id": key, FROM_ME: True, "sent": minute}
+                if text:
+                    outgoing["text"] = text
+                own_entries.append((received, conversation, outgoing))
+        kept, dropped = _fit(received_entries, DOCUMENT_BUDGET)
         gaps = self._history.gaps(now)
-        if unsure_until is not None:
-            gaps.append((now - WINDOW, unsure_until))
-        document = {
-            "account": self.account,
-            # The bridge keeps and serves the messages of the operator, which it says; where it
-            # could not have heard them is named, so that no one takes silence there for none.
-            OUTGOING_INCLUDED: True,
-            OUTGOING_GAPS: [{"from": _spell(start), "to": _spell(end)} for start, end in gaps],
-            "conversations": listed,
-        }
-        return 200, json.dumps(document).encode()
+        missed = self._missed_messages() + len(dropped)
+        last_miss = self._last_miss()
+
+        def render(own_kept: int | None) -> bytes:
+            """The document with the newest `own_kept` messages of the operator. The ones left out
+            are one missing message however many, and the document cannot vouch for the operator's
+            messages up to the newest of them. With None it does not say that it delivers any of
+            them: the gate then takes every item as `answered: unknown`."""
+            delivered = [] if own_kept is None else own_entries[:own_kept]
+            omitted = [] if own_kept is None else own_entries[own_kept:]
+            entries = sorted([*kept, *delivered], key=lambda entry: entry[0], reverse=True)
+            conversations: dict[str, list[dict[str, object]]] = {}
+            for _, conversation, message in entries:
+                conversations.setdefault(conversation, []).append(message)
+            listed: list[dict[str, object]] = [
+                {"id": conversation, "messages": list(reversed(messages))}
+                for conversation, messages in conversations.items()
+            ]
+            missing = missed + (1 if omitted else 0)
+            if missing:
+                listed.append({"id": "missing", "messages": [{}] * missing})
+            document: dict[str, object] = {"account": self.account, "conversations": listed}
+            if own_kept is not None:
+                unsure_until = last_miss
+                if omitted:
+                    when = datetime.fromtimestamp(omitted[0][0], UTC)
+                    unsure_until = max(unsure_until or when, when)
+                spans = [*gaps, (now - WINDOW, unsure_until)] if unsure_until is not None else gaps
+                # The bridge keeps and serves the messages of the operator, which it says; where
+                # it could not have heard them is named, so that no one takes silence there for
+                # none.
+                document[OUTGOING_INCLUDED] = True
+                document[OUTGOING_GAPS] = [
+                    {"from": _spell(start), "to": _spell(end)} for start, end in spans
+                ]
+            return json.dumps(document).encode()
+
+        # The gate refuses a document over MAX_DOCUMENT_BYTES, so what the received messages
+        # leave of it is all the operator's own can have, wrappers and envelope counted: the
+        # newest that fit, found by size of the whole serialized document. While any is omitted
+        # the notes of omission are the same size, so each message kept adds to it and the size
+        # grows with their number; with none omitted the notes are gone and it is tried first.
+        # Received messages are never trimmed: a document that they alone push over the limit
+        # was refused before the operator's text was served, and stays so. When they fill it so
+        # that not even the note of an omitted message of the operator fits, the answer says
+        # nothing of the operator's messages (no note, no gaps): every item is then `unknown`
+        # for `answered`, never a `no` that a message left out might have contradicted.
+        body = render(len(own_entries))
+        if len(body) > MAX_DOCUMENT_BYTES and own_entries:
+            if len(render(0)) > MAX_DOCUMENT_BYTES:
+                return 200, render(None)
+            low, high = 0, len(own_entries) - 1
+            while low < high:
+                middle = (low + high + 1) // 2
+                if len(render(middle)) <= MAX_DOCUMENT_BYTES:
+                    low = middle
+                else:
+                    high = middle - 1
+            body = render(low)
+        return 200, body
 
 
 def make_server(bridge: Bridge, token: str, host: str, port: int) -> ThreadingHTTPServer:
