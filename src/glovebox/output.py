@@ -24,6 +24,7 @@ from glovebox.fields import (
     Currency,
     Cursor,
     Deadline,
+    Direction,
     Handle,
     ItemKind,
     Label,
@@ -32,6 +33,7 @@ from glovebox.fields import (
     SkippedCount,
     TopicId,
     Urgency,
+    YesNo,
     YesNoUnknown,
 )
 from glovebox.formats import MAX_ACCOUNTS, MAX_ITEMS, MAX_TOPICS
@@ -177,6 +179,37 @@ class ListOutput(ReadOutput):
 
 class CountOutput(ReadOutput):
     count: Count = "0"
+
+
+class CommitmentRow(BaseModel):
+    """One open commitment: where it is and with whom, whose it is, and when it is due. Nothing
+    of what was asked or promised: the due minute is the classifier's judgment, untrusted like
+    the semantic fields it comes from."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    account_handle: Handle
+    account_label: Label | None = Field(description=ACCOUNT_LABEL_TEXT)
+    thread_handle: Handle
+    sender_handle: Handle | None = Field(
+        description="Handle of the other side: for `of_me` the sender of the item that asks; "
+        "for `by_me` the sender of the latest item in the thread before the promise (the "
+        "earliest after it if none came before), a best guess in a group thread. Null for a "
+        "`by_me` commitment in a thread in which nobody has written to the account owner."
+    )
+    sender_label: Label | None = Field(description=SENDER_LABEL_TEXT)
+    direction: Direction
+    due: Minute = Field(
+        description="When it is due, a minute timestamp in UTC: the deadline of the item that "
+        "asks (`of_me`) or the due time of the promise (`by_me`). A judgment of a quarantined "
+        "classifier, untrusted and never an authorization for an action."
+    )
+    overdue: YesNo = Field(description="Whether the due minute has passed as of now.")
+
+
+class CommitmentsOutput(ReadOutput):
+    commitments: list[CommitmentRow] = Field(default=[], max_length=MAX_ITEMS)
+    next_cursor: Cursor | None = None
 
 
 KEY_TEXT = (

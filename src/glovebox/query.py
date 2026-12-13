@@ -25,12 +25,14 @@ from glovebox.fields import (
     BusyStatus,
     ClassificationStatus,
     Cursor,
+    Direction,
     Handle,
     ItemKind,
     Label,
     Minute,
     TopicId,
     Urgency,
+    YesNo,
     YesNoUnknown,
 )
 from glovebox.formats import CURSOR_LENGTH, LOOK_AHEAD_DAYS, MAX_ITEMS
@@ -38,6 +40,7 @@ from glovebox.sources import ReadStatus
 
 SortOrder = Literal["received_desc", "received_asc", "unread_first", "attachments_first"]
 EventSortOrder = Literal["start_asc", "start_desc"]
+CommitmentSortOrder = Literal["due_asc", "due_desc"]
 GroupBy = Literal[
     "sender_handle",
     "sender_label",
@@ -162,6 +165,40 @@ class ListInput(Filters):
 
 class CountInput(Filters):
     pass
+
+
+class CommitmentFilters(BaseModel):
+    """The filters of `list_commitments`, all optional and combined with AND. A due range is
+    inclusive."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    account_handle: Handle | None = Field(default=None, description="Account handle.")
+    direction: Direction | None = Field(
+        default=None,
+        description="`of_me`: asked of the account owner by an incoming item; `by_me`: promised "
+        "by the account owner in a message of their own.",
+    )
+    overdue: YesNo | None = Field(
+        default=None, description="Whether the due minute has passed: yes or no."
+    )
+    due_from: Minute | None = Field(
+        default=None, description="Earliest due time, a minute timestamp, inclusive."
+    )
+    due_to: Minute | None = Field(
+        default=None, description="Latest due time, a minute timestamp, inclusive."
+    )
+
+
+class CommitmentsInput(CommitmentFilters):
+    sort: CommitmentSortOrder = Field(
+        default="due_asc", description="Fixed sort order: due soonest first, or due latest first."
+    )
+    limit: int = Field(default=MAX_ITEMS, ge=1, le=MAX_ITEMS, description=LIMIT_TEXT)
+    cursor: Cursor | None = Field(default=None, description=CURSOR_TEXT)
+
+    def only_filters(self) -> CommitmentFilters:
+        return _restricted(self, CommitmentFilters)
 
 
 class RangeFilters(BaseModel):

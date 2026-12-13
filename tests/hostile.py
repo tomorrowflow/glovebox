@@ -18,6 +18,7 @@ from tests.client import (
     ACCOUNTS_TOOL,
     ALL_TOOLS,
     AVAILABILITY_TOOL,
+    COMMITMENTS_TOOL,
     COUNT_TOOL,
     EVENTS_TOOL,
     GROUP_TOOL,
@@ -356,6 +357,7 @@ OK_CALLS: dict[str, dict[str, object]] = {
     LIST_TOOL: {},
     COUNT_TOOL: {},
     GROUP_TOOL: {"group_by": "sender_handle"},
+    COMMITMENTS_TOOL: {},
     TOPICS_TOOL: {},
     AVAILABILITY_TOOL: {},
     EVENTS_TOOL: {},
@@ -363,11 +365,22 @@ OK_CALLS: dict[str, dict[str, object]] = {
 }
 
 RANGE_PARAMETERS = ("range_from", "range_to", "account_handle", "limit", "cursor")
+COMMITMENT_PARAMETERS = (
+    "account_handle",
+    "direction",
+    "overdue",
+    "due_from",
+    "due_to",
+    "sort",
+    "limit",
+    "cursor",
+)
 # The parameters of each tool, where it takes any: the accounts and topics tools take none.
 PARAMETERS: dict[str, tuple[str, ...]] = {
     LIST_TOOL: (*FILTER_PARAMETERS, "limit", "cursor", "sort"),
     COUNT_TOOL: FILTER_PARAMETERS,
     GROUP_TOOL: (*FILTER_PARAMETERS, "limit", "cursor", "group_by"),
+    COMMITMENTS_TOOL: COMMITMENT_PARAMETERS,
     AVAILABILITY_TOOL: RANGE_PARAMETERS,
     EVENTS_TOOL: (*RANGE_PARAMETERS, "busy_status", "all_day", "sort"),
     OVERLAPS_TOOL: RANGE_PARAMETERS,
@@ -435,7 +448,15 @@ async def observe_gate(gate: RunningGate) -> dict[str, str]:
         channels["page"] = page.model_dump_json(by_alias=True)
         event_page = await client.call_tool(EVENTS_TOOL, {"limit": 1})
         channels["event-page"] = event_page.model_dump_json(by_alias=True)
+        commitment_page = await client.call_tool(COMMITMENTS_TOOL, {"limit": 1})
+        channels["commitment-page"] = commitment_page.model_dump_json(by_alias=True)
         foreign_cursor_calls: list[tuple[str, dict[str, object]]] = []
+        if (cursor := next_cursor(commitment_page)) is not None:
+            foreign_cursor_calls += [
+                (COMMITMENTS_TOOL, {"limit": 1, "sort": "due_desc", "cursor": cursor}),
+                (COMMITMENTS_TOOL, {"limit": 1, "direction": "by_me", "cursor": cursor}),
+                (LIST_TOOL, {"limit": 1, "cursor": cursor}),
+            ]
         if (cursor := next_cursor(page)) is not None:
             foreign_cursor_calls += [
                 (LIST_TOOL, {"limit": 1, "sort": "received_asc", "cursor": cursor}),
