@@ -11,6 +11,7 @@ them is told from one of the inbox.
 
 import json
 import re
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -344,6 +345,97 @@ async def test_a_sent_folder_that_cannot_be_read_makes_no_commitment_and_leaves_
     assert stored(gate.db) == []
     assert [direction for direction, _ in asked(setup) if direction == "out"] == []
     assert_no_corpus({"log": log})
+
+
+@pytest.mark.anyio
+async def test_a_sent_folder_that_fails_once_the_commitments_are_made_does_not_have_them_read_again(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    setup.rule("I will", PROMISE)
+    with imap_serving(inbox(), sent=sent_mail()) as standin:
+        with serving(start_gate, tmp_path, standin, setup) as gate:
+            async with agent_client(gate) as client:
+                await call(client, LIST_TOOL)
+                made = await until_made(gate.db, 3)
+                fetched = len(text_fetches_of_sent(standin))
+                standin.fault = "sent_no"
+                await call(client, LIST_TOOL)  # a read that cannot see the Sent folder
+                during = stored(gate.db)
+                standin.fault = None
+                await call(client, LIST_TOOL)
+                await anyio.sleep(0.5)
+                after = stored(gate.db)
+
+    assert during == after == made  # a failed read drops none, and the next reads none again
+    assert len(text_fetches_of_sent(standin)) == fetched
+    assert len([direction for direction, _ in asked(setup) if direction == "out"]) == 3
+
+
+@pytest.mark.anyio
+async def test_a_sent_folder_the_worker_cannot_read_is_not_tried_for_each_message(
+    start_gate: GateStarter, tmp_path: Path, classifier_off: dict[str, str]
+) -> None:
+    setup = Setup(tmp_path)
+    many = [
+        mail(
+            FIRST_SENT_UID + n,
+            OPERATOR,
+            f"2026-01-06T09:{n:02d}:00Z",
+            subject=f"Note {n}",
+            body="I will call",
+        )
+        for n in range(12)
+    ]
+    with imap_serving(inbox(), sent=many) as standin:
+        with serving(start_gate, tmp_path, standin, setup, extra_env=classifier_off) as gate:
+            async with agent_client(gate) as client:
+                await call(client, LIST_TOOL)
+        assert len(stored(gate.db)) == 12  # known, and waiting for a classifier that is off
+        standin.fault = "sent_no"
+        logins = standin.commands.count("LOGIN")
+        with start_gate(
+            accounts={ACCOUNT: standin.url}, kinds={ACCOUNT: "imap"}, extra_env=setup.env()
+        ) as gate:
+            async with agent_client(gate) as client:
+                await call(client, LIST_TOOL)
+                await anyio.sleep(1)
+
+    # A few connections for the reads and the worker's looks at what waits, whose number does
+    # not follow the twelve messages that wait.
+    assert standin.commands.count("LOGIN") - logins <= 8
+
+
+@pytest.mark.anyio
+async def test_a_backlog_of_sent_mail_is_read_in_pieces_each_message_once(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    backlog = [
+        mail(
+            FIRST_SENT_UID + n,
+            OPERATOR,
+            f"2026-01-06T{8 + n // 60:02d}:{n % 60:02d}:00Z",
+            subject=f"Note {n}",
+            body="Nothing promised.",
+        )
+        for n in range(130)
+    ]
+    with imap_serving(inbox(), sent=backlog) as standin:
+        with serving(start_gate, tmp_path, standin, setup) as gate:
+            async with agent_client(gate) as client:
+                await call(client, LIST_TOOL)
+            rows = await until_made(gate.db, 130)
+
+    assert {row["commitment"] for row in rows} == {"no"}
+    fetched = Counter(uid for uids, _ in text_fetches_of_sent(standin) for uid in uids)
+    assert set(fetched.values()) == {1}  # none twice, whatever the pieces
+    metadata = [
+        len(uids)
+        for uids, items in standin.requests
+        if "BODYSTRUCTURE" in items and all(uid >= FIRST_SENT_UID for uid in uids)
+    ]
+    assert metadata == [100, 30]  # the newest hundred first, then the rest
 
 
 @pytest.mark.anyio

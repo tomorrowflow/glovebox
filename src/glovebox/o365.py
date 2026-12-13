@@ -25,7 +25,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
@@ -104,6 +104,12 @@ SENT_PATH = "/me/mailFolders/sentitems/messages"
 SENT_FIELDS = "id,conversationId,sentDateTime"
 SENT_TEXT_FIELDS = f"{SENT_FIELDS},subject,body"
 SENT_PAGE_SIZE = 100
+# A page of bodies is as long as the inbox's, and the worker, which holds the read lock while it
+# reads, takes a backlog in pieces of this many messages, each classified before the next.
+SENT_TEXT_PAGE_SIZE = 25
+SENT_TEXTS_PER_READ = 100
+# Sent times are kept to the minute: a message sent in a minute is sent by the end of it.
+SENT_MINUTE = timedelta(minutes=1)
 FIELDS = "id,conversationId,from,receivedDateTime,isRead,hasAttachments,subject,body"
 # Plain text bodies, and message IDs that stay the same when a message is moved to another
 # folder, so that its handle does too.
@@ -337,7 +343,7 @@ class O365MailSource:
         and are no failure of the account; a read cut off after it had some hands those on, as
         the inbox read of an IMAP account does."""
         try:
-            replies = read_sent(base, token, since, deadline, settled)
+            replies = read_sent_texts(base, token, since, deadline, settled)
         except SourceError:
             logger.warning("the Sent Items of an Office 365 account could not be read")
             return SourceMailbox(account_key="o365", items=[])
@@ -383,6 +389,7 @@ class O365MailSource:
             skipped=skipped,
             outgoing=None if replies is None else replies.messages,
             outgoing_gaps=[] if replies is None else replies.gaps,
+            outgoing_unread=self._with_outgoing and replies is None,
         )
 
     def _read_sent(
@@ -409,9 +416,16 @@ class SentItems:
     complete: bool = True
 
 
-def read_sent(
-    base: str, token: str, since: datetime, deadline: float, settled: KnownKeys | None = None
-) -> SentItems:
+def sent_url(base: str, fields: str, window: str, page_size: int) -> str:
+    """The first page of Sent Items newest first, with `fields` selected, for the messages sent
+    in `window` (a `$filter` on `sentDateTime`)."""
+    return (
+        f"{base}{SENT_PATH}?$select={fields}&$filter={quote(window)}"
+        f"&$orderby={quote('sentDateTime desc')}&$top={page_size}"
+    )
+
+
+def read_sent(base: str, token: str, since: datetime, deadline: float) -> SentItems:
     """Sent Items from `since` on, newest first: for each message its ID, the conversation it is
     in and the minute it was sent, which are the only fields selected (never a body, a subject
     or a recipient). Conversation IDs are Exchange's own threading, the key an inbox message of
@@ -420,54 +434,78 @@ def read_sent(
     A message with no readable conversation or time may be the reply that answers an item, so
     it puts the whole window in doubt; more messages than `MAX_MESSAGES` leave the window before
     the oldest one kept in doubt. Raises SourceBlocked or SourceError as a Graph read does.
-
-    With `settled`, which says which of some message IDs need no text (the commitment of each
-    is made), the subject and the body are selected too, and only the messages that are not
-    settled are returned, with their text. No gaps are named then: the caller stores none of
-    it. A read that fails after it has some of them returns those, not `complete`.
     """
-    with_text = settled is not None
-    first = (
-        f"{base}{SENT_PATH}?$select={SENT_TEXT_FIELDS if with_text else SENT_FIELDS}"
-        f"&$filter={quote('sentDateTime ge ' + utc_text(since))}"
-        f"&$orderby={quote('sentDateTime desc')}&$top={SENT_PAGE_SIZE}"
-    )
+    first = sent_url(base, SENT_FIELDS, f"sentDateTime ge {utc_text(since)}", SENT_PAGE_SIZE)
     origin = urlsplit(base)[:2]
     found: dict[SourceOutgoing, None] = {}
     unplaced = False
-    complete = True
     page: str | None = first
     while page is not None:
-        try:
-            document = get_page(page, token, deadline)
-        except SourceError:
-            if not (with_text and found):
-                raise
-            complete = False
-            break
+        document = get_page(page, token, deadline)
         messages = document.get("value")
         if not isinstance(messages, list):
             raise SourceError
-        replies = [parse_graph_sent(message, with_text) for message in messages]
-        unplaced = unplaced or None in replies
-        placed = [reply for reply in replies if reply is not None]
-        if settled is not None:
-            done = settled([reply.key for reply in placed if reply.key is not None])
-            placed = [reply for reply in placed if reply.key not in done]
-        found.update(dict.fromkeys(placed))
+        for message in messages:
+            reply = parse_graph_sent(message)
+            if reply is None:
+                unplaced = True
+            else:
+                found[reply] = None
         page = next_page(document, origin)
         if len(found) >= MAX_MESSAGES:
             break
     kept = list(found)[:MAX_MESSAGES]
     gaps: list[SourceGap] = []
-    if with_text:
-        return SentItems(kept, gaps, complete)
     if unplaced:
         gaps.append(WHOLE_WINDOW)
     elif page is not None or len(kept) < len(found):
         # Newest first: what is not here is older than the oldest of these.
         gaps.append(SourceGap(None, min(reply.sent for reply in kept)))
     return SentItems(kept, gaps)
+
+
+def read_sent_texts(
+    base: str, token: str, since: datetime, deadline: float, settled: KnownKeys
+) -> SentItems:
+    """The subject and body of the newest `SENT_TEXTS_PER_READ` Sent Items of the window whose
+    IDs `settled` does not name (the commitment of each of those is made), with their IDs and
+    conversations. The window is listed first, three small fields a message as a read does, and
+    the text is asked for only over the span of the messages that need it, so that a message
+    that is settled is not downloaded again and a backlog is taken in pieces. No gaps are named:
+    the caller stores none of it. A read that fails after it has some of them returns those, not
+    `complete`. Raises SourceBlocked or SourceError as a Graph read does, if it has none.
+    """
+    listed = [reply for reply in read_sent(base, token, since, deadline).messages if reply.key]
+    done = settled([reply.key for reply in listed if reply.key is not None])
+    wanted = [reply for reply in listed if reply.key not in done][:SENT_TEXTS_PER_READ]
+    if not wanted:
+        return SentItems([], [])
+    window = (
+        f"sentDateTime ge {utc_text(min(reply.sent for reply in wanted))}"
+        f" and sentDateTime le {utc_text(max(reply.sent for reply in wanted) + SENT_MINUTE)}"
+    )
+    keys = {reply.key for reply in wanted}
+    origin = urlsplit(base)[:2]
+    found: dict[str, SourceOutgoing] = {}
+    complete = True
+    page: str | None = sent_url(base, SENT_TEXT_FIELDS, window, SENT_TEXT_PAGE_SIZE)
+    while page is not None:
+        try:
+            document = get_page(page, token, deadline)
+            messages = document.get("value")
+            if not isinstance(messages, list):
+                raise SourceError
+            page = next_page(document, origin)
+        except SourceError:
+            if not found:
+                raise
+            complete = False
+            break
+        for message in messages:
+            reply = parse_graph_sent(message, with_text=True)
+            if reply is not None and reply.key is not None and reply.key in keys:
+                found.setdefault(reply.key, reply)
+    return SentItems(list(found.values()), [], complete)
 
 
 def parse_graph_sent(message: object, with_text: bool = False) -> SourceOutgoing | None:

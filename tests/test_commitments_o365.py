@@ -91,7 +91,7 @@ def sent_requests(microsoft: Microsoft) -> list[dict[str, list[str]]]:
 
 def text_requests(microsoft: Microsoft) -> list[dict[str, list[str]]]:
     """The requests for Sent Items that selected a body."""
-    return [query for query in sent_requests(microsoft) if "body" in query["$select"][0]]
+    return [query for query in sent_requests(microsoft) if "body" in query.get("$select", [""])[0]]
 
 
 @pytest.mark.anyio
@@ -260,6 +260,57 @@ async def test_sent_items_that_cannot_be_read_make_no_commitment_and_leave_items
 
 
 @pytest.mark.anyio
+async def test_sent_items_that_fail_once_the_commitments_are_made_do_not_have_them_read_again(
+    start_gate: GateStarter, microsoft: Microsoft, signed_in: Path, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    setup.rule("I will", PROMISE)
+    with work_gate(start_gate, microsoft, extra_env=setup.env()) as gate:
+        async with agent_client(gate) as client:
+            await call(client, LIST_TOOL)
+            made = await until_made(gate.db, 3)
+            fetched = len(text_requests(microsoft))
+            microsoft.sent_status = 500
+            await call(client, LIST_TOOL)  # a read that cannot see Sent Items
+            during = stored(gate.db)
+            microsoft.sent_status = None
+            await call(client, LIST_TOOL)
+            await anyio.sleep(0.5)
+            after = stored(gate.db)
+
+    assert during == after == made  # a failed read drops none, and the next reads none again
+    assert len(text_requests(microsoft)) == fetched
+    assert len([direction for direction, _ in asked(setup) if direction == "out"]) == 3
+
+
+@pytest.mark.anyio
+async def test_a_backlog_of_sent_items_is_read_in_pieces_each_message_once(
+    start_gate: GateStarter, microsoft: Microsoft, signed_in: Path, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    microsoft.sent_messages = [
+        graph_sent(
+            f"s{n}",
+            f"2026-01-06T{8 + n // 60:02d}:{n % 60:02d}:00Z",
+            conversation=f"conv-{n}",
+            text=f"Nothing promised {n}",
+        )
+        for n in range(130)
+    ]
+    with work_gate(start_gate, microsoft, extra_env=setup.env()) as gate:
+        async with agent_client(gate) as client:
+            await call(client, LIST_TOOL)
+        rows = await until_made(gate.db, 130)
+
+    assert {row["commitment"] for row in rows} == {"no"}
+    # Two reads of the text (each asks for its first page: the others are links): the newest
+    # hundred, then the thirty that are left, and no message is downloaded again for the second.
+    assert len(text_requests(microsoft)) == 2
+    outgoing = [text for direction, text in asked(setup) if direction == "out"]
+    assert len(outgoing) == len(set(outgoing)) == 130
+
+
+@pytest.mark.anyio
 async def test_sent_items_that_stop_answering_for_the_text_leave_the_commitments_waiting(
     start_gate: GateStarter, microsoft: Microsoft, signed_in: Path, tmp_path: Path
 ) -> None:
@@ -289,18 +340,21 @@ def test_a_read_that_fails_after_some_text_returns_what_it_has(
     microsoft.page_size = 1
     microsoft.access_tokens.add("token")
     real = o365.get_page
-    pages = 0
+    bodies = 0
 
     def get_page(url: str, token: str, deadline: float, prefer: str = o365.PREFER) -> Any:
-        nonlocal pages
-        pages += 1
-        if pages > 2:
-            raise SourceError
+        nonlocal bodies
+        if "body" in url or bodies:  # the pages of the text, the later ones by their links
+            bodies += 1
+            if bodies > 2:
+                raise SourceError
         return real(url, token, deadline, prefer)
 
     monkeypatch.setattr(o365, "get_page", get_page)
 
-    found = o365.read_sent(microsoft.graph, "token", SINCE, time.monotonic() + 30, lambda keys: ())
+    found = o365.read_sent_texts(
+        microsoft.graph, "token", SINCE, time.monotonic() + 30, lambda keys: ()
+    )
 
     assert not found.complete
     assert [reply.key for reply in found.messages] == ["s3", "s2"]  # the newest first
@@ -312,7 +366,7 @@ def test_messages_that_are_settled_are_not_returned_and_the_rest_carry_their_tex
 ) -> None:
     microsoft.access_tokens.add("token")
 
-    found = o365.read_sent(
+    found = o365.read_sent_texts(
         microsoft.graph, "token", SINCE, time.monotonic() + 30, lambda keys: {"s2"} & set(keys)
     )
 
@@ -321,6 +375,36 @@ def test_messages_that_are_settled_are_not_returned_and_the_rest_carry_their_tex
         ("s3", f"{WRITTEN['s3']}\n\n{WRITTEN['s3']}"),
         ("s1", f"{WRITTEN['s1']}\n\n{WRITTEN['s1']}"),
     ]
+
+
+def test_the_text_is_asked_for_only_over_the_span_of_the_messages_that_need_it(
+    microsoft: Microsoft,
+) -> None:
+    microsoft.access_tokens.add("token")
+
+    found = o365.read_sent_texts(
+        microsoft.graph, "token", SINCE, time.monotonic() + 30, lambda keys: {"s1", "s2"}
+    )
+
+    assert [reply.key for reply in found.messages] == ["s3"]
+    (query,) = text_requests(microsoft)
+    # The two that are settled, in the days before, are not downloaded again.
+    assert query["$filter"] == [
+        "sentDateTime ge 2026-01-08T09:00:00Z and sentDateTime le 2026-01-08T09:01:00Z"
+    ]
+
+
+def test_a_read_takes_the_newest_messages_that_need_text_and_leaves_the_rest_for_the_next(
+    microsoft: Microsoft, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    microsoft.access_tokens.add("token")
+    monkeypatch.setattr(o365, "SENT_TEXTS_PER_READ", 2)
+
+    found = o365.read_sent_texts(
+        microsoft.graph, "token", SINCE, time.monotonic() + 30, lambda keys: ()
+    )
+
+    assert [reply.key for reply in found.messages] == ["s3", "s2"]
 
 
 def test_a_source_given_no_settled_keys_hands_over_no_text(

@@ -90,6 +90,9 @@ MAX_MESSAGE_BYTES = 64 * 1024
 # one response is unbounded; the read state of the stored ones, this many to a command.
 BATCH_SIZE = 100
 FLAG_BATCH_SIZE = 1000
+# The most Sent messages one read of their text fetches: the worker holds the read lock while it
+# does, so a backlog is taken in pieces, each classified before the next is fetched.
+SENT_TEXTS_PER_READ = 100
 CONNECT_TIMEOUT_SECONDS = 10
 # One read, from the name lookup to logout, is cut off after this long wherever the server stalls:
 # a read that has not finished by then is an outage, never a smaller success.
@@ -836,12 +839,12 @@ def _read_sent(
 def _keep_sent_texts(
     session: Session, since: datetime, budget: Budget, kept: _Kept, settled: KnownKeys
 ) -> None:
-    """Fetch, newest first, the messages of the Sent folder's window whose keys `settled` does
-    not name."""
+    """Fetch, newest first, the newest `SENT_TEXTS_PER_READ` messages of the Sent folder's window
+    whose keys `settled` does not name."""
     uids = session.search(since)
     keys = {uid: f"{session.validity}:{uid}" for uid in uids}
     done = set(settled(list(keys.values())))
-    new = [uid for uid in reversed(uids) if keys[uid] not in done]
+    new = [uid for uid in reversed(uids) if keys[uid] not in done][:SENT_TEXTS_PER_READ]
     for start in range(0, len(new), BATCH_SIZE):
         _keep_batch(
             session, new[start : start + BATCH_SIZE], since, budget, kept.sent, _sent_message
@@ -967,10 +970,10 @@ def _sent_time(data: dict[bytes, Any]) -> datetime | None:
 def _threads_named(message: EmailMessage) -> tuple[str, ...]:
     """The thread ids a reply carries: every ID of `References` and `In-Reply-To`, of which the
     first few and the last few are kept (none for a message that starts a thread). An incoming
-    message takes its thread from one of
-    these (`_thread_of`: the first of `References`, else its parent, else its own ID), and a
-    reply names the ancestors of its parent and the parent itself, so that the thread of
-    whatever it answers is among them however that message's own headers were written."""
+    message takes its thread from one of these (`_thread_of`: the first of `References`, else its
+    parent, else its own ID), and a reply names the ancestors of its parent and the parent
+    itself, so that the thread of whatever it answers is among them however that message's own
+    headers were written."""
     named = dict.fromkeys(
         identifier
         for header in ("References", "In-Reply-To")

@@ -215,6 +215,8 @@ class PreparedMailbox:
     # The messages among them that have text, for the classifier to read, or a key, which
     # names the commitment that waits for the text a source hands over apart from a read.
     commitments: list[PreparedMessage] = field(default_factory=list)
+    # The source could not read the messages this time: their commitments are kept as stored.
+    outgoing_unread: bool = False
 
 
 class Store:
@@ -289,6 +291,7 @@ class Store:
             outgoing,
             _gap_minutes(mailbox.outgoing_gaps, window_start, window_end),
             list(messages.values()),
+            mailbox.outgoing_unread,
         )
 
     def commit_mailbox(
@@ -323,7 +326,9 @@ class Store:
         its status, and any other waits as `unanswered` says (`pending`, or `unavailable` for
         an account with no classifier). They too are replaced as a whole by a complete fetch, so
         a message the source no longer holds, or a source that stopped delivering their text,
-        leaves none. None for `commitment_digest` leaves them as they are.
+        leaves none. None for `commitment_digest` leaves them as they are, and so does a source
+        that delivers them but could not read them this time (`outgoing_unread`), so that a
+        failed read does not have the window read for a promise again at the next one.
 
         Returns how many items and commitments now wait for the classifier.
         """
@@ -421,7 +426,7 @@ class Store:
             database.execute("delete from outgoing_gaps where gap_end < ?", (window_start,))
             database.execute("delete from commitments where sent < ?", (window_start,))
             if complete:
-                if commitment_digest is not None:
+                if commitment_digest is not None and not prepared.outgoing_unread:
                     waiting += self._commit_commitments(
                         database, key, prepared, commitment_digest, unanswered.status
                     )

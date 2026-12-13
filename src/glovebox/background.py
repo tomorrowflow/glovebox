@@ -163,6 +163,7 @@ class BackgroundClassifier:
         messages: dict[str, dict[str, PreparedMessage]] = {}
         tried_messages: set[tuple[str, str]] = set()  # account handle and message digest
         unreadable: set[str] = set()  # accounts whose source could not be read in this pass
+        unread: set[str] = set()  # accounts whose read gave no message of the operator's
         retry = False
         while not self._stopped.is_set():
             # A read stores all its accounts while it holds `sync`, so between reads what waits
@@ -173,7 +174,7 @@ class BackgroundClassifier:
                 message = (
                     None
                     if chosen
-                    else self._newest_waiting_message(accounts, tried_messages, unreadable)
+                    else self._newest_waiting_message(accounts, tried_messages, unreadable | unread)
                 )
             try:
                 if chosen is not None:
@@ -181,7 +182,7 @@ class BackgroundClassifier:
                     retry |= self._classify(chosen, texts, unreadable)
                 elif message is not None:
                     tried_messages.add((message.account.handle, message.waiting.message_digest))
-                    retry |= self._classify_message(message, messages, unreadable)
+                    retry |= self._classify_message(message, messages, unreadable, unread)
                 else:
                     break
             except Exception as error:
@@ -304,12 +305,20 @@ class BackgroundClassifier:
         chosen: _NextMessage,
         held: dict[str, dict[str, PreparedMessage]],
         unreadable: set[str],
+        unread: set[str],
     ) -> bool:
         """Read one message of the operator for a promise and store the commitment. True if
-        the classifier could not answer or the source could not be read."""
+        the classifier could not answer or the source could not be read. `unread` collects the
+        accounts whose read gave no message at all, which are left alone for the rest of the
+        pass."""
         account, waiting = chosen.account, chosen.waiting
         message = held.get(account.handle, {}).get(waiting.message_digest)
         if message is None:
+            if held.get(account.handle):
+                # The read that holds the others has not got it: it is gone from the source
+                # since the read stored it, or the source could not hand it over. Reading again
+                # would only say the same.
+                return False
             snapshot = self._snapshot_messages(account, chosen.commitment_digest)
             if snapshot is None:
                 unreadable.add(account.handle)
@@ -317,7 +326,9 @@ class BackgroundClassifier:
             held[account.handle] = snapshot
             message = snapshot.get(waiting.message_digest)
             if message is None:
-                return False  # gone from the source since the read stored it
+                if not snapshot:
+                    unread.add(account.handle)  # nothing to be had: not once for each message
+                return False
         del held[account.handle][waiting.message_digest]
         if message.message.text is None:
             # The source has the message and no text of it: nothing to ask the model, and the

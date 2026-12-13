@@ -14,6 +14,7 @@ import base64
 import datetime as dt
 import ipaddress
 import json
+import re
 import ssl
 import threading
 from collections.abc import Iterator, Mapping, Sequence
@@ -411,15 +412,14 @@ def microsoft_serving(
         def _page(self, path: str, query: Mapping[str, list[str]]) -> None:
             sent = path == SENT_PATH
             time_field = "sentDateTime" if sent else "receivedDateTime"
-            floor = ""
-            for clause in query.get("$filter", []):
-                if clause.startswith(f"{time_field} ge "):
-                    floor = clause.removeprefix(f"{time_field} ge ")
+            window = " ".join(query.get("$filter", []))
+            floor = "".join(re.findall(rf"{time_field} ge (\S+)", window))
+            ceiling = "".join(re.findall(rf"{time_field} le (\S+)", window)) or "~"
             matching = sorted(
                 (
                     m
                     for m in (stand_in.sent_messages if sent else stand_in.messages)
-                    if str(m.get(time_field, "")) >= floor
+                    if floor <= str(m.get(time_field, "")) <= ceiling
                 ),
                 key=lambda m: str(m.get(time_field, "")),
                 reverse=True,
@@ -428,7 +428,7 @@ def microsoft_serving(
             offset = int(query.get("$skiptoken", ["0"])[0])
             page: dict[str, Any] = {"value": matching[offset : offset + size]}
             if offset + size < len(matching):
-                filter_ = quote(f"{time_field} ge {floor}")
+                filter_ = quote(window)
                 page["@odata.nextLink"] = (
                     f"{stand_in.url}{path}?$skiptoken={offset + size}&$filter={filter_}&$top={size}"
                 )

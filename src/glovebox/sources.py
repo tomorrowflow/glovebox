@@ -177,6 +177,11 @@ class SourceMailbox:
     # Where those messages are known to be incomplete (a bridge that was not listening, a row
     # that could not be read, a cap): there an item with no message after it is not `no`.
     outgoing_gaps: list[SourceGap] = field(default_factory=list)
+    # The source delivers them but could not read them this time (a mailbox whose Sent folder is
+    # refused for a moment): `outgoing` is None, as for a source that delivers none, but what is
+    # stored of their commitments is kept and not dropped, so that a read that fails does not
+    # have the window read again at the next one.
+    outgoing_unread: bool = False
 
 
 class SourceIncomplete(SourceError):
@@ -622,7 +627,15 @@ class ImapMailSource:
                 )
             )
             gaps = [WHOLE_WINDOW] if found.sent.unplaced else []
-        return SourceMailbox(self.kind, list(items.values()), skipped, refreshed, outgoing, gaps)
+        return SourceMailbox(
+            self.kind,
+            list(items.values()),
+            skipped,
+            refreshed,
+            outgoing,
+            gaps,
+            outgoing_unread=self._with_outgoing and outgoing is None,
+        )
 
 
 def _entries_of(reply: imapmail.SentMessage) -> Iterator[SourceOutgoing]:
