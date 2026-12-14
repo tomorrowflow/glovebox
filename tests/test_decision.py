@@ -90,6 +90,7 @@ def test_the_action_question_leaves_bulk_mail_notices_and_plain_replies_out_of_y
     asked = questions(TOPIC_LIST)["action_requested"]
 
     assert "other than" in asked["instructions"] and "reply" in asked["instructions"]
+    assert "send a file" in asked["criteria"]["yes"]
     no = asked["criteria"]["no"]
     for left_out in ("bulk or marketing mail", "notice that only informs", "answer"):
         assert left_out in no

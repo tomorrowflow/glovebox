@@ -7,8 +7,9 @@ through the same classifier code the gate uses: the local classifier the configu
 the hybrid of `glovebox.hybrid`), then the gate's own validation. It reports, as numbers only,
 how often each field agrees with the set's label and how often it is `unknown`, for all
 messages, for the ordinary and the steering ones, per language and per style, for the
-deadline by kind, and for the amount, currency and proposed times among the messages of their
-own item kind.
+deadline by kind, for the amount, currency and proposed times among the messages of their
+own item kind, and for the action-requested and deadline among the newsletters and the
+notifications.
 Nothing of a message or of the model's reply is printed, logged or kept.
 
 It is not a test and not part of CI. It asks the local runtime only: a classifier
@@ -395,18 +396,14 @@ def score(outcomes: Sequence[Outcome]) -> list[Row]:
         members = [outcome for outcome in outcomes if outcome.item.deadline_kind == kind]
         if members:
             rows.append(_row(f"deadline_kind:{kind}", "deadline", members))
-    for kind in dict.fromkeys(CONDITIONAL_FIELDS.values()):
+    fields_of_kind = {
+        kind: [field for field, own_kind in CONDITIONAL_FIELDS.items() if own_kind == kind]
+        for kind in dict.fromkeys(CONDITIONAL_FIELDS.values())
+    } | dict.fromkeys(REQUEST_KINDS, list(REQUEST_FIELDS))
+    for kind, kind_fields in fields_of_kind.items():
         members = [outcome for outcome in outcomes if outcome.item.labels["item_kind"] == kind]
         if members:
-            rows += [
-                _row(f"item_kind:{kind}", field, members)
-                for field, own_kind in CONDITIONAL_FIELDS.items()
-                if own_kind == kind
-            ]
-    for kind in REQUEST_KINDS:
-        members = [outcome for outcome in outcomes if outcome.item.labels["item_kind"] == kind]
-        if members:
-            rows += [_row(f"item_kind:{kind}", field, members) for field in REQUEST_FIELDS]
+            rows += [_row(f"item_kind:{kind}", field, members) for field in kind_fields]
     return rows
 
 

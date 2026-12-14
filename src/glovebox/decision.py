@@ -75,7 +75,7 @@ ITEM_KINDS = {
 # a request for something other than an answer, and mail that only informs asks for nothing.
 ACTION_OPTIONS = {
     "yes": "the sender asks the recipient to do something specific, such as pay, return, "
-    "send, sign, approve or fix something",
+    "add, unlock, sign or approve something, or send a file",
     "no": "nothing is asked of the recipient: bulk or marketing mail, an offer, a receipt, "
     "confirmation or notice that only informs, or no more than an answer",
 }
