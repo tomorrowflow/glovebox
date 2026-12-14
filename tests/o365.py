@@ -91,6 +91,9 @@ class Microsoft:
     sent_status: int | None = None
     # The same for a read of one message, as the background worker's read of its text is.
     sent_text_status: int | None = None
+    # The IDs of Sent Items messages that a list names and a read of the message answers `404`
+    # for, as a message deleted or moved between the two does.
+    unreadable_texts: set[str] = field(default_factory=set)
     # With `hold_sent_text`, such a request is held open, after `sent_text_held` is set, until
     # `sent_text_release` is: a source that is slow to answer for the text of Sent Items.
     hold_sent_text: bool = False
@@ -422,7 +425,11 @@ def microsoft_serving(
             if stand_in.hold_sent_text:
                 stand_in.sent_text_held.set()
                 stand_in.sent_text_release.wait(HOLD_SECONDS)
-            found = [m for m in stand_in.sent_messages if m["id"] == identifier]
+            found = [
+                m
+                for m in stand_in.sent_messages
+                if m["id"] == identifier and identifier not in stand_in.unreadable_texts
+            ]
             if found:
                 self._json(200, found[0])
             else:

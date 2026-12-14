@@ -361,6 +361,26 @@ async def test_a_backlog_of_sent_items_is_read_in_pieces_each_message_once(
 
 
 @pytest.mark.anyio
+async def test_a_sent_item_that_is_gone_is_unknown_and_the_others_are_made(
+    start_gate: GateStarter, microsoft: Microsoft, signed_in: Path, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    setup.rule("I will", PROMISE)
+    microsoft.unreadable_texts = {"s3"}  # the newest, so the first one the worker asks for
+    with work_gate(start_gate, microsoft, extra_env=setup.env()) as gate:
+        async with agent_client(gate) as client:
+            await call(client, LIST_TOOL)
+        rows = await until_made(gate.db, 3)
+
+    assert [(row["sent"], row["commitment"], row["status"]) for row in rows] == [
+        ("2026-01-05T09:30Z", "yes", "classified"),
+        ("2026-01-06T09:00Z", "yes", "classified"),
+        ("2026-01-08T09:00Z", "unknown", "invalid"),  # the one that is gone, and never asked
+    ]
+    assert len([direction for direction, _ in asked(setup) if direction == "out"]) == 2
+
+
+@pytest.mark.anyio
 async def test_sent_items_that_stop_answering_for_the_text_leave_the_commitments_waiting(
     start_gate: GateStarter, microsoft: Microsoft, signed_in: Path, tmp_path: Path
 ) -> None:
@@ -443,6 +463,25 @@ def test_the_text_of_a_settled_message_is_never_asked_for_whatever_times_lie_aro
     assert {tuple(query["$select"]) for query in sent_requests(microsoft)} == {
         ("id,conversationId,sentDateTime",)
     }
+
+
+def test_a_message_that_is_gone_has_no_text_and_the_others_are_read(
+    microsoft: Microsoft,
+) -> None:
+    microsoft.access_tokens.add("token")
+    microsoft.unreadable_texts = {"s3"}  # the first of the three to be asked for: the newest
+
+    found = o365.read_sent_texts(
+        microsoft.graph, "token", SINCE, time.monotonic() + 30, lambda keys: ()
+    )
+
+    assert found.complete
+    assert text_ids(microsoft) == ["s3", "s2", "s1"]  # the others were asked for after it
+    assert [(reply.key, reply.text) for reply in found.messages] == [
+        ("s3", None),
+        ("s2", f"{WRITTEN['s2']}\n\n{WRITTEN['s2']}"),
+        ("s1", f"{WRITTEN['s1']}\n\n{WRITTEN['s1']}"),
+    ]
 
 
 def test_a_read_takes_the_newest_messages_that_need_text_and_leaves_the_rest_for_the_next(

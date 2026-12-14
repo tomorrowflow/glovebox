@@ -111,6 +111,7 @@ SENT_PAGE_SIZE = 100
 # One message, by its ID, wherever it is: the text of the Sent Items that wait is asked for one
 # at a time, so that no message that is settled is downloaded again.
 MESSAGE_PATH = "/me/messages"
+HTTP_NOT_FOUND = 404
 SENT_TEXT_FIELDS = "subject,body"
 # The worker takes a backlog in pieces of this many messages, each classified before the next
 # is fetched.
@@ -123,6 +124,11 @@ PREFER = 'outlook.body-content-type="text", IdType="ImmutableId"'
 
 class LoginError(Exception):
     """The credentials file does not hold a usable Microsoft login. The message is fixed text."""
+
+
+class NotFound(SourceError):
+    """Graph answered `404`: what was asked for is not there. Of a message that a list named
+    a moment ago, that is the one message gone or unreadable, and no failure of the account."""
 
 
 @dataclass(frozen=True)
@@ -494,9 +500,11 @@ def read_sent_texts(
     conversations. The window is listed first, three small fields a message as a read does, and
     the text of each message that needs it is then asked for by its own ID, so that no message
     that is settled is downloaded again, whatever times lie between those that are not, and a
-    backlog is taken in pieces. No gaps are named: the caller stores none of it. A read that
-    fails after it has some of them returns those, not `complete`. Raises SourceBlocked or
-    SourceError as a Graph read does, if it has none.
+    backlog is taken in pieces. No gaps are named: the caller stores none of it. A message that
+    Graph says is not there (`404`) is returned with no text, and the others go on. A read that
+    fails otherwise, as the account or the transport does, after it has some of them returns
+    those, not `complete`. Raises SourceBlocked or SourceError as a Graph read does, if it has
+    none.
     """
     listed = {
         reply.key: reply
@@ -510,6 +518,9 @@ def read_sent_texts(
     for key, reply in wanted[:SENT_TEXTS_PER_READ]:
         try:
             document = get_page(message_url(base, key), token, deadline)
+        except NotFound:
+            found.append(reply)  # this message has no text to be had: its commitment is unknown
+            continue
         except SourceError:
             if not found:
                 raise
@@ -573,7 +584,8 @@ def get_page(url: str, token: str, deadline: float, prefer: str = PREFER) -> Map
     """One `GET` of a Graph URL, with the `Prefer` header `prefer`: the JSON object it answers
     with.
 
-    Raises SourceBlocked if Graph refuses the token and SourceError for any other failure.
+    Raises SourceBlocked if Graph refuses the token, NotFound for a `404` and SourceError for any
+    other failure.
     """
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -591,6 +603,8 @@ def get_page(url: str, token: str, deadline: float, prefer: str = PREFER) -> Map
         error.close()
         if error.code in BLOCKED_HTTP_STATUSES:
             raise SourceBlocked from None
+        if error.code == HTTP_NOT_FOUND:
+            raise NotFound from None
         raise SourceError from None
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
         raise SourceError from None
