@@ -32,4 +32,4 @@ jobs:
       - name: Type check
         run: .venv/bin/python -m mypy
       - name: Test
-        run: .venv/bin/python -m pytest
+        run: .venv/bin/python -m pytest -n auto

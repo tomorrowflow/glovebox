@@ -1,13 +1,18 @@
+import fcntl
 import json
 import os
+import random
+import resource
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 import pytest
 
@@ -33,16 +38,58 @@ class RunningGate:
     tokens: Mapping[str, str]  # every token the harness issued for this database, by label
 
 
+def raise_open_file_limit() -> None:
+    """Raise the soft limit on open files to the hard limit, where the platform has one.
+
+    Each test starts its own gate and stand-ins, and a worker of `pytest -n auto` runs many of
+    them, so the usual soft limit of 1024 runs out ("Too many open files") at random. Children
+    inherit the raised limit."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft == hard:
+        return
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+    except (ValueError, OSError):
+        pass  # the platform refuses the hard limit itself (an unlimited one, on macOS)
+
+
+def pytest_configure() -> None:
+    # Runs in the controller, before it starts any worker, and again in every worker.
+    raise_open_file_limit()
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
 
 
+# A port is picked, released and bound by a service a moment later. Workers of `pytest -n auto`,
+# and runs on one machine, must not pick the same one, and the kernel must not hand it out in
+# between: these ports are below the range it hands out (32768 on Linux, 49152 on macOS), and
+# each is claimed by a lock on a file kept open (one descriptor) until the process ends.
+PORT_RANGE = range(12000, 32000)
+PORT_LOCKS = Path(tempfile.gettempdir()) / f"glovebox-test-ports-{os.getuid()}"
+_claimed: list[IO[bytes]] = []
+
+
+def claim_port(port: int) -> bool:
+    PORT_LOCKS.mkdir(exist_ok=True)
+    lock = (PORT_LOCKS / str(port)).open("wb")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return False
+    _claimed.append(lock)
+    return True
+
+
 def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port: int = sock.getsockname()[1]
-        return port
+    """A loopback port nothing listens on and no other test is about to use."""
+    while True:
+        port = random.choice(PORT_RANGE)
+        if claim_port(port) and not _accepts_connections(port):
+            return port
 
 
 def _accepts_connections(port: int) -> bool:

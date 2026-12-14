@@ -34,7 +34,7 @@ It is a guarantee of text isolation, not blanket prompt-injection immunity. Non-
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -c constraints.txt -e ".[dev]"
-.venv/bin/python -m pytest
+.venv/bin/python -m pytest -n auto
 .venv/bin/python -m ruff check . && .venv/bin/python -m ruff format --check .
 .venv/bin/python -m mypy
 .venv/bin/glovebox
