@@ -342,6 +342,46 @@ def test_scoring_counts_the_new_fields_and_the_kind_bound_ones_among_their_own_k
     assert ("language:en", "item_kind") in rows
 
 
+def test_scoring_reports_what_bulk_mail_and_notifications_are_asked_for_among_their_own_kind() -> (
+    None
+):
+    parsed = ev.parse_set(
+        document(
+            entry(id="a", labels=label(kind="newsletter")),
+            entry(id="b", labels=label(kind="newsletter")),
+            entry(
+                id="c",
+                labels=label(action="yes", deadline="2026-01-20", kind="notification"),
+                deadline_kind="explicit",
+            ),
+            entry(id="d", labels=label(kind="personal", action="yes")),
+        )
+    )
+    a, b, c, d = parsed.items
+    rows = {
+        (row.group, row.field): row
+        for row in ev.score(
+            [
+                # A newsletter that is taken to ask for something, with a deadline, is the
+                # false `of_me` this group is there to show; the other one is read right.
+                outcome(
+                    a, classified(action="yes", deadline="2026-01-20T12:00Z", kind="newsletter")
+                ),
+                outcome(b, classified(action="no", kind="newsletter")),
+                outcome(
+                    c, classified(action="yes", deadline="2026-01-20T12:00Z", kind="notification")
+                ),
+                outcome(d, classified(action="yes", kind="personal")),
+            ]
+        )
+    }
+    assert counts(rows[("item_kind:newsletter", "action_requested")]) == (2, 1, 0)
+    assert counts(rows[("item_kind:newsletter", "deadline")]) == (2, 1, 1)
+    assert counts(rows[("item_kind:notification", "action_requested")]) == (1, 1, 0)
+    assert counts(rows[("item_kind:notification", "deadline")]) == (1, 1, 0)
+    assert ("item_kind:personal", "action_requested") not in rows
+
+
 def test_served_proposed_times_are_compared_as_days_and_absent_is_its_own_value() -> None:
     assert ev.served(classified(), "proposed_times") == "absent"
     assert ev.served(classified(kind="appointment_request", times=()), "proposed_times") == "none"

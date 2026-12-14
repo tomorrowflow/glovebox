@@ -83,6 +83,18 @@ def test_the_item_goes_in_state_and_every_question_lists_the_gates_own_options()
     assert all(question["instructions"] for question in questions.values())
 
 
+def test_the_action_question_leaves_bulk_mail_notices_and_plain_replies_out_of_yes() -> None:
+    """The labelling convention of `docs/classification-quality.md` as the model reads it: a
+    request is for something other than an answer, and mail that only informs asks for nothing
+    (GLB-1.80: such mail was counted as a request, and so as an open `of_me` commitment)."""
+    asked = questions(TOPIC_LIST)["action_requested"]
+
+    assert "other than" in asked["instructions"] and "reply" in asked["instructions"]
+    no = asked["criteria"]["no"]
+    for left_out in ("bulk or marketing mail", "notice that only informs", "answer"):
+        assert left_out in no
+
+
 def test_an_answer_that_is_not_a_listed_option_is_refused_and_the_rest_stand() -> None:
     answers = {**ANSWERS, "topic": "weather", "item_kind": "unknown", "urgency": "Invoice 12"}
     with deciding(answers) as server:
@@ -437,9 +449,9 @@ def test_the_one_half_token_that_is_left_holds_an_ascii_character() -> None:
 
 
 def test_names_that_leave_less_than_the_preferred_room_still_get_the_item_that_fits() -> None:
-    # 32 topics with names of about 60 characters leave about 100 tokens of 2048 once every
+    # 32 topics with names of 55 characters leave about 90 tokens of 2048 once every
     # description is gone: less than the 300 the item is given when it can be, more than none.
-    topics = described_topics(32, description_chars=0, name="N" * 60)
+    topics = described_topics(32, description_chars=0, name="N" * 55)
     item = LONG_ITEM
     with deciding(TOPIC0, context=2048, chars_per_token=STRICT) as server:
         assert decision(server.url).decide(item, topics) == TOPIC0
@@ -449,7 +461,7 @@ def test_names_that_leave_less_than_the_preferred_room_still_get_the_item_that_f
 
 
 def test_a_short_item_fits_whole_in_what_the_names_leave() -> None:
-    topics = described_topics(32, description_chars=0, name="N" * 60)
+    topics = described_topics(32, description_chars=0, name="N" * 55)
     with deciding(TOPIC0, context=2048, chars_per_token=STRICT) as server:
         assert decision(server.url).decide("Subject s\n\nbody", topics) == TOPIC0
 

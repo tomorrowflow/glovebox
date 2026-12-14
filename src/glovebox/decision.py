@@ -71,6 +71,16 @@ ITEM_KINDS = {
     "personal": "a message from a person to the recipient",
     "other": "none of the others fits",
 }
+# The labelling convention of the evaluation set (docs/classification-quality.md): an action is
+# a request for something other than an answer, and mail that only informs asks for nothing.
+# Without that, a newsletter's "read more" or a receipt counted as a request, and a stated
+# date made it an open `of_me` commitment (GLB-1.80).
+ACTION_OPTIONS = {
+    "yes": "the sender asks the recipient to do something specific, such as pay, return, "
+    "send, sign, approve or fix something",
+    "no": "nothing is asked of the recipient: bulk or marketing mail, an offer, a receipt, "
+    "confirmation or notice that only informs, or no more than an answer",
+}
 # Reconstructed from the two phrases the operator quoted of the benchmarked wording, not copied
 # from it (docs/classification-quality.md).
 URGENCIES = {
@@ -81,9 +91,10 @@ URGENCIES = {
 
 
 def questions(topics: Sequence[Topic], description_chars: int | None = None) -> dict[str, Any]:
-    """The gate's questions: the same fields and definitions as the chat model's request
-    (`inference.INSTRUCTIONS`), each as a choice among listed options. Each topic's description
-    is cut to `description_chars` (all of it for None)."""
+    """The gate's questions: the same fields as the chat model's request
+    (`inference.INSTRUCTIONS`), each as a choice among listed options, with the definitions of
+    its own wording (`action_requested` is narrower than the chat model's). Each topic's
+    description is cut to `description_chars` (all of it for None)."""
     listing = {
         topic.id: topic.name
         + (f". {kept}" if (kept := topic.description[:description_chars]) else "")
@@ -97,11 +108,8 @@ def questions(topics: Sequence[Topic], description_chars: int | None = None) -> 
             {"yes": "the sender expects an answer", "no": "the sender does not expect one"},
         ),
         ACTION_REQUESTED: _choice(
-            "Does the sender ask the recipient to do something?",
-            {
-                "yes": "the sender asks the recipient to do something",
-                "no": "the sender asks for nothing to be done",
-            },
+            "Does the sender ask the recipient to do something other than reply?",
+            ACTION_OPTIONS,
         ),
         ITEM_KIND: _choice("What kind of message is this?", ITEM_KINDS),
         URGENCY: _choice("How soon does this message need attention?", URGENCIES),

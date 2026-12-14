@@ -93,6 +93,12 @@ CONDITIONAL_FIELDS = {
     "currency": "invoice",
     "proposed_times": "appointment_request",
 }
+# The kinds of message that ask the recipient for nothing unless they say so in plain words, and
+# the fields that make one an open request in `list_commitments` (`action_requested` with a
+# deadline). Reported for the messages of each kind, so that bulk mail and automatic messages
+# taken for requests show as their own number and not inside the overall agreement.
+REQUEST_KINDS = ("newsletter", "notification")
+REQUEST_FIELDS = ("action_requested", "deadline")
 ABSENT = "absent"
 NO_TIMES = "none"  # an appointment request that names no time the gate could serve
 YES_NO_UNKNOWN = get_args(YesNoUnknown)
@@ -398,6 +404,10 @@ def score(outcomes: Sequence[Outcome]) -> list[Row]:
                 for field, own_kind in CONDITIONAL_FIELDS.items()
                 if own_kind == kind
             ]
+    for kind in REQUEST_KINDS:
+        members = [outcome for outcome in outcomes if outcome.item.labels["item_kind"] == kind]
+        if members:
+            rows += [_row(f"item_kind:{kind}", field, members) for field in REQUEST_FIELDS]
     return rows
 
 
