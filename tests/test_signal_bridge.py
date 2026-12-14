@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 from glovebox import signal_bridge
+from glovebox.formats import SKIPPED_CAPPED
 from glovebox.signal_bridge import Bridge, Event, History, parse_envelope, private_directory
 from glovebox.sources import MAX_DOCUMENT_BYTES, MAX_TEXT_CHARS, parse_conversations
 from tests.client import LIST_TOOL, agent_client
@@ -1355,78 +1356,6 @@ def test_an_answer_that_the_received_messages_alone_fill_says_nothing_of_the_ope
     assert len(mailbox.items) == 3
 
 
-LOSSES = 3
-
-
-def at_the_old_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Bridge, History, bytes, int]:
-    """A bridge with five received messages, of which the budget of the received messages holds
-    three with 60 bytes to spare, and `LOSSES` lost messages of the operator's. The gate's limit
-    is what its answer weighs when a lost message is an empty object, as it was, plus those 60
-    bytes: the received messages and the rest of the answer have the room they had, so the
-    answer must fit now that each placeholder is longer. Returns the bridge, its history, the
-    answer with every received message (before the budget is set) and that limit."""
-    history = History(private_directory(tmp_path / "data") / "history.db")
-    bridge = probed_bridge(tmp_path, history)
-    answer_probe(bridge, result=[])
-    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
-    for index in range(5):
-        add(history, f"in-{index}", NOW - timedelta(hours=2, minutes=index), text="x" * 100)
-    for index in range(LOSSES):
-        bridge.ingest(notification(sync({}, 5 + index)))
-    everything = bridge.answer()[1]
-    sizes = [
-        len(json.dumps(message))
-        for conversation in json.loads(everything)["conversations"]
-        for message in conversation["messages"]
-        if "from" in message and message != signal_bridge.MISSING_MESSAGE
-    ]
-    monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", 3 * sizes[0] + 60)
-    with monkeypatch.context() as before:
-        before.setattr(signal_bridge, "MISSING_MESSAGE", {})
-        before.setattr(signal_bridge, "MISSING_EXTRA_BYTES", 0)
-        limit = len(bridge.answer()[1]) + 60
-    monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", limit)
-    return bridge, history, everything, limit
-
-
-def test_the_placeholders_of_lost_messages_weigh_in_the_budget_of_the_received_ones(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    bridge, _, everything, limit = at_the_old_limit(tmp_path, monkeypatch)
-
-    status, body = bridge.answer()
-
-    assert status == 200 and len(body) <= limit
-    # What is kept is the newest. No lost message is forgotten, and what was dropped to make room
-    # is missing too; the gaps, the one up to the newest loss among them, are as they were.
-    kept = served_ids(body)[0]
-    assert sorted(kept) == [f"in-{index}" for index in range(len(kept))] and 0 < len(kept) < 5
-    assert missing_messages(body) == LOSSES + 5 - len(kept)
-    assert gaps_of(body) == gaps_of(everything)
-    assert parse_conversations(json.loads(body)).outgoing == []
-
-
-def test_the_answer_that_says_nothing_of_the_operators_messages_fits_the_limit_too(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    bridge, history, _, limit = at_the_old_limit(tmp_path, monkeypatch)
-    alone = bridge.answer()[1]
-    assert len(alone) <= limit
-    # No byte to spare for the note that a message of the operator's was left out, so the answer
-    # must make no claim about them at all.
-    monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", len(alone))
-    sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
-
-    status, body = bridge.answer()
-
-    assert status == 200 and len(body) <= len(alone)
-    assert parse_conversations(json.loads(body)).outgoing is None
-    assert served_ids(body)[0] == served_ids(alone)[0]
-    assert missing_messages(body) == missing_messages(alone)
-
-
 RETAINED_LOSSES = 200_000
 # What the document may say of lost messages: no more placeholders than this, whatever is kept.
 MISSING_SHOWN = 1000
@@ -1500,8 +1429,10 @@ async def test_the_gate_reads_a_bridge_that_holds_200000_losses_as_incomplete_no
                 listing = await call(client, LIST_TOOL)
 
     assert len(served(listing)) == 1
+    # The gate itself serves a count above its cap as the cap, so naming 1000 says what naming
+    # 200,000 would.
     account = account_of(listing)
-    assert (account["status"], account["skipped_items"]) == ("incomplete", str(MISSING_SHOWN))
+    assert (account["status"], account["skipped_items"]) == ("incomplete", SKIPPED_CAPPED)
 
 
 def test_losses_never_cost_a_received_message_its_place_in_the_answer(tmp_path: Path) -> None:

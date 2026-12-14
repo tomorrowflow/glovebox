@@ -80,9 +80,13 @@ MAX_GAPS: Final = 50
 # the operator's and puts the whole window in doubt, however long ago it was lost; which of the
 # operator's messages may be missing is what `outgoing_gaps` says, to the minute.
 MISSING_MESSAGE: Final = {"from": "missing"}
-# What each one weighs in the document more than the empty object it replaced. The budget of the
-# received messages gives that up, so that an answer that fitted the gate's limit still does.
-MISSING_EXTRA_BYTES: Final = len(json.dumps(MISSING_MESSAGE)) - len(json.dumps({}))
+# The most of them the document names, whatever number were lost: the gate counts what it is
+# told of, and the number kept is only bounded by 30 days of notifications, so naming them all
+# could outgrow the gate's limit by itself. What they weigh (about 21 KB) comes out of the room
+# the document has beyond the received messages' budget, and no received message is dropped
+# for them. The account is `incomplete` however many, and the gap to the newest loss is named
+# whole, so a count above this is the only thing the document does not say.
+MAX_MISSING_SHOWN: Final = 1000
 # What signal-cli says, in lower case, when the account is no longer a linked device.
 SESSION_LOST_MARKERS: Final = (
     "not registered",
@@ -451,20 +455,18 @@ def _minute(epoch_seconds: int) -> str:
 Entry = tuple[int, str, dict[str, object]]  # received (epoch seconds), conversation, message
 
 
-def _fit(
-    entries: Sequence[Entry], budget: int, drop_cost: int = 0
-) -> tuple[list[Entry], list[Entry]]:
+def _fit(entries: Sequence[Entry], budget: int) -> tuple[list[Entry], list[Entry]]:
     """Of `entries`, which must be newest first, those that fit in `budget` bytes of JSON, and the
     rest: once one does not fit, no older one is kept either, so that what is dropped is a span
-    ending in the past. A dropped one costs `drop_cost` bytes more, which is what the
-    placeholder that stands for it adds; an entry weighs more than that, so what is kept never
-    grows with what is dropped."""
+    ending in the past."""
     spent = 0
+    kept: list[Entry] = []
     for index, entry in enumerate(entries):
         spent += len(json.dumps(entry[2]))
-        if spent + drop_cost * (len(entries) - index - 1) > budget:
-            return list(entries[:index]), list(entries[index:])
-    return list(entries), []
+        if spent > budget:
+            return kept, list(entries[index:])
+        kept.append(entry)
+    return kept, []
 
 
 class Bridge:
@@ -655,12 +657,9 @@ class Bridge:
                 if text:
                     outgoing["text"] = text
                 own_entries.append((received, conversation, outgoing))
-        losses = self._missed_messages()
-        kept, dropped = _fit(
-            received_entries, DOCUMENT_BUDGET - MISSING_EXTRA_BYTES * losses, MISSING_EXTRA_BYTES
-        )
+        kept, dropped = _fit(received_entries, DOCUMENT_BUDGET)
         gaps = self._history.gaps(now)
-        missed = losses + len(dropped)
+        missed = self._missed_messages() + len(dropped)
         last_miss = self._last_miss()
 
         def render(own_kept: int | None) -> bytes:
@@ -678,7 +677,7 @@ class Bridge:
                 {"id": conversation, "messages": list(reversed(messages))}
                 for conversation, messages in conversations.items()
             ]
-            missing = missed + (1 if omitted else 0)
+            missing = min(missed + (1 if omitted else 0), MAX_MISSING_SHOWN)
             if missing:
                 listed.append({"id": "missing", "messages": [MISSING_MESSAGE] * missing})
             document: dict[str, object] = {"account": self.account, "conversations": listed}
