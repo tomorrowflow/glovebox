@@ -20,6 +20,7 @@ import http.client
 import json
 import logging
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -32,7 +33,8 @@ from zoneinfo import ZoneInfo
 
 import msal
 
-from glovebox.credentials import CredentialsError, Secret, write_credentials
+from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
+from glovebox.imapmail import KnownKeys
 from glovebox.sources import (
     BLOCKED_HTTP_STATUSES,
     FETCH_TIMEOUT_SECONDS,
@@ -42,6 +44,7 @@ from glovebox.sources import (
     SourceBlocked,
     SourceError,
     SourceGap,
+    SourceIncomplete,
     SourceItem,
     SourceKind,
     SourceMailbox,
@@ -94,12 +97,25 @@ MAX_PAGE_BYTES = 16 * 1024 * 1024
 MAX_MESSAGES = 5_000
 # One read, its token and all its pages, ends by then whatever the servers do.
 READ_DEADLINE_SECONDS = 60
+# Held while a mail login is read, refreshed and written back, and for that alone: the worker
+# reads Sent Items while a read of an incoming item may be running, and both use the one login
+# file. A calendar account has a login file of its own and is read under the gate's lock.
+TOKEN_LOCK = threading.Lock()
 MESSAGES_PATH = "/me/mailFolders/inbox/messages"
-# The operator's Sent Items, read for `answered`: two fields of each message, so a page can be
-# long.
+# The operator's Sent Items, read for `answered` and the commitments: the message's ID, the
+# conversation it is in and the minute it was sent, so a page can be long. The text, `subject`
+# and `body`, is asked for only by the read the background worker makes for it.
 SENT_PATH = "/me/mailFolders/sentitems/messages"
-SENT_FIELDS = "conversationId,sentDateTime"
+SENT_FIELDS = "id,conversationId,sentDateTime"
 SENT_PAGE_SIZE = 100
+# One message, by its ID, wherever it is: the text of the Sent Items that wait is asked for one
+# at a time, so that no message that is settled is downloaded again.
+MESSAGE_PATH = "/me/messages"
+HTTP_NOT_FOUND = 404
+SENT_TEXT_FIELDS = "subject,body"
+# The worker takes a backlog in pieces of this many messages, each classified before the next
+# is fetched.
+SENT_TEXTS_PER_READ = 100
 FIELDS = "id,conversationId,from,receivedDateTime,isRead,hasAttachments,subject,body"
 # Plain text bodies, and message IDs that stay the same when a message is moved to another
 # folder, so that its handle does too.
@@ -108,6 +124,11 @@ PREFER = 'outlook.body-content-type="text", IdType="ImmutableId"'
 
 class LoginError(Exception):
     """The credentials file does not hold a usable Microsoft login. The message is fixed text."""
+
+
+class NotFound(SourceError):
+    """Graph answered `404`: what was asked for is not there. Of a message that a list named
+    a moment ago, that is the one message gone, and no failure of the account."""
 
 
 @dataclass(frozen=True)
@@ -278,45 +299,96 @@ class O365MailSource:
 
     The account's source is the Graph endpoint and its credentials file the login made by
     `glovebox o365-login`. A message that cannot be understood is skipped and counted.
+
+    The operator's Sent Items come with the minute, the conversation and the ID of each, and no
+    text. Only a source given `settled` (the IDs of those whose commitment is made) reads their
+    text, and then reads nothing else: the worker's read of the messages that wait. It is read
+    with no lock of the gate held, so that no read of an incoming item waits for it, and what it
+    shares with the reads that do hold one is the login file, which only one source at a time
+    reads and rewrites (`TOKEN_LOCK`).
     """
 
     kind: SourceKind = "o365_mail"
 
     def __init__(
-        self, location: str, credentials: Path, secret: Secret, with_outgoing: bool = True
+        self,
+        location: str,
+        credentials: Path,
+        with_outgoing: bool = True,
+        settled: KnownKeys | None = None,
     ) -> None:
         self._location = location
         self._credentials = credentials
-        self._secret = secret
         self._with_outgoing = with_outgoing
+        self._settled = settled
 
     def fetch(self, since: datetime, now: datetime) -> SourceMailbox:
         deadline = time.monotonic() + READ_DEADLINE_SECONDS
         if graph_problem(self._location) is not None:
             raise SourceBlocked  # nothing is sent: access is not granted
-        try:
-            session = Session(Login.parse(self._secret))
-        except LoginError:
-            raise SourceBlocked from None
-        except Exception:
-            raise SourceError from None
-        try:
-            token = session.access_token()
-        finally:
-            self._remember(session)
+        with TOKEN_LOCK:
+            token = self._sign_in()
         try:
             return self._read(token, since, deadline)
         except SourceBlocked:
             # Graph refused a token the cache thought good: it is not handed out again.
-            session.forget_access_tokens()
-            self._remember(session)
+            with TOKEN_LOCK:
+                self._forget_access_tokens()
             raise
+
+    def _session(self) -> Session:
+        """The session of the login as the file holds it now, which another read may just have
+        refreshed. Call it with `TOKEN_LOCK` held: Microsoft rotates the refresh token, and two
+        reads that refresh from the same one lose it, as a read that writes back a cache it took
+        before another read refreshed does."""
+        secret = read_credentials(self._credentials)
+        try:
+            return Session(Login.parse(secret))
+        except LoginError:
+            raise SourceBlocked from None
+        except Exception:
+            raise SourceError from None
+
+    def _sign_in(self) -> str:
+        """A token of the login, refreshed and saved if it had to be. Call it with `TOKEN_LOCK`
+        held."""
+        session = self._session()
+        try:
+            return session.access_token()
+        finally:
+            self._remember(session)
+
+    def _forget_access_tokens(self) -> None:
+        """Drop the access tokens of the login as the file holds it now. Call it with
+        `TOKEN_LOCK` held."""
+        session = self._session()
+        session.forget_access_tokens()
+        self._remember(session)
 
     def _remember(self, session: Session) -> None:
         remember(self._credentials, session)
 
+    def _read_outgoing_text(
+        self, base: str, token: str, since: datetime, deadline: float, settled: KnownKeys
+    ) -> SourceMailbox:
+        """The Sent Items that wait for a commitment, with their text, and nothing of the inbox.
+        Sent Items that cannot be read (refused, or no answer) leave none, as for `answered`,
+        and are no failure of the account; a read cut off after it had some hands those on, as
+        the inbox read of an IMAP account does."""
+        try:
+            replies = read_sent_texts(base, token, since, deadline, settled)
+        except SourceError:
+            logger.warning("the Sent Items of an Office 365 account could not be read")
+            return SourceMailbox(account_key="o365", items=[])
+        mailbox = SourceMailbox(account_key="o365", items=[], outgoing=replies.messages)
+        if not replies.complete:
+            raise SourceIncomplete(mailbox)
+        return mailbox
+
     def _read(self, token: str, since: datetime, deadline: float) -> SourceMailbox:
         base = self._location.rstrip("/")
+        if self._settled is not None:
+            return self._read_outgoing_text(base, token, since, deadline, self._settled)
         first = (
             f"{base}{MESSAGES_PATH}?$select={FIELDS}"
             f"&$filter={quote('receivedDateTime ge ' + utc_text(since))}"
@@ -350,6 +422,7 @@ class O365MailSource:
             skipped=skipped,
             outgoing=None if replies is None else replies.messages,
             outgoing_gaps=[] if replies is None else replies.gaps,
+            outgoing_unread=self._with_outgoing and replies is None,
         )
 
     def _read_sent(
@@ -367,17 +440,19 @@ class O365MailSource:
 
 @dataclass(frozen=True)
 class SentItems:
-    """The operator's replies of the window as the source hands them over, and where it cannot
-    vouch for having every one."""
+    """The operator's messages of the window as the source hands them over, and where it cannot
+    vouch for having every one. Not `complete`: a read of the text that failed after it had
+    some, which are these."""
 
     messages: list[SourceOutgoing]
     gaps: list[SourceGap]
+    complete: bool = True
 
 
 def read_sent(base: str, token: str, since: datetime, deadline: float) -> SentItems:
-    """Sent Items from `since` on, newest first: for each message the conversation it is in and
-    the minute it was sent, which are the only two fields selected (never a body, a subject or
-    a recipient). Conversation IDs are Exchange's own threading, the key an inbox message of
+    """Sent Items from `since` on, newest first: for each message its ID, the conversation it is
+    in and the minute it was sent, which are the only fields selected (never a body, a subject
+    or a recipient). Conversation IDs are Exchange's own threading, the key an inbox message of
     the same conversation has.
 
     A message with no readable conversation or time may be the reply that answers an item, so
@@ -417,16 +492,66 @@ def read_sent(base: str, token: str, since: datetime, deadline: float) -> SentIt
     return SentItems(kept, gaps)
 
 
+def read_sent_texts(
+    base: str, token: str, since: datetime, deadline: float, settled: KnownKeys
+) -> SentItems:
+    """The subject and body of the newest `SENT_TEXTS_PER_READ` Sent Items of the window whose
+    IDs `settled` does not name (the commitment of each of those is made), with their IDs and
+    conversations. The window is listed first, three small fields a message as a read does, and
+    the text of each message that needs it is then asked for by its own ID, so that no message
+    that is settled is downloaded again, whatever times lie between those that are not, and a
+    backlog is taken in pieces. No gaps are named: the caller stores none of it. A message that
+    Graph says is not there (`404`) is returned with no text, and the others go on. A read that
+    fails otherwise, as the account or the transport does, after it has some of them returns
+    those, not `complete`. Raises SourceBlocked or SourceError as a Graph read does, if it has
+    none.
+    """
+    listed = {
+        reply.key: reply
+        for reply in read_sent(base, token, since, deadline).messages
+        if reply.key is not None
+    }
+    done = settled(list(listed))
+    wanted = [(key, reply) for key, reply in listed.items() if key not in done]
+    found: list[SourceOutgoing] = []
+    complete = True
+    for key, reply in wanted[:SENT_TEXTS_PER_READ]:
+        try:
+            document = get_page(message_url(base, key), token, deadline)
+        except NotFound:
+            found.append(reply)  # this message has no text to be had: its commitment is unknown
+            continue
+        except SourceError:
+            if not found:
+                raise
+            complete = False
+            break
+        text = graph_text_of(document)
+        found.append(replace(reply, text=text if text.strip() else None))
+    return SentItems(found, [], complete)
+
+
+def message_url(base: str, identifier: str) -> str:
+    """The address of one message by its ID (an immutable one: the ID of a message that was
+    moved is the same), with its subject and body selected."""
+    return f"{base}{MESSAGE_PATH}/{quote(identifier, safe='')}?$select={SENT_TEXT_FIELDS}"
+
+
 def parse_graph_sent(message: object) -> SourceOutgoing | None:
     """One Sent Items message as an outgoing message, or None if it has no conversation or time
-    that can be read."""
+    that can be read. A message with no ID has no key, and no commitment waits for it."""
     if not isinstance(message, Mapping):
         return None
     conversation = message.get("conversationId")
     sent = parse_received(message.get("sentDateTime"))
     if not isinstance(conversation, str) or not conversation or sent is None:
         return None
-    return SourceOutgoing(conversation, sent)
+    identifier = message.get("id")
+    return SourceOutgoing(
+        conversation,
+        sent,
+        key=identifier if isinstance(identifier, str) and identifier else None,
+    )
 
 
 def remember(credentials: Path, session: Session) -> None:
@@ -459,7 +584,8 @@ def get_page(url: str, token: str, deadline: float, prefer: str = PREFER) -> Map
     """One `GET` of a Graph URL, with the `Prefer` header `prefer`: the JSON object it answers
     with.
 
-    Raises SourceBlocked if Graph refuses the token and SourceError for any other failure.
+    Raises SourceBlocked if Graph refuses the token, NotFound for a `404` and SourceError for any
+    other failure.
     """
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -477,6 +603,8 @@ def get_page(url: str, token: str, deadline: float, prefer: str = PREFER) -> Map
         error.close()
         if error.code in BLOCKED_HTTP_STATUSES:
             raise SourceBlocked from None
+        if error.code == HTTP_NOT_FOUND:
+            raise NotFound from None
         raise SourceError from None
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
         raise SourceError from None

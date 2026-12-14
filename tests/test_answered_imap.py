@@ -2,8 +2,9 @@
 
 The reader finds the operator's Sent folder the way `glovebox label suggest` does (`\\Sent`, by
 `SPECIAL-USE` where the server has it), reads it with `EXAMINE` and header peeks only, and keeps
-of each message the thread ids and the minute: never text, never an item. A reply and the message
-it answers share a thread. Everything goes through MCP tool calls against the stand-in of
+of each message the thread ids, the minute and its place in the folder: no text for a read (the
+worker's read of it is in `tests/test_commitments_imap.py`), never an item. A reply and the
+message it answers share a thread. Everything goes through MCP tool calls against the stand-in of
 `tests/imap_standin.py`; the tests that look at the commands the server was sent, or at the
 adapter, say so.
 """
@@ -25,6 +26,7 @@ from tests.imap_standin import (
     PASSWORD,
     PEEKING_ITEM,
     READ_COMMANDS,
+    UIDVALIDITY,
     USER,
     Mail,
     fetch_items,
@@ -41,7 +43,7 @@ from tests.test_queries import call
 OPERATOR = "Operator <operator@mailbox.test>"
 NOW = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
 SINCE = NOW - timedelta(days=30)
-SENT_FETCH = "INTERNALDATE BODY.PEEK[HEADER.FIELDS (REFERENCES IN-REPLY-TO)]"
+SENT_FETCH = "INTERNALDATE BODY.PEEK[HEADER.FIELDS (REFERENCES IN-REPLY-TO MESSAGE-ID)]"
 SENT_BODY = "SENT-BODY-4711"
 SENT_SUBJECT = "SENT-SUBJECT-5821"
 
@@ -315,7 +317,7 @@ async def test_a_sent_message_whose_date_cannot_be_read_leaves_items_unknown(
 
 
 @pytest.mark.anyio
-async def test_the_sent_folder_is_examined_and_peeked_for_two_headers_and_the_date_only(
+async def test_the_sent_folder_is_examined_and_peeked_for_three_headers_and_the_date_only(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
     with imap_serving(inbox(), sent=sent()) as standin:
@@ -331,7 +333,7 @@ async def test_the_sent_folder_is_examined_and_peeked_for_two_headers_and_the_da
     )
     asked_of_sent = [line for line in standin.fetches if "HEADER.FIELDS" in line]
     # No body, no subject, no recipient: what is asked of the Sent folder is the date and the
-    # two headers that carry the thread.
+    # headers that carry the thread and the message's own ID.
     assert asked_of_sent and set(asked_of_sent) == {SENT_FETCH}
     assert standin.flags() == before
 
@@ -351,16 +353,19 @@ def test_the_adapter_reads_no_sent_folder_when_it_is_not_asked_to() -> None:
     assert "LIST" in commands and "LIST" not in standin.commands
 
 
-def test_the_source_hands_over_a_thread_and_a_minute_per_reply() -> None:
+def test_the_source_hands_over_a_thread_and_a_minute_per_reply_and_no_text() -> None:
     with imap_serving(inbox(), sent=sent()) as standin:
         source = ImapMailSource("imap", standin.url, Secret(f"{USER}\n{PASSWORD}\n"))
         found: SourceMailbox = source.fetch(SINCE, NOW)
 
     assert found.outgoing is not None
     plans = datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
-    assert SourceOutgoing("plans@example.test", plans) in found.outgoing
-    # A message with no References and no In-Reply-To starts a thread and answers none.
-    assert all(message.thread_key != "own@mailbox.test" for message in found.outgoing)
+    assert SourceOutgoing("plans@example.test", plans, key=f"{UIDVALIDITY}:1") in found.outgoing
+    assert {message.text for message in found.outgoing} == {None}
+    # A message with no References and no In-Reply-To starts a thread, in its own, and answers
+    # none: it is there for its commitment alone.
+    (own,) = [message for message in found.outgoing if message.thread_key == "own@mailbox.test"]
+    assert not own.answers
     assert found.outgoing_gaps == []
 
 

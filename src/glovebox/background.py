@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from glovebox.access import Access, Account
-from glovebox.classification import QuarantinedClassifier
+from glovebox.classification import COMMITMENT_INVALID, Commitment, QuarantinedClassifier
 from glovebox.classifier_config import ClassifierConfig
 from glovebox.credentials import CredentialsError
 from glovebox.sources import CALENDAR_KINDS, SourceError, SourceIncomplete, SourceMailbox
@@ -81,16 +81,23 @@ class BackgroundClassifier:
         sync: AbstractContextManager[bool],
         retry: timedelta = RETRY_AFTER,
         refused_retry: timedelta = REFUSED_RETRY_AFTER,
+        fetch_outgoing: Callable[[Account, datetime], SourceMailbox] | None = None,
     ) -> None:
         """`sync` is the lock that serializes the reads, each of which stores all its accounts
         under it. The worker holds it to read a source and to choose its next item, never
-        while the model answers. `fetch` reads an account's source and is called with it held."""
+        while the model answers. `fetch` reads an account's source and is called with it held;
+        `fetch_outgoing` reads it for the text of the messages of the operator that wait, where
+        that is another read than the items' (a mailbox's Sent folder), and is `fetch` if none
+        is given. It is called with no lock held, for a source that is slow must not hold up a
+        read, so it may run beside one: what it reads is used only if the account still has the
+        source and the configuration it was read for."""
         self._store = store
         self._access = access
         self._clock = clock
         self._classifier_for = classifier_for
         self._config = config
         self._fetch = fetch
+        self._fetch_outgoing = fetch_outgoing or fetch
         self._sync = sync
         self._retry = retry
         self._refused_retry = refused_retry
@@ -158,6 +165,7 @@ class BackgroundClassifier:
         messages: dict[str, dict[str, PreparedMessage]] = {}
         tried_messages: set[tuple[str, str]] = set()  # account handle and message digest
         unreadable: set[str] = set()  # accounts whose source could not be read in this pass
+        unread: set[str] = set()  # accounts whose read gave no message of the operator's
         retry = False
         while not self._stopped.is_set():
             # A read stores all its accounts while it holds `sync`, so between reads what waits
@@ -168,7 +176,7 @@ class BackgroundClassifier:
                 message = (
                     None
                     if chosen
-                    else self._newest_waiting_message(accounts, tried_messages, unreadable)
+                    else self._newest_waiting_message(accounts, tried_messages, unreadable | unread)
                 )
             try:
                 if chosen is not None:
@@ -176,7 +184,7 @@ class BackgroundClassifier:
                     retry |= self._classify(chosen, texts, unreadable)
                 elif message is not None:
                     tried_messages.add((message.account.handle, message.waiting.message_digest))
-                    retry |= self._classify_message(message, messages, unreadable)
+                    retry |= self._classify_message(message, messages, unreadable, unread)
                 else:
                     break
             except Exception as error:
@@ -299,12 +307,20 @@ class BackgroundClassifier:
         chosen: _NextMessage,
         held: dict[str, dict[str, PreparedMessage]],
         unreadable: set[str],
+        unread: set[str],
     ) -> bool:
         """Read one message of the operator for a promise and store the commitment. True if
-        the classifier could not answer or the source could not be read."""
+        the classifier could not answer or the source could not be read, or the account changed
+        since it was read. `unread` collects the accounts whose read gave no message at all, or
+        that changed, which are left alone for the rest of the pass."""
         account, waiting = chosen.account, chosen.waiting
         message = held.get(account.handle, {}).get(waiting.message_digest)
         if message is None:
+            if held.get(account.handle):
+                # The read that holds the others has not got it: it is gone from the source
+                # since the read stored it, or the source could not hand it over. Reading again
+                # would only say the same.
+                return False
             snapshot = self._snapshot_messages(account, chosen.commitment_digest)
             if snapshot is None:
                 unreadable.add(account.handle)
@@ -312,20 +328,29 @@ class BackgroundClassifier:
             held[account.handle] = snapshot
             message = snapshot.get(waiting.message_digest)
             if message is None:
-                return False  # gone from the source since the read stored it
+                if not snapshot:
+                    unread.add(account.handle)  # nothing to be had: not once for each message
+                return False
         del held[account.handle][waiting.message_digest]
+        if message.message.text is None:
+            # The source has the message and no text of it: nothing to ask the model, and the
+            # answer is `unknown`, as for a model's answer that cannot be used.
+            if not self._store_commitment(chosen, waiting.message_digest, COMMITMENT_INVALID):
+                unread.add(account.handle)
+                return True
+            return False
         now = self._clock()
         began = time.monotonic()
         result = chosen.classifier.classify_outgoing(
-            message.message.text or "", now, sent=message.message.sent
+            message.message.text, now, sent=message.message.sent
         )
         self._message_seconds += time.monotonic() - began
         self._messages_read += 1
         if self._messages_read % PROGRESS_EVERY == 0:
             self._log_messages_read()
-        self._store.store_commitment(
-            account.handle, waiting.message_digest, chosen.commitment_digest, result
-        )
+        if not self._store_commitment(chosen, waiting.message_digest, result):
+            unread.add(account.handle)  # what is read of it was for another source: not again
+            return True
         if result.refused:
             key = (account.handle, waiting.message_digest, chosen.commitment_digest)
             self._refused_until[key] = now + self._refused_retry
@@ -335,7 +360,7 @@ class BackgroundClassifier:
     def _snapshot(self, account: Account, config_digest: str) -> dict[str, PreparedItem] | None:
         """The items of the account that wait, by handle, with their text as the source holds
         it now; None if the source cannot be read."""
-        prepared = self._prepared(account)
+        prepared = self._prepared(account, self._fetch)
         if prepared is None:
             return None
         waiting = {w.item_handle for w in self._store.waiting_items(account.handle, config_digest)}
@@ -345,31 +370,78 @@ class BackgroundClassifier:
         self, account: Account, commitment_digest: str
     ) -> dict[str, PreparedMessage] | None:
         """The messages of the operator that wait, by digest, with their text as the source
-        holds it now; None if the source cannot be read."""
-        prepared = self._prepared(account)
-        if prepared is None:
+        holds it now; None if the source cannot be read, or the account or its configuration
+        changed while it was.
+
+        The source is read with no lock held: a mailbox's Sent folder can be slow and large, and
+        no read of an incoming item may wait for it. The lock is taken to choose from what was
+        read, once the account is seen to be what it was."""
+        now = self._clock()
+        mailbox = self._fetched(account, self._fetch_outgoing, now)
+        if mailbox is None:
             return None
-        waiting = {
-            w.message_digest
-            for w in self._store.waiting_commitments(account.handle, commitment_digest)
-        }
+        with self._sync:
+            if not self._current(account, commitment_digest):
+                return None
+            prepared = self._store.prepare_mailbox(account.handle, mailbox, now)
+            waiting = {
+                w.message_digest
+                for w in self._store.waiting_commitments(account.handle, commitment_digest)
+            }
         return {
             message.message_digest: message
             for message in prepared.commitments
             if message.message_digest in waiting
         }
 
-    def _prepared(self, account: Account) -> PreparedMailbox | None:
-        """One read of the account's source, ready for the store; None if it cannot be read."""
+    def _current(self, account: Account, commitment_digest: str) -> bool:
+        """Whether the account still has the source and the classifier configuration a read of
+        it was made for. Call it with `sync` held, so that no read is changing them."""
+        latest = next((a for a in self._access.accounts() if a.handle == account.handle), None)
+        return (
+            latest is not None
+            and (latest.kind, latest.source, latest.credentials)
+            == (account.kind, account.source, account.credentials)
+            and self._config.commitment_digest(account.name) == commitment_digest
+        )
+
+    def _store_commitment(
+        self, chosen: _NextMessage, message_digest: str, result: Commitment
+    ) -> bool:
+        """Store one message's commitment, if the account is still what the message was read
+        from. False if it is not: a source or configuration that changed while the model
+        answered leaves the commitment to be made again, from what the account has now."""
+        account = chosen.account
+        with self._sync:
+            if not self._current(account, chosen.commitment_digest):
+                return False
+            self._store.store_commitment(
+                account.handle, message_digest, chosen.commitment_digest, result
+            )
+            return True
+
+    def _prepared(
+        self, account: Account, fetch: Callable[[Account, datetime], SourceMailbox]
+    ) -> PreparedMailbox | None:
+        """One read of the account's source by `fetch`, ready for the store; None if it cannot
+        be read. The lock is held while the source is read, so that no read stores under it."""
         with self._sync:
             now = self._clock()
-            try:
-                mailbox = self._fetch(account, now)
-            except SourceIncomplete as incomplete:
-                # A source too large to read in one go still hands over the newest items'
-                # text: the pass classifies those, and the next one fetches the rest.
-                mailbox = incomplete.mailbox
-            except (CredentialsError, SourceError):
-                logger.warning("account %s background fetch failed", account.name)
-                return None
+            mailbox = self._fetched(account, fetch, now)
+        if mailbox is None:
+            return None
         return self._store.prepare_mailbox(account.handle, mailbox, now)
+
+    def _fetched(
+        self, account: Account, fetch: Callable[[Account, datetime], SourceMailbox], now: datetime
+    ) -> SourceMailbox | None:
+        """One read of the account's source by `fetch`; None if it cannot be read."""
+        try:
+            return fetch(account, now)
+        except SourceIncomplete as incomplete:
+            # A source too large to read in one go still hands over the newest messages'
+            # text: the pass classifies those, and the next one fetches the rest.
+            return incomplete.mailbox
+        except (CredentialsError, SourceError):
+            logger.warning("account %s background fetch failed", account.name)
+            return None

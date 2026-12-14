@@ -805,7 +805,7 @@ def test_an_office_365_account_needs_a_login_and_an_https_endpoint(
 
 
 def adapter(microsoft: Microsoft, credentials: Path) -> o365.O365MailSource:
-    return o365.O365MailSource(microsoft.graph, credentials, read_credentials(credentials))
+    return o365.O365MailSource(microsoft.graph, credentials)
 
 
 def test_a_window_larger_than_the_cap_is_cut_to_the_newest_and_reported(
@@ -840,7 +840,7 @@ def test_a_link_to_another_host_is_never_followed(microsoft: Microsoft, signed_i
 def test_a_graph_endpoint_that_is_not_https_is_not_sent_a_token(
     microsoft: Microsoft, signed_in: Path
 ) -> None:
-    source = o365.O365MailSource("http://127.0.0.1:1/v1.0", signed_in, read_credentials(signed_in))
+    source = o365.O365MailSource("http://127.0.0.1:1/v1.0", signed_in)
 
     with pytest.raises(SourceBlocked):
         source.fetch(WINDOW_START, NOW)

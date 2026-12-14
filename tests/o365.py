@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -36,6 +36,9 @@ CLIENT_ID = "client-0001"
 OPERATOR = "alice@work.example.test"
 GRAPH_PATH = "/v1.0/me/mailFolders/inbox/messages"
 SENT_PATH = "/v1.0/me/mailFolders/sentitems/messages"
+# One message by its ID, as the worker asks for the text of a Sent Items message.
+MESSAGE_PREFIX = "/v1.0/me/messages/"
+HOLD_SECONDS = 60  # the longest a held request waits for its release
 HOSTILE_ERROR = json.dumps(
     {"error": {"code": CORPUS["marker"], "message": "\n".join(CORPUS.values())}}
 ).encode()
@@ -86,6 +89,16 @@ class Microsoft:
     # A status the Sent Items folder alone answers with (the inbox still reads), as a mailbox
     # whose Sent Items the login may not open does.
     sent_status: int | None = None
+    # The same for a read of one message, as the background worker's read of its text is.
+    sent_text_status: int | None = None
+    # The IDs of Sent Items messages that a list names and a read of the message answers `404`
+    # for, as a message deleted or moved between the two does.
+    unreadable_texts: set[str] = field(default_factory=set)
+    # With `hold_sent_text`, such a request is held open, after `sent_text_held` is set, until
+    # `sent_text_release` is: a source that is slow to answer for the text of Sent Items.
+    hold_sent_text: bool = False
+    sent_text_held: threading.Event = field(default_factory=threading.Event)
+    sent_text_release: threading.Event = field(default_factory=threading.Event)
     delay: float = 0.0
     page_size: int | None = None  # a smaller page than the gate asked for
     requests: list[Seen] = field(default_factory=list)
@@ -362,7 +375,8 @@ def microsoft_serving(
             )
 
         def _graph(self, path: str, query: Mapping[str, list[str]]) -> None:
-            if self.command != "GET" or path not in (GRAPH_PATH, SENT_PATH):
+            one_message = path.startswith(MESSAGE_PREFIX)
+            if self.command != "GET" or not (one_message or path in (GRAPH_PATH, SENT_PATH)):
                 self._send(405, HOSTILE_ERROR)
                 return
             bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
@@ -374,6 +388,8 @@ def microsoft_serving(
                 self._send(status, HOSTILE_ERROR, {"Retry-After": retry_after})
             elif path == SENT_PATH and stand_in.sent_status is not None:
                 self._send(stand_in.sent_status, HOSTILE_ERROR)
+            elif one_message and stand_in.sent_text_status is not None:
+                self._send(stand_in.sent_text_status, HOSTILE_ERROR)
             elif fault in GRAPH_FAULTS:
                 headers = {"Retry-After": "120"} if fault == "throttled" else {}
                 self._send(GRAPH_FAULTS[fault], HOSTILE_ERROR, headers)
@@ -397,8 +413,27 @@ def microsoft_serving(
                 self.send_header("Content-Length", "100000")
                 self.end_headers()
                 self.wfile.write(b'{"value": [')
+            elif one_message:
+                self._message(path)
             else:
                 self._page(path, query)
+
+        def _message(self, path: str) -> None:
+            """One message of Sent Items by its ID, held open first if the test says the source
+            is slow for it."""
+            identifier = unquote(path.removeprefix(MESSAGE_PREFIX))
+            if stand_in.hold_sent_text:
+                stand_in.sent_text_held.set()
+                stand_in.sent_text_release.wait(HOLD_SECONDS)
+            found = [
+                m
+                for m in stand_in.sent_messages
+                if m["id"] == identifier and identifier not in stand_in.unreadable_texts
+            ]
+            if found:
+                self._json(200, found[0])
+            else:
+                self._send(404, HOSTILE_ERROR)
 
         def _page(self, path: str, query: Mapping[str, list[str]]) -> None:
             sent = path == SENT_PATH
@@ -442,5 +477,6 @@ def microsoft_serving(
     try:
         yield stand_in
     finally:
+        stand_in.sent_text_release.set()  # a request held open ends with the test
         server.shutdown()
         server.server_close()
