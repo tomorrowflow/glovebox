@@ -1,11 +1,12 @@
 """Acceptance tests of `answered` for Office 365 mail (ADR 0001, 0006, GLB-1.68).
 
 The source reads the operator's Sent Items from Microsoft Graph with the same delegated
-`Mail.Read` login: two fields of each message, the conversation it is in (Exchange's own
-threading, which an inbox message of the same conversation shares) and the minute it was sent.
-Never text, never an item. Everything goes through MCP tool calls against the Microsoft stand-in
-of `tests/o365.py`; the tests that look at the requests the stand-in recorded, or at the adapter,
-say so.
+`Mail.Read` login: three fields of each message, its ID, the conversation it is in (Exchange's
+own threading, which an inbox message of the same conversation shares) and the minute it was
+sent. No text, never an item (the worker reads the text of a message that waits for a promise:
+`tests/test_commitments_o365.py`). Everything goes through MCP tool calls against the Microsoft
+stand-in of `tests/o365.py`; the tests that look at the requests the stand-in recorded, or at the
+adapter, say so.
 """
 
 import json
@@ -19,7 +20,6 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from glovebox import o365
-from glovebox.credentials import read_credentials
 from glovebox.sources import SourceGap, SourceOutgoing
 from tests.client import ACCOUNTS_TOOL, COUNT_TOOL, LIST_TOOL, agent_client
 from tests.conftest import GateStarter
@@ -214,10 +214,14 @@ async def test_a_sent_message_with_no_conversation_puts_the_window_in_doubt_not_
 
 
 @pytest.mark.anyio
-async def test_sent_items_are_read_with_a_get_that_selects_two_fields(
-    start_gate: GateStarter, microsoft: Microsoft, signed_in: Path
+async def test_sent_items_are_read_with_a_get_that_selects_three_fields(
+    start_gate: GateStarter,
+    microsoft: Microsoft,
+    signed_in: Path,
+    classifier_off: dict[str, str],
 ) -> None:
-    with work_gate(start_gate, microsoft) as gate:
+    # With no classifier the worker reads nothing: these are the requests of the read.
+    with work_gate(start_gate, microsoft, extra_env=classifier_off) as gate:
         async with agent_client(gate) as client:
             await call(client, LIST_TOOL)
 
@@ -227,15 +231,14 @@ async def test_sent_items_are_read_with_a_get_that_selects_two_fields(
     assert asked and {urlsplit(seen.path).path for seen in graph} == {GRAPH_PATH, SENT_PATH}
     for seen in asked:
         query = parse_qs(urlsplit(seen.path).query)
-        # Nothing of a message but its conversation and its time: no body, subject or recipient.
-        assert query["$select"] == ["conversationId,sentDateTime"]
+        # Nothing of a message but its ID, its conversation and its time: no body, subject or
+        # recipient.
+        assert query["$select"] == ["id,conversationId,sentDateTime"]
         assert query["$filter"] == ["sentDateTime ge 2025-12-11T12:00:00Z"]
 
 
 def adapter(microsoft: Microsoft, credentials: Path, with_outgoing: bool) -> o365.O365MailSource:
-    return o365.O365MailSource(
-        microsoft.graph, credentials, read_credentials(credentials), with_outgoing
-    )
+    return o365.O365MailSource(microsoft.graph, credentials, with_outgoing)
 
 
 def test_the_adapter_reads_no_sent_items_when_it_is_not_asked_to(
@@ -251,7 +254,7 @@ def test_the_adapter_reads_no_sent_items_when_it_is_not_asked_to(
     assert {urlsplit(seen.path).path for seen in microsoft.graph_requests()} == {GRAPH_PATH}
     assert without.outgoing is None and with_replies.outgoing is not None
     plans = datetime(2026, 1, 5, 9, 30, tzinfo=UTC)
-    assert SourceOutgoing("conv-plans", plans) in with_replies.outgoing
+    assert SourceOutgoing("conv-plans", plans, key="s1") in with_replies.outgoing
     assert with_replies.outgoing_gaps == []
 
 

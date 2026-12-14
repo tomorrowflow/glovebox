@@ -14,6 +14,11 @@ The digests were captured on the commit before GLB-1.60 (`511c9ac`, the merge-ba
 them after a change to the fit or the questions that is meant to change requests, write the
 result of `request_digests()` on the new code to the file, and say in the commit that the
 evaluation has to be run again on the model host.
+
+GLB-1.80 refreshed them once: the `action_requested` question has new wording
+(`ACTION_INSTRUCTIONS`, `ACTION_OPTIONS`), so all 71 requests changed, and each matches its old
+digest again when the old question is put back in its place. The evaluation has to be run again
+on the model host.
 """
 
 import hashlib

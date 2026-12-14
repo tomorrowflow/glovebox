@@ -53,6 +53,8 @@ PEEKING_ITEM = re.compile(
 )
 # A fetch item that asks for the text of a message, not for its structure (`BODYSTRUCTURE`).
 BODY_ITEM = re.compile(r"BODY(\.PEEK)?\[", re.IGNORECASE)
+# A fetch item that asks for the whole text of a message (whole or as a range), not a header.
+WHOLE_TEXT_ITEM = re.compile(r"BODY(\.PEEK)?\[\]", re.IGNORECASE)
 
 
 @dataclass
@@ -378,6 +380,10 @@ class ImapStandIn:
         self.connections = 0
         self.fetch_delay = 0.0  # seconds every fetch takes to be answered
         self.released = threading.Event()  # set when the test is over: ends stalls at once
+        # With `hold_sent_text`, a fetch of the whole text of Sent messages is held open, after
+        # `sent_text_held` is set, until `released` is: a server that is slow for the Sent folder.
+        self.hold_sent_text = False
+        self.sent_text_held = threading.Event()
         self._lock = threading.Lock()
 
     @property
@@ -541,6 +547,13 @@ class Handler(socketserver.StreamRequestHandler):
         standin.fetches.append(" ".join(items))
         asked = [m.uid for m in uid_set(numbers, mails)]
         standin.requests.append((asked, " ".join(items)))
+        if (
+            standin.hold_sent_text
+            and mails is standin.sent
+            and any(WHOLE_TEXT_ITEM.match(item) for item in items)
+        ):
+            standin.sent_text_held.set()
+            standin.released.wait(STALL_SECONDS)
         if standin.fault == "fetch_drop":
             return True
         if (

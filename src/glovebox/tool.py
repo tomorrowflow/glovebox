@@ -299,6 +299,7 @@ class ReadTool:
             config,
             self._fetch_mailbox,
             self._sync,
+            fetch_outgoing=self._fetch_outgoing,
         )
         self._refresh = MailboxRefresh(
             store, config, classifier_for, self._read_mailbox, self._background.wake
@@ -316,14 +317,22 @@ class ReadTool:
         that waits for a classification, and of those the gate does not hold."""
         return self._open(account, answered=True).fetch(window_start(now), now)
 
+    def _fetch_outgoing(self, account: Account, now: datetime) -> SourceMailbox:
+        """The account's source as the background classifier needs it to read the operator's own
+        messages for a promise: the text of those that wait. A mailbox reads nothing but those
+        (the Sent folder's text, never the inbox's); any other source is read as for the items,
+        and hands the text of every message over."""
+        return self._open(account, answered=True, outgoing_text=True).fetch(window_start(now), now)
+
     def _read_mailbox(self, account: Account, now: datetime) -> SourceMailbox:
         """The account's source as a read needs it: the items the gate already holds are not
         fetched again by a source that can leave them out (their text is not needed to answer,
         and the background classifier fetches the text of those that wait)."""
         return self._open(account, answered=False).fetch(window_start(now), now)
 
-    def _open(self, account: Account, answered: bool) -> ItemSource:
+    def _open(self, account: Account, answered: bool, outgoing_text: bool = False) -> ItemSource:
         config_digest = self._config.digest(account.name)
+        commitment_digest = self._config.commitment_digest(account.name)
         return open_source(
             account.kind,
             account.source,
@@ -336,6 +345,11 @@ class ReadTool:
             ),
             # The background fetch is for text and stores no reply, so it reads none.
             with_outgoing=not answered,
+            settled=(
+                (lambda keys: self._store.settled_messages(account.handle, keys, commitment_digest))
+                if outgoing_text
+                else None
+            ),
         )
 
     async def definitions(self, principal: str | None) -> list[types.Tool]:

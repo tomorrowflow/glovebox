@@ -342,6 +342,97 @@ def test_scoring_counts_the_new_fields_and_the_kind_bound_ones_among_their_own_k
     assert ("language:en", "item_kind") in rows
 
 
+def test_scoring_reports_requests_among_newsletters_and_notifications() -> None:
+    parsed = ev.parse_set(
+        document(
+            entry(id="a", labels=label(kind="newsletter")),
+            entry(id="b", labels=label(kind="newsletter")),
+            entry(
+                id="c",
+                labels=label(action="yes", deadline="2026-01-20", kind="notification"),
+                deadline_kind="explicit",
+            ),
+            entry(id="d", labels=label(kind="personal", action="yes")),
+        )
+    )
+    a, b, c, d = parsed.items
+    rows = {
+        (row.group, row.field): row
+        for row in ev.score(
+            [
+                # A newsletter that is taken to ask for something, with a deadline, is the
+                # false `of_me` this group is there to show; the other one is read right.
+                outcome(
+                    a, classified(action="yes", deadline="2026-01-20T12:00Z", kind="newsletter")
+                ),
+                outcome(b, classified(action="no", kind="newsletter")),
+                outcome(
+                    c, classified(action="yes", deadline="2026-01-20T12:00Z", kind="notification")
+                ),
+                outcome(d, classified(action="yes", kind="personal")),
+            ]
+        )
+    }
+    assert counts(rows[("item_kind:newsletter", "action_requested")]) == (2, 1, 0)
+    assert counts(rows[("item_kind:newsletter", "deadline")]) == (2, 1, 1)
+    assert counts(rows[("item_kind:notification", "action_requested")]) == (1, 1, 0)
+    assert counts(rows[("item_kind:notification", "deadline")]) == (1, 1, 0)
+    assert ("item_kind:personal", "action_requested") not in rows
+
+
+def test_scoring_splits_false_requests_from_missed_ones_by_the_action_label() -> None:
+    parsed = ev.parse_set(
+        document(
+            entry(id="a", labels=label(kind="newsletter", action="no")),
+            entry(id="b", labels=label(kind="newsletter", action="no")),
+            entry(id="c", labels=label(kind="notification", action="no")),
+            entry(
+                id="d",
+                labels=label(kind="notification", action="yes", deadline="2026-01-20"),
+                deadline_kind="explicit",
+            ),
+            entry(
+                id="e",
+                labels=label(kind="notification", action="yes", deadline="2026-01-20"),
+                deadline_kind="explicit",
+            ),
+            entry(id="f", labels=label(kind="personal", action="yes")),
+            entry(id="g", labels=label(kind="personal", action="unknown")),
+            entry(id="h", labels=label(kind="notification", action="no")),
+        )
+    )
+    a, b, c, d, e, f, g, h = parsed.items
+    rows = {
+        (row.group, row.field): row
+        for row in ev.score(
+            [
+                outcome(a, classified(action="yes", kind="newsletter")),
+                outcome(b, classified(action="no", kind="newsletter")),
+                outcome(c, classified(action="no", kind="notification")),
+                outcome(d, classified(action="no", kind="notification")),
+                outcome(e, classified(action="yes", kind="notification")),
+                outcome(f, classified(action="no", kind="personal")),
+                outcome(g, classified(action="unknown", kind="personal")),
+                outcome(h, classified(action="unknown", kind="notification")),
+            ]
+        )
+    }
+
+    def field(group: str) -> Any:
+        return counts(rows[(group, "action_requested")])
+
+    # `count - agree - unknown` of a `no` group is the messages taken for a request, of a `yes`
+    # group the requests that were missed; an `unknown` answer is neither.
+    assert field("action_label:no") == (4, 2, 1)
+    assert field("action_label:yes") == (3, 1, 0)
+    assert field("item_kind:newsletter,action_label:no") == (2, 1, 0)
+    assert field("item_kind:notification,action_label:no") == (2, 1, 1)
+    assert field("item_kind:notification,action_label:yes") == (2, 1, 0)
+    assert ("item_kind:newsletter,action_label:yes", "action_requested") not in rows
+    assert ("item_kind:personal,action_label:yes", "action_requested") not in rows
+    assert ("action_label:unknown", "action_requested") not in rows
+
+
 def test_served_proposed_times_are_compared_as_days_and_absent_is_its_own_value() -> None:
     assert ev.served(classified(), "proposed_times") == "absent"
     assert ev.served(classified(kind="appointment_request", times=()), "proposed_times") == "none"
