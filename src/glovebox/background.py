@@ -310,9 +310,9 @@ class BackgroundClassifier:
         unread: set[str],
     ) -> bool:
         """Read one message of the operator for a promise and store the commitment. True if
-        the classifier could not answer or the source could not be read. `unread` collects the
-        accounts whose read gave no message at all, which are left alone for the rest of the
-        pass."""
+        the classifier could not answer or the source could not be read, or the account changed
+        since it was read. `unread` collects the accounts whose read gave no message at all, or
+        that changed, which are left alone for the rest of the pass."""
         account, waiting = chosen.account, chosen.waiting
         message = held.get(account.handle, {}).get(waiting.message_digest)
         if message is None:
@@ -335,7 +335,9 @@ class BackgroundClassifier:
         if message.message.text is None:
             # The source has the message and no text of it: nothing to ask the model, and the
             # answer is `unknown`, as for a model's answer that cannot be used.
-            self._store_commitment(chosen, waiting.message_digest, COMMITMENT_INVALID)
+            if not self._store_commitment(chosen, waiting.message_digest, COMMITMENT_INVALID):
+                unread.add(account.handle)
+                return True
             return False
         now = self._clock()
         began = time.monotonic()
@@ -346,7 +348,9 @@ class BackgroundClassifier:
         self._messages_read += 1
         if self._messages_read % PROGRESS_EVERY == 0:
             self._log_messages_read()
-        self._store_commitment(chosen, waiting.message_digest, result)
+        if not self._store_commitment(chosen, waiting.message_digest, result):
+            unread.add(account.handle)  # what is read of it was for another source: not again
+            return True
         if result.refused:
             key = (account.handle, waiting.message_digest, chosen.commitment_digest)
             self._refused_until[key] = now + self._refused_retry
@@ -393,26 +397,28 @@ class BackgroundClassifier:
     def _current(self, account: Account, commitment_digest: str) -> bool:
         """Whether the account still has the source and the classifier configuration a read of
         it was made for. Call it with `sync` held, so that no read is changing them."""
-        now = next((a for a in self._access.accounts() if a.handle == account.handle), None)
+        latest = next((a for a in self._access.accounts() if a.handle == account.handle), None)
         return (
-            now is not None
-            and (now.kind, now.source, now.credentials)
+            latest is not None
+            and (latest.kind, latest.source, latest.credentials)
             == (account.kind, account.source, account.credentials)
             and self._config.commitment_digest(account.name) == commitment_digest
         )
 
     def _store_commitment(
         self, chosen: _NextMessage, message_digest: str, result: Commitment
-    ) -> None:
+    ) -> bool:
         """Store one message's commitment, if the account is still what the message was read
-        from: a source or configuration that changed while the model answered leaves it to be
-        made again."""
+        from. False if it is not: a source or configuration that changed while the model
+        answered leaves the commitment to be made again, from what the account has now."""
         account = chosen.account
         with self._sync:
-            if self._current(account, chosen.commitment_digest):
-                self._store.store_commitment(
-                    account.handle, message_digest, chosen.commitment_digest, result
-                )
+            if not self._current(account, chosen.commitment_digest):
+                return False
+            self._store.store_commitment(
+                account.handle, message_digest, chosen.commitment_digest, result
+            )
+            return True
 
     def _prepared(
         self, account: Account, fetch: Callable[[Account, datetime], SourceMailbox]

@@ -432,11 +432,11 @@ async def test_a_read_of_incoming_mail_is_not_held_up_by_a_slow_sent_folder(
                     answer = await client.call_tool(LIST_TOOL, {"limit": 50})
                 during = answer.structured_content
                 assert during is not None and during["error"] == "none"
-                held = not standin.released.is_set()
+                still_held = not standin.released.is_set()
                 standin.released.set()  # the server answers
                 rows = await until_made(gate.db, 3)
 
-    assert held and len(during["items"]) == len(inbox()) + 1
+    assert still_held and len(during["items"]) == len(inbox()) + 1
     assert [row["status"] for row in rows] == ["classified"] * 3
 
 

@@ -924,7 +924,8 @@ def open_source(
     if kind == "o365_mail":
         if secret is None or credentials is None:
             raise SourceBlocked
-        # Imported late: MSAL and its HTTP library load only for an account that needs them.
+        # Imported late: MSAL and its HTTP library load only for an account that needs them. The
+        # source reads the login itself, when it signs in: the read above was the mode check.
         from glovebox.o365 import O365MailSource
 
         return O365MailSource(location, credentials, with_outgoing, settled)

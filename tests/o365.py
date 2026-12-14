@@ -416,15 +416,13 @@ def microsoft_serving(
                 self._page(path, query)
 
         def _message(self, path: str) -> None:
-            """One message by its ID, from Sent Items or the inbox, held open first if the test
-            says the source is slow for it."""
+            """One message of Sent Items by its ID, held open first if the test says the source
+            is slow for it."""
             identifier = unquote(path.removeprefix(MESSAGE_PREFIX))
             if stand_in.hold_sent_text:
                 stand_in.sent_text_held.set()
                 stand_in.sent_text_release.wait(HOLD_SECONDS)
-            found = [
-                m for m in (*stand_in.sent_messages, *stand_in.messages) if m["id"] == identifier
-            ]
+            found = [m for m in stand_in.sent_messages if m["id"] == identifier]
             if found:
                 self._json(200, found[0])
             else:

@@ -97,8 +97,9 @@ MAX_PAGE_BYTES = 16 * 1024 * 1024
 MAX_MESSAGES = 5_000
 # One read, its token and all its pages, ends by then whatever the servers do.
 READ_DEADLINE_SECONDS = 60
-# Held while a login is read, refreshed and written back, and for that alone: the worker reads
-# Sent Items while a read of an incoming item may be running, and both use the one login file.
+# Held while a mail login is read, refreshed and written back, and for that alone: the worker
+# reads Sent Items while a read of an incoming item may be running, and both use the one login
+# file. A calendar account has a login file of its own and is read under the gate's lock.
 TOKEN_LOCK = threading.Lock()
 MESSAGES_PATH = "/me/mailFolders/inbox/messages"
 # The operator's Sent Items, read for `answered` and the commitments: the message's ID, the
@@ -320,31 +321,43 @@ class O365MailSource:
         if graph_problem(self._location) is not None:
             raise SourceBlocked  # nothing is sent: access is not granted
         with TOKEN_LOCK:
-            session, token = self._sign_in()
+            token = self._sign_in()
         try:
             return self._read(token, since, deadline)
         except SourceBlocked:
             # Graph refused a token the cache thought good: it is not handed out again.
             with TOKEN_LOCK:
-                session.forget_access_tokens()
-                self._remember(session)
+                self._forget_access_tokens()
             raise
 
-    def _sign_in(self) -> tuple[Session, str]:
+    def _session(self) -> Session:
         """The session of the login as the file holds it now, which another read may just have
-        refreshed, and a token of it. Call it with `TOKEN_LOCK` held: Microsoft rotates the
-        refresh token, and two reads that refresh from the same one lose it."""
+        refreshed. Call it with `TOKEN_LOCK` held: Microsoft rotates the refresh token, and two
+        reads that refresh from the same one lose it, as a read that writes back a cache it took
+        before another read refreshed does."""
         secret = read_credentials(self._credentials)
         try:
-            session = Session(Login.parse(secret))
+            return Session(Login.parse(secret))
         except LoginError:
             raise SourceBlocked from None
         except Exception:
             raise SourceError from None
+
+    def _sign_in(self) -> str:
+        """A token of the login, refreshed and saved if it had to be. Call it with `TOKEN_LOCK`
+        held."""
+        session = self._session()
         try:
-            return session, session.access_token()
+            return session.access_token()
         finally:
             self._remember(session)
+
+    def _forget_access_tokens(self) -> None:
+        """Drop the access tokens of the login as the file holds it now. Call it with
+        `TOKEN_LOCK` held."""
+        session = self._session()
+        session.forget_access_tokens()
+        self._remember(session)
 
     def _remember(self, session: Session) -> None:
         remember(self._credentials, session)

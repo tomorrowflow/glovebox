@@ -9,6 +9,7 @@ Microsoft stand-in of `tests/o365.py` records every request; the classifier is t
 
 import json
 import re
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -325,11 +326,11 @@ async def test_a_read_of_incoming_mail_is_not_held_up_by_a_slow_sent_items(
                 answer = await client.call_tool(LIST_TOOL, {"limit": 50})
             during = answer.structured_content
             assert during is not None and during["error"] == "none"
-            held = not microsoft.sent_text_release.is_set()
+            still_held = not microsoft.sent_text_release.is_set()
             microsoft.sent_text_release.set()  # Graph answers
             rows = await until_made(gate.db, 3)
 
-    assert held and len(during["items"]) == len(inbox()) + 1
+    assert still_held and len(during["items"]) == len(inbox()) + 1
     assert [row["status"] for row in rows] == ["classified"] * 3
 
 
@@ -455,6 +456,31 @@ def test_a_read_takes_the_newest_messages_that_need_text_and_leaves_the_rest_for
     )
 
     assert [reply.key for reply in found.messages] == ["s3", "s2"]
+
+
+def test_two_reads_at_once_do_not_refresh_the_login_from_the_same_refresh_token(
+    microsoft: Microsoft, signed_in: Path
+) -> None:
+    """Microsoft rotates the refresh token, and the stand-in refuses one that was used. The
+    worker reads Sent Items beside the reads of the gate, so two sources can sign in at once:
+    the second takes the login the first saved, not the one it would have read before."""
+    microsoft.delay = 0.3  # long enough that both are at the token endpoint together
+    outcomes: list[str] = []
+
+    def read() -> None:
+        try:
+            o365.O365MailSource(microsoft.graph, signed_in).fetch(SINCE, NOW)
+            outcomes.append("read")
+        except SourceError as error:
+            outcomes.append(type(error).__name__)
+
+    threads = [threading.Thread(target=read) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert outcomes == ["read", "read"]
 
 
 def test_a_source_given_no_settled_keys_hands_over_no_text(
