@@ -774,9 +774,9 @@ class Session:
 
     def texts(self, uids: Sequence[int], whole: bool) -> dict[int, Any]:
         """One fetch of the raw text of `uids`, whole or as a range from the start, by the UIDs
-        the server answers for (None for an answer that held none). A message that fits the cap
-        is fetched whole and one that does not as a range; see the module's text for why not
-        always as a range. No literal larger than the cap is taken in.
+        the server answers for (None for an answer that held none); which messages go whole and
+        which as a range is the caller's choice (see the module's text for why not always as a
+        range). No literal larger than the cap is taken in.
 
         Raises UnreadableText if the response broke the connection, and LiteralTooLong if a
         literal was longer than the cap, after replacing the connection either way. What to try
