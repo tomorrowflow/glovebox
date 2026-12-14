@@ -18,35 +18,40 @@ def test_raises_the_soft_open_file_limit_to_the_hard_limit() -> None:
 
 
 def simulate_limits(
-    monkeypatch: pytest.MonkeyPatch, soft: int, hard: int, refuse: bool = False
+    monkeypatch: pytest.MonkeyPatch, soft: int, hard: int, refusing: bool = False
 ) -> list[tuple[int, int]]:
-    """Make the process report these limits, and record what it is asked to set. The real limits
-    are never touched, since an OS may refuse some values (macOS an unlimited soft limit)."""
+    """Make the process report these open-file limits, and record what it is asked to set, so
+    that no real limit is touched: an OS may refuse a value (macOS, an unlimited hard limit)."""
     asked: list[tuple[int, int]] = []
 
+    def getrlimit(which: int) -> tuple[int, int]:
+        assert which == resource.RLIMIT_NOFILE
+        return soft, hard
+
     def setrlimit(which: int, limits: tuple[int, int]) -> None:
+        assert which == resource.RLIMIT_NOFILE
         asked.append(limits)
-        if refuse:
+        if refusing:
             raise ValueError("current limit exceeds maximum limit")
 
-    monkeypatch.setattr(resource, "getrlimit", lambda which: (soft, hard))
+    monkeypatch.setattr(resource, "getrlimit", getrlimit)
     monkeypatch.setattr(resource, "setrlimit", setrlimit)
     return asked
 
 
+@pytest.mark.parametrize("limit", [4096, resource.RLIM_INFINITY])
 def test_leaves_a_soft_limit_that_is_already_at_the_hard_limit(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, limit: int
 ) -> None:
-    for limit in (4096, resource.RLIM_INFINITY):
-        asked = simulate_limits(monkeypatch, limit, limit)
+    asked = simulate_limits(monkeypatch, soft=limit, hard=limit)
 
-        raise_open_file_limit()
+    raise_open_file_limit()
 
-        assert asked == []
+    assert asked == []
 
 
 def test_tolerates_a_hard_limit_the_platform_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    asked = simulate_limits(monkeypatch, 256, resource.RLIM_INFINITY, refuse=True)
+    asked = simulate_limits(monkeypatch, soft=256, hard=resource.RLIM_INFINITY, refusing=True)
 
     raise_open_file_limit()
 
