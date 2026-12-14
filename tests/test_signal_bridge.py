@@ -1271,6 +1271,23 @@ def _minute_of(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:00Z")
 
 
+def test_the_history_summary_counts_only_the_part_of_a_span_inside_the_window(
+    tmp_path: Path,
+) -> None:
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    # Listening from 45 days ago to an hour ago: 30 days less that hour are in the window.
+    history.cover(now - timedelta(days=45), now - timedelta(hours=1))
+
+    printed = signal_bridge.history_summary(tmp_path / "data" / "history.db", now)
+
+    window_minutes = signal_bridge.WINDOW // timedelta(minutes=1)
+    assert (
+        f"coverage spans: 1, listening {window_minutes - 60} minutes of the window's "
+        in (printed[3])
+    )
+
+
 def test_the_history_summary_of_a_directory_with_no_history_fails_cleanly(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1331,6 +1348,42 @@ def test_an_answer_that_the_received_messages_alone_fill_says_nothing_of_the_ope
     # None, not an empty list: the gate then has no message to call an item unanswered for.
     assert mailbox.outgoing is None
     assert len(mailbox.items) == 3
+
+
+@pytest.mark.parametrize("operator_wrote", [False, True], ids=["no outgoing", "outgoing"])
+def test_the_placeholders_of_lost_messages_weigh_in_the_budget_of_the_received_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operator_wrote: bool
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    for index in range(5):
+        add(history, f"in-{index}", NOW - timedelta(hours=2, minutes=index), text="x" * 100)
+    if operator_wrote:
+        sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
+    for index in range(3):  # three messages of the operator's that cannot be placed
+        bridge.ingest(notification(sync({}, 5 + index)))
+    everything = bridge.answer()[1]
+    received = [m for c in json.loads(everything)["conversations"] for m in c["messages"]]
+    received = [m for m in received if "from" in m and m != signal_bridge.MISSING_MESSAGE]
+    # The limits are what this answer weighed when a lost message was an empty object: a
+    # document that fit then must still fit now that each is longer.
+    limit = len(everything) - 3 * (
+        len(json.dumps(signal_bridge.MISSING_MESSAGE)) - len(json.dumps({}))
+    )
+    monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", sum(len(json.dumps(m)) for m in received))
+    monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", limit)
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= limit
+    # No lost message is forgotten, and what was dropped to make room is counted as missing too.
+    assert missing_messages(body) >= 3
+    assert missing_messages(body) == 3 + len(received) - len(served_ids(body)[0])
+    assert ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z") in gaps_of(body)
+    # What is kept is the newest, as before.
+    assert served_ids(body)[0] == served_ids(everything)[0][: len(served_ids(body)[0])]
 
 
 def served_ids(body: bytes) -> tuple[list[str], list[str]]:
