@@ -86,9 +86,14 @@ MISSING_MESSAGE: Final = {"from": "missing"}
 # could outgrow the gate's limit by itself. What they weigh (about 21 KB) comes out of the room
 # the document has beyond the received messages' budget, and no received message is dropped
 # for them, and fewer are named when the answer has less room than that (`placeholders_that_fit`).
-# The account is `incomplete` however many, and the gap to the newest loss is named whole, so
-# a count above what is named is the only thing the document does not say.
+# The account is `incomplete` however many (one is always named, in the compact form if that
+# is what it takes), and the gap to the newest loss is named whole, so a count above what is
+# named is the only thing the document does not say.
 MAX_MISSING_SHOWN: Final = 1000
+# How the document is written, and written when that leaves it over the gate's limit: `json`'s
+# own separators, and without white space.
+READABLE_SEPARATORS: Final = (", ", ": ")
+COMPACT_SEPARATORS: Final = (",", ":")
 # What signal-cli says, in lower case, when the account is no longer a linked device.
 SESSION_LOST_MARKERS: Final = (
     "not registered",
@@ -664,7 +669,11 @@ class Bridge:
         missed = self._missed_messages() + len(dropped)
         last_miss = self._last_miss()
 
-        def render(own_kept: int | None, placeholders: int = MAX_MISSING_SHOWN) -> bytes:
+        def render(
+            own_kept: int | None,
+            placeholders: int = MAX_MISSING_SHOWN,
+            separators: tuple[str, str] = READABLE_SEPARATORS,
+        ) -> bytes:
             """The document with the newest `own_kept` messages of the operator and at most
             `placeholders` for missing messages. The operator's messages left out are one
             missing message however many, and the document cannot vouch for the operator's
@@ -697,18 +706,46 @@ class Bridge:
                 document[OUTGOING_GAPS] = [
                     {"from": _spell(start), "to": _spell(end)} for start, end in spans
                 ]
-            return json.dumps(document).encode()
+            return json.dumps(document, separators=separators).encode()
 
-        def placeholders_that_fit(own_kept: int | None) -> int:
+        def placeholders_that_fit(own_kept: int | None, separators: tuple[str, str]) -> int:
             """How many placeholders the document with none of the operator's messages (`own_kept`
             0) or with no claim about them (None) has room for beside everything else in it,
             wrappers and gaps counted, whatever number it should name: what is over the limit is
             taken off them, and each weighs the same. 0 when not even one fits."""
             wanted = min(missed + (1 if own_kept == 0 and own_entries else 0), MAX_MISSING_SHOWN)
-            over = len(render(own_kept)) - MAX_DOCUMENT_BYTES
-            one, two = json.dumps([MISSING_MESSAGE]), json.dumps([MISSING_MESSAGE] * 2)
+            over = len(render(own_kept, separators=separators)) - MAX_DOCUMENT_BYTES
+            one = json.dumps([MISSING_MESSAGE], separators=separators)
+            two = json.dumps([MISSING_MESSAGE] * 2, separators=separators)
             weight = len(two) - len(one)
             return max(0, wanted - max(0, (over + weight - 1) // weight))
+
+        def choose(separators: tuple[str, str]) -> tuple[bytes, bool]:
+            """The answer written with `separators`, and whether it says that messages are
+            missing when some are."""
+
+            def draw(own_kept: int | None, placeholders: int = MAX_MISSING_SHOWN) -> bytes:
+                return render(own_kept, placeholders, separators)
+
+            body = draw(len(own_entries))
+            if len(body) <= MAX_DOCUMENT_BYTES:
+                return body, True
+            placeholders = placeholders_that_fit(0, separators)
+            if own_entries and placeholders < 1:
+                fallback = placeholders_that_fit(None, separators)
+                return draw(None, fallback), fallback >= 1 or not missed
+            reported = placeholders >= 1 or not missed
+            body = draw(len(own_entries), placeholders)
+            if len(body) <= MAX_DOCUMENT_BYTES or not own_entries:
+                return body, reported
+            low, high = 0, len(own_entries) - 1
+            while low < high:
+                middle = (low + high + 1) // 2
+                if len(draw(middle, placeholders)) <= MAX_DOCUMENT_BYTES:
+                    low = middle
+                else:
+                    high = middle - 1
+            return draw(low, placeholders), reported
 
         # The gate refuses a document over MAX_DOCUMENT_BYTES. What it names of lost messages
         # gives way first, never an incoming item, and what is then left of it is all the
@@ -718,24 +755,18 @@ class Bridge:
         # served, and stays so. When they fill it so that not even the note of an omitted
         # message of the operator fits, the answer says nothing of the operator's messages (no
         # note, no gaps): every item is then `unknown` for `answered`, never a `no` that a
-        # message left out might have contradicted.
-        body = render(len(own_entries))
-        if len(body) <= MAX_DOCUMENT_BYTES:
-            return 200, body
-        placeholders = placeholders_that_fit(0)
-        if own_entries and placeholders < 1:
-            return 200, render(None, placeholders_that_fit(None))
-        body = render(len(own_entries), placeholders)
-        if len(body) <= MAX_DOCUMENT_BYTES or not own_entries:
-            return 200, body
-        low, high = 0, len(own_entries) - 1
-        while low < high:
-            middle = (low + high + 1) // 2
-            if len(render(middle, placeholders)) <= MAX_DOCUMENT_BYTES:
-                low = middle
-            else:
-                high = middle - 1
-        return 200, render(low, placeholders)
+        # message left out might have contradicted. A loss is always said, and its gap with it,
+        # to the last byte: when that does not fit as it is written, the white space goes (the
+        # compact form is the only part of the answer that is neither an incoming item nor a
+        # gap).
+        body, reported = choose(READABLE_SEPARATORS)
+        if len(body) > MAX_DOCUMENT_BYTES or not reported:
+            compact, compact_reported = choose(COMPACT_SEPARATORS)
+            if len(compact) <= MAX_DOCUMENT_BYTES and (
+                len(body) > MAX_DOCUMENT_BYTES or compact_reported
+            ):
+                return 200, compact
+        return 200, body
 
 
 def make_server(bridge: Bridge, token: str, host: str, port: int) -> ThreadingHTTPServer:
