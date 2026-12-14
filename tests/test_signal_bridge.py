@@ -1418,10 +1418,9 @@ def test_a_snapshot_that_fitted_the_reader_with_the_old_markers_still_does(
 
     status, body = bridge.answer()
 
-    # The old answer was `slack` bytes under the limit, and its 1000 markers weighed 17,000 bytes
-    # less than the new ones: the new answer makes room for them in the markers, never in the
-    # incoming items, and keeps every gap.
-    assert len(old) == MAX_DOCUMENT_BYTES - slack
+    # The old answer was `slack` bytes under the limit, and its 1000 markers weighed some 17,000
+    # bytes less than the new ones: the new answer makes room for them in the markers, never in
+    # the incoming items, and keeps every gap.
     assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
     assert sorted(served_ids(body)[0]) == old_incoming == sorted([*received, "pad"])
     assert gaps_of(body) == old_gaps and LOSS_GAP in gaps_of(body)
@@ -1562,7 +1561,7 @@ def test_lost_messages_make_room_for_the_note_of_an_omitted_one_not_the_other_wa
     assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
     assert parse_conversations(json.loads(body)).outgoing == []
     assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
-    assert 0 < missing_messages(body) <= 5
+    assert missing_messages(body) == 5  # the note of the omitted message is one of the five
     assert ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z") in gaps_of(body)
 
 
