@@ -128,7 +128,7 @@ class LoginError(Exception):
 
 class NotFound(SourceError):
     """Graph answered `404`: what was asked for is not there. Of a message that a list named
-    a moment ago, that is the one message gone or unreadable, and no failure of the account."""
+    a moment ago, that is the one message gone, and no failure of the account."""
 
 
 @dataclass(frozen=True)

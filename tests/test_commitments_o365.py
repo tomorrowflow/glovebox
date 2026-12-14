@@ -484,6 +484,32 @@ def test_a_message_that_is_gone_has_no_text_and_the_others_are_read(
     ]
 
 
+def test_a_failure_of_the_read_after_a_message_that_is_gone_still_hands_on_what_there_is(
+    microsoft: Microsoft, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    microsoft.access_tokens.add("token")
+    microsoft.unreadable_texts = {"s3"}
+    real = o365.get_page
+    texts = 0
+
+    def get_page(url: str, token: str, deadline: float, prefer: str = o365.PREFER) -> Any:
+        nonlocal texts
+        if o365.MESSAGE_PATH in url:
+            texts += 1
+            if texts > 1:  # the transport fails for the message after the one that is gone
+                raise SourceError
+        return real(url, token, deadline, prefer)
+
+    monkeypatch.setattr(o365, "get_page", get_page)
+
+    found = o365.read_sent_texts(
+        microsoft.graph, "token", SINCE, time.monotonic() + 30, lambda keys: ()
+    )
+
+    assert not found.complete
+    assert [(reply.key, reply.text) for reply in found.messages] == [("s3", None)]
+
+
 def test_a_read_takes_the_newest_messages_that_need_text_and_leaves_the_rest_for_the_next(
     microsoft: Microsoft, monkeypatch: pytest.MonkeyPatch
 ) -> None:
