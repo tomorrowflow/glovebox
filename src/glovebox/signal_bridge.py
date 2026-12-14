@@ -710,7 +710,7 @@ class Bridge:
             )
             over = len(render(own_kept)) - MAX_DOCUMENT_BYTES
             weight = len(json.dumps(MISSING_MESSAGE)) + len(", ")
-            return wanted - max(0, -(-over // weight))
+            return wanted - max(0, (over + weight - 1) // weight)
 
         # The gate refuses a document over MAX_DOCUMENT_BYTES. What it names of lost messages
         # gives way first, never an incoming item, and what is then left of it is all the
