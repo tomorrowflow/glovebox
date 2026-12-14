@@ -1397,9 +1397,10 @@ def weigh_exactly(bridge: Bridge, history: History, target: int) -> None:
     assert len(bridge.answer()[1]) == target
 
 
+@pytest.mark.parametrize("slack", [0, 100], ids=["at the limit", "100 bytes under"])
 @pytest.mark.parametrize("operator_wrote", [False, True], ids=["no outgoing", "outgoing"])
 def test_a_snapshot_that_fitted_the_reader_with_the_old_markers_still_does(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operator_wrote: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operator_wrote: bool, slack: int
 ) -> None:
     history = History(private_directory(tmp_path / "data") / "history.db")
     received = fill_received(history, NEARLY_FULL)
@@ -1409,20 +1410,21 @@ def test_a_snapshot_that_fitted_the_reader_with_the_old_markers_still_does(
     answer_probe(bridge, result=[])
     with monkeypatch.context() as before:
         before.setattr(signal_bridge, "MISSING_MESSAGE", {})  # how a lost message was marked
-        weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES - 100)  # wrappers and all
+        weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES - slack)  # wrappers and all
         old = bridge.answer()[1]
+        old_incoming, old_gaps = sorted(served_ids(old)[0]), gaps_of(old)
     if operator_wrote:
         sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
 
     status, body = bridge.answer()
 
-    # The old answer was 100 bytes under the limit, and its 1000 markers weighed 17,000 bytes
+    # The old answer was `slack` bytes under the limit, and its 1000 markers weighed 17,000 bytes
     # less than the new ones: the new answer makes room for them in the markers, never in the
     # incoming items, and keeps every gap.
-    assert len(old) == MAX_DOCUMENT_BYTES - 100
+    assert len(old) == MAX_DOCUMENT_BYTES - slack
     assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
-    assert sorted(served_ids(body)[0]) == sorted(served_ids(old)[0]) == sorted([*received, "pad"])
-    assert gaps_of(body) == gaps_of(old) and LOSS_GAP in gaps_of(body)
+    assert sorted(served_ids(body)[0]) == old_incoming == sorted([*received, "pad"])
+    assert gaps_of(body) == old_gaps and LOSS_GAP in gaps_of(body)
     assert missing_messages(body) > SKIPPED_CAP  # the gate serves any count above 10 as `10+`
 
 
@@ -1528,8 +1530,6 @@ def test_with_no_room_for_the_note_the_answer_says_nothing_of_the_operators_mess
     history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
     bridge = probed_bridge(tmp_path, history)
     answer_probe(bridge, result=[])
-    for index in range(5):  # fewer lost messages than the document may name
-        bridge.ingest(notification(sync({}, 5 + index)))
     weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES - 5)
     sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
 
@@ -1538,7 +1538,32 @@ def test_with_no_room_for_the_note_the_answer_says_nothing_of_the_operators_mess
     assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
     assert parse_conversations(json.loads(body)).outgoing is None
     assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
-    assert missing_messages(body) == 5
+    assert missing_messages(body) == 0
+
+
+def test_lost_messages_make_room_for_the_note_of_an_omitted_one_not_the_other_way_round(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, NEARLY_FULL)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    for index in range(5):
+        bridge.ingest(notification(sync({}, 5 + index)))
+    weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES - 5)
+    sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
+
+    status, body = bridge.answer()
+
+    # The five markers weigh more than the five bytes there are, so the note of the omitted
+    # message takes the place of one of them: the answer still names losses, still names the
+    # gap to the newest of them, and keeps every incoming item.
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    assert parse_conversations(json.loads(body)).outgoing == []
+    assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
+    assert 0 < missing_messages(body) <= 5
+    assert ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z") in gaps_of(body)
 
 
 def served_ids(body: bytes) -> tuple[list[str], list[str]]:

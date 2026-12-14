@@ -85,8 +85,9 @@ MISSING_MESSAGE: Final = {"from": "missing"}
 # told of, and the number kept is only bounded by 30 days of notifications, so naming them all
 # could outgrow the gate's limit by itself. What they weigh (about 21 KB) comes out of the room
 # the document has beyond the received messages' budget, and no received message is dropped
-# for them. The account is `incomplete` however many, and the gap to the newest loss is named
-# whole, so a count above this is the only thing the document does not say.
+# for them, and fewer are named when the answer has less room than that (`markers_that_fit`).
+# The account is `incomplete` however many, and the gap to the newest loss is named whole, so
+# a count above what is named is the only thing the document does not say.
 MAX_MISSING_SHOWN: Final = 1000
 # What signal-cli says, in lower case, when the account is no longer a linked device.
 SESSION_LOST_MARKERS: Final = (
@@ -663,9 +664,10 @@ class Bridge:
         missed = self._missed_messages() + len(dropped)
         last_miss = self._last_miss()
 
-        def render(own_kept: int | None) -> bytes:
-            """The document with the newest `own_kept` messages of the operator. The ones left out
-            are one missing message however many, and the document cannot vouch for the operator's
+        def render(own_kept: int | None, markers: int = MAX_MISSING_SHOWN) -> bytes:
+            """The document with the newest `own_kept` messages of the operator and at most
+            `markers` placeholders for missing messages. The operator's messages left out are one
+            missing message however many, and the document cannot vouch for the operator's
             messages up to the newest of them. With None it does not say that it delivers any of
             them: the gate then takes every item as `answered: unknown`."""
             delivered = [] if own_kept is None else own_entries[:own_kept]
@@ -678,7 +680,7 @@ class Bridge:
                 {"id": conversation, "messages": list(reversed(messages))}
                 for conversation, messages in conversations.items()
             ]
-            missing = min(missed + (1 if omitted else 0), MAX_MISSING_SHOWN)
+            missing = min(missed + (1 if omitted else 0), markers)
             if missing:
                 listed.append({"id": "missing", "messages": [MISSING_MESSAGE] * missing})
             document: dict[str, object] = {"account": self.account, "conversations": listed}
@@ -697,28 +699,41 @@ class Bridge:
                 ]
             return json.dumps(document).encode()
 
-        # The gate refuses a document over MAX_DOCUMENT_BYTES, so what the received messages
-        # leave of it is all the operator's own can have, wrappers and envelope counted: the
-        # newest that fit, found by size of the whole serialized document. While any is omitted
-        # the notes of omission are the same size, so each message kept adds to it and the size
-        # grows with their number; with none omitted the notes are gone and it is tried first.
-        # Received messages are never trimmed: a document that they alone push over the limit
-        # was refused before the operator's text was served, and stays so. When they fill it so
-        # that not even the note of an omitted message of the operator fits, the answer says
-        # nothing of the operator's messages (no note, no gaps): every item is then `unknown`
-        # for `answered`, never a `no` that a message left out might have contradicted.
-        body = render(len(own_entries))
+        def markers_that_fit(own_kept: int | None) -> int:
+            """How many placeholders the document with `own_kept` messages has room for beside
+            everything else in it, wrappers and gaps counted, whatever number it should name:
+            what is over the limit is taken off them, and each weighs the same. Below 1 when
+            not even one fits."""
+            wanted = min(
+                missed + (1 if own_kept is not None and own_kept < len(own_entries) else 0),
+                MAX_MISSING_SHOWN,
+            )
+            over = len(render(own_kept)) - MAX_DOCUMENT_BYTES
+            weight = len(json.dumps(MISSING_MESSAGE)) + len(", ")
+            return wanted - max(0, -(-over // weight))
+
+        # The gate refuses a document over MAX_DOCUMENT_BYTES. What it names of lost messages
+        # gives way first, never an incoming item, and what is then left of it is all the
+        # operator's own can have, wrappers and envelope counted: the newest that fit, found by
+        # size of the whole serialized document. Received messages are never trimmed: a document
+        # that they alone push over the limit was refused before the operator's text was
+        # served, and stays so. When they fill it so that not even the note of an omitted
+        # message of the operator fits, the answer says nothing of the operator's messages (no
+        # note, no gaps): every item is then `unknown` for `answered`, never a `no` that a
+        # message left out might have contradicted.
+        markers = markers_that_fit(0)
+        if own_entries and markers < 1:
+            return 200, render(None, max(markers_that_fit(None), 0))
+        body = render(len(own_entries), max(markers, 0))
         if len(body) > MAX_DOCUMENT_BYTES and own_entries:
-            if len(render(0)) > MAX_DOCUMENT_BYTES:
-                return 200, render(None)
             low, high = 0, len(own_entries) - 1
             while low < high:
                 middle = (low + high + 1) // 2
-                if len(render(middle)) <= MAX_DOCUMENT_BYTES:
+                if len(render(middle, markers)) <= MAX_DOCUMENT_BYTES:
                     low = middle
                 else:
                     high = middle - 1
-            body = render(low)
+            body = render(low, markers)
         return 200, body
 
 
