@@ -80,6 +80,9 @@ MAX_GAPS: Final = 50
 # the operator's and puts the whole window in doubt, however long ago it was lost; which of the
 # operator's messages may be missing is what `outgoing_gaps` says, to the minute.
 MISSING_MESSAGE: Final = {"from": "missing"}
+# What each one weighs in the document more than the empty object it replaced. The budget of the
+# received messages gives that up, so that an answer that fitted the gate's limit still does.
+MISSING_EXTRA_BYTES: Final = len(json.dumps(MISSING_MESSAGE)) - len(json.dumps({}))
 # What signal-cli says, in lower case, when the account is no longer a linked device.
 SESSION_LOST_MARKERS: Final = (
     "not registered",
@@ -388,9 +391,9 @@ def gaps_between(spans: Sequence[tuple[int, int]], moment: int) -> list[tuple[da
 
 def history_summary(path: Path, now: datetime) -> list[str]:
     """What `history.db` holds, as counts and times to the minute and nothing else: no key, text,
-    conversation or sender. It is opened read-only, so the bridge may be running. For the operator
-    to see whether the gate's `answered: unknown` is a coverage gap, a lost message or a table
-    that nothing has filled."""
+    conversation or sender. It is opened read-only, so the bridge may be running. Leads for the
+    operator on why items read `answered: unknown`, not a diagnosis: a gap or a loss explains an
+    item only if it ends after the item's time, which is to be compared with the items' own."""
     moment = int(now.timestamp())
     cutoff = moment - int(WINDOW.total_seconds())
 
@@ -404,8 +407,11 @@ def history_summary(path: Path, now: datetime) -> list[str]:
         return f"{count}" + (f", from {_minute(first)} to {_minute(last)}" if count else "")
 
     with closing(db):
+        # Only the part of a span inside the window is listening time of the window.
         spans = db.execute(
-            "select start, end from coverage where end >= ? order by start", (cutoff,)
+            "select max(start, ?), min(end, ?) from coverage where end >= ? and start <= ?"
+            " order by start",
+            (cutoff, moment, cutoff, moment),
         ).fetchall()
         (newest_loss,) = db.execute(
             "select max(at) from missed where at >= ?", (cutoff,)
@@ -647,9 +653,10 @@ class Bridge:
                 if text:
                     outgoing["text"] = text
                 own_entries.append((received, conversation, outgoing))
-        kept, dropped = _fit(received_entries, DOCUMENT_BUDGET)
+        lost = self._missed_messages()
+        kept, dropped = _fit(received_entries, DOCUMENT_BUDGET - MISSING_EXTRA_BYTES * lost)
         gaps = self._history.gaps(now)
-        missed = self._missed_messages() + len(dropped)
+        missed = lost + len(dropped)
         last_miss = self._last_miss()
 
         def render(own_kept: int | None) -> bytes:

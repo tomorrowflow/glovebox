@@ -1350,40 +1350,73 @@ def test_an_answer_that_the_received_messages_alone_fill_says_nothing_of_the_ope
     assert len(mailbox.items) == 3
 
 
-@pytest.mark.parametrize("operator_wrote", [False, True], ids=["no outgoing", "outgoing"])
-def test_the_placeholders_of_lost_messages_weigh_in_the_budget_of_the_received_ones(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operator_wrote: bool
-) -> None:
+LOSSES = 3
+
+
+def at_the_old_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Bridge, History, bytes, int]:
+    """A bridge that has five received messages and lost `LOSSES` of the operator's, with the
+    limits set to what its answer weighed when a lost message was an empty object: the received
+    messages exactly fill their budget and the answer exactly fits the gate's limit. Returns the
+    bridge, its history, the answer as it is now and that limit."""
     history = History(private_directory(tmp_path / "data") / "history.db")
     bridge = probed_bridge(tmp_path, history)
     answer_probe(bridge, result=[])
     history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
     for index in range(5):
         add(history, f"in-{index}", NOW - timedelta(hours=2, minutes=index), text="x" * 100)
-    if operator_wrote:
-        sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
-    for index in range(3):  # three messages of the operator's that cannot be placed
+    for index in range(LOSSES):
         bridge.ingest(notification(sync({}, 5 + index)))
     everything = bridge.answer()[1]
-    received = [m for c in json.loads(everything)["conversations"] for m in c["messages"]]
-    received = [m for m in received if "from" in m and m != signal_bridge.MISSING_MESSAGE]
-    # The limits are what this answer weighed when a lost message was an empty object: a
-    # document that fit then must still fit now that each is longer.
-    limit = len(everything) - 3 * (
+    received = [
+        message
+        for conversation in json.loads(everything)["conversations"]
+        for message in conversation["messages"]
+        if "from" in message and message != signal_bridge.MISSING_MESSAGE
+    ]
+    limit = len(everything) - LOSSES * (
         len(json.dumps(signal_bridge.MISSING_MESSAGE)) - len(json.dumps({}))
     )
     monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", sum(len(json.dumps(m)) for m in received))
     monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", limit)
+    return bridge, history, everything, limit
+
+
+def test_the_placeholders_of_lost_messages_weigh_in_the_budget_of_the_received_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bridge, _, everything, limit = at_the_old_limit(tmp_path, monkeypatch)
 
     status, body = bridge.answer()
 
     assert status == 200 and len(body) <= limit
-    # No lost message is forgotten, and what was dropped to make room is counted as missing too.
-    assert missing_messages(body) >= 3
-    assert missing_messages(body) == 3 + len(received) - len(served_ids(body)[0])
-    assert ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z") in gaps_of(body)
-    # What is kept is the newest, as before.
-    assert served_ids(body)[0] == served_ids(everything)[0][: len(served_ids(body)[0])]
+    # What is kept is the newest. No lost message is forgotten, and what was dropped to make room
+    # is missing too; the gaps, the one up to the newest loss among them, are as they were.
+    kept = served_ids(body)[0]
+    assert sorted(kept) == [f"in-{index}" for index in range(len(kept))] and len(kept) < 5
+    assert missing_messages(body) == LOSSES + 5 - len(kept)
+    assert gaps_of(body) == gaps_of(everything)
+    assert parse_conversations(json.loads(body)).outgoing == []
+
+
+def test_the_answer_that_says_nothing_of_the_operators_messages_fits_the_limit_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bridge, history, _, limit = at_the_old_limit(tmp_path, monkeypatch)
+    alone = bridge.answer()[1]
+    assert len(alone) <= limit
+    # No byte to spare for the note that a message of the operator's was left out, so the answer
+    # must make no claim about them at all.
+    monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", len(alone))
+    sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= len(alone)
+    assert parse_conversations(json.loads(body)).outgoing is None
+    assert served_ids(body)[0] == served_ids(alone)[0]
+    assert missing_messages(body) == missing_messages(alone)
 
 
 def served_ids(body: bytes) -> tuple[list[str], list[str]]:
