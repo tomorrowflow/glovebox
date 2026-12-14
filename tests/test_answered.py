@@ -910,6 +910,37 @@ def test_a_bridge_that_is_listening_vouches_for_the_time_it_noted(tmp_path: Path
 
 
 @pytest.mark.anyio
+async def test_a_signal_message_that_was_lost_puts_only_the_time_before_it_in_doubt(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        bridge.history.cover(at("08:00"), at("12:00"))
+        hear(bridge, "09:00", signal_message(DAVE, 1, "before the loss"), 1)
+        # A message of the operator's that cannot be placed is lost at 09:30. It may have been
+        # written before that, so what was received before it is not known to be `no`.
+        bridge.clock.now = at("09:30")
+        bridge.receive(sync({}, 5))
+        wait_for(lambda: bridge.history.misses(bridge.clock.now) != [], "the loss")
+        hear(bridge, "10:00", signal_message(DAVE, 3, "after the loss"), 2)
+        hear(bridge, "10:20", signal_message(CAROL, 4, "answered later"), 3)
+        hear(bridge, "11:00", wrote(CAROL, "10:40"), 4)
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL, sort="received_asc")
+
+    # The loss reaches the gate as a missing message and as a gap up to its time. It must not
+    # read as a message of the operator's of any time, or every item of the 30 days would stay
+    # `unknown` until the loss aged out.
+    assert answered_by_received(listing) == {
+        "2026-01-10T09:00Z": "unknown",
+        "2026-01-10T10:00Z": "no",
+        "2026-01-10T10:20Z": "yes",
+    }
+    assert account_of(listing)["status"] == "incomplete"
+
+
+@pytest.mark.anyio
 async def test_hostile_signal_sync_messages_reach_no_channel_and_rest_nowhere_as_text(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:

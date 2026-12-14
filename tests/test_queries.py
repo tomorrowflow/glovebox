@@ -439,7 +439,7 @@ async def test_counts_above_one_thousand_are_reported_as_1000_plus(
             assert grouped["groups"] == [{"key": "unread", "count": "1000+"}]
             # A page is still 50 items. Walking every page does reveal a total above the
             # cap: that side channel is bounded by the page size, not closed (ADR 0001, b).
-            listed = await call(client, LIST_TOOL)
+            listed = await call_at_once(client, LIST_TOOL)
             assert len(listed["items"]) == 50
 
 

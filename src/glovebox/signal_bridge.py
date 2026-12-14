@@ -12,6 +12,7 @@ message, reaction, receipt or deletion and changes nothing on Signal's side.
 
     python -m glovebox.signal_bridge link --device-name Glovebox   # operator, once: pairing
     python -m glovebox.signal_bridge serve --account +49... --token-file FILE
+    python -m glovebox.signal_bridge stats   # operator: counts and times of the history, no text
 
 Everything signal-cli reports is read through `parse_envelope`, which takes the sender, the
 group, the text and whether there are attachments, and nothing else: names, quotes, previews,
@@ -30,6 +31,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -48,9 +50,10 @@ from glovebox.sources import (
 
 WINDOW: Final = timedelta(days=30)
 # What the received messages of one answer may weigh: the gate refuses a document over
-# `MAX_DOCUMENT_BYTES`, wrappers and all. Messages beyond it are sent as empty objects, which the
-# gate counts as missing (`incomplete`). The operator's own messages never displace a received
-# one: they get what the received messages leave of the whole document.
+# `MAX_DOCUMENT_BYTES`, wrappers and all. Messages beyond it are sent as `MISSING_MESSAGE`
+# (at most `MAX_MISSING_SHOWN` of them), which the gate counts as missing (`incomplete`). The
+# operator's own messages never displace a received one: they get what the received messages
+# leave of the whole document.
 DOCUMENT_BUDGET: Final = 3 * 1024 * 1024
 DEFAULT_PORT: Final = 9205
 RESTART_DELAY_SECONDS: Final = 5.0
@@ -73,6 +76,24 @@ CATCH_UP: Final = timedelta(minutes=10)
 # The most gaps the document names; a bridge that flaps more often than that says that
 # everything before the newest ones is one gap.
 MAX_GAPS: Final = 50
+# A message the bridge could not serve, as the document says it: the gate counts it as missing
+# (`incomplete`). It names a sender because the gate takes a message that names none for one of
+# the operator's and puts the whole window in doubt, however long ago it was lost; which of the
+# operator's messages may be missing is what `outgoing_gaps` says, to the minute.
+MISSING_MESSAGE: Final = {"from": "missing"}
+# The most of them the document names, whatever number were lost: the gate counts what it is
+# told of, and the number kept is only bounded by 30 days of notifications, so naming them all
+# could outgrow the gate's limit by itself. What they weigh (about 21 KB) comes out of the room
+# the document has beyond the received messages' budget, and no received message is dropped
+# for them, and fewer are named when the answer has less room than that (`placeholders_that_fit`).
+# The account is `incomplete` however many (one is named, in the compact form if that is what
+# it takes), and the gap to the newest loss is named whole, so a count above what is named is
+# the only thing the document does not say.
+MAX_MISSING_SHOWN: Final = 1000
+# How the document is written, and written when that leaves it over the gate's limit: `json`'s
+# own separators, and without white space.
+READABLE_SEPARATORS: Final = (", ", ": ")
+COMPACT_SEPARATORS: Final = (",", ":")
 # What signal-cli says, in lower case, when the account is no longer a linked device.
 SESSION_LOST_MARKERS: Final = (
     "not registered",
@@ -345,23 +366,10 @@ class History:
         what was written around then cannot be told from what was not). At most MAX_GAPS: the
         older ones are one gap from the start of the window."""
         moment = int(now.timestamp())
-        now = datetime.fromtimestamp(moment, UTC)  # coverage is noted in whole seconds
-        start = now - WINDOW
         with self._lock:
             self._prune(moment)
             spans = self._db.execute("select start, end from coverage order by start").fetchall()
-        gaps: list[tuple[datetime, datetime]] = []
-        cursor = start
-        for first, last in spans:
-            begins = datetime.fromtimestamp(first, UTC)
-            if begins > cursor:
-                gaps.append((cursor, min(begins + CATCH_UP, now)))
-            cursor = max(cursor, datetime.fromtimestamp(last, UTC))
-        if cursor < now:
-            gaps.append((cursor, now))
-        if len(gaps) > MAX_GAPS:
-            gaps = [(start, gaps[-MAX_GAPS][1]), *gaps[-MAX_GAPS + 1 :]]
-        return gaps
+        return gaps_between(spans, moment)
 
     def _prune(self, moment: int) -> None:
         cutoff = moment - int(WINDOW.total_seconds())
@@ -371,6 +379,73 @@ class History:
         self._db.execute("delete from sent where expires <= ? or sent < ?", (moment, cutoff))
         self._db.execute("delete from coverage where end < ?", (cutoff,))
         self._db.execute("delete from missed where at < ?", (cutoff,))
+
+
+def gaps_between(spans: Sequence[tuple[int, int]], moment: int) -> list[tuple[datetime, datetime]]:
+    """The gaps of the window ending at `moment` (epoch seconds) that the covered `spans`, oldest
+    first, leave: what `History.gaps` says."""
+    now = datetime.fromtimestamp(moment, UTC)  # coverage is noted in whole seconds
+    start = now - WINDOW
+    gaps: list[tuple[datetime, datetime]] = []
+    cursor = start
+    for first, last in spans:
+        begins = datetime.fromtimestamp(first, UTC)
+        if begins > cursor:
+            gaps.append((cursor, min(begins + CATCH_UP, now)))
+        cursor = max(cursor, datetime.fromtimestamp(last, UTC))
+    if cursor < now:
+        gaps.append((cursor, now))
+    if len(gaps) > MAX_GAPS:
+        gaps = [(start, gaps[-MAX_GAPS][1]), *gaps[-MAX_GAPS + 1 :]]
+    return gaps
+
+
+def history_summary(path: Path, now: datetime) -> list[str]:
+    """What `history.db` holds, as counts and times to the minute and nothing else: no key, text,
+    conversation or sender. It is opened read-only, so the bridge may be running. Leads for the
+    operator on why items read `answered: unknown`, not a diagnosis: a gap or a loss explains an
+    item only if it ends after the item's time, which is to be compared with the items' own."""
+    moment = int(now.timestamp())
+    cutoff = moment - int(WINDOW.total_seconds())
+
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+
+    def window_of(table: str, column: str) -> str:
+        count, first, last = db.execute(
+            f"select count(*), min({column}), max({column}) from {table} where {column} >= ?",
+            (cutoff,),
+        ).fetchone()
+        return f"{count}" + (f", from {_minute(first)} to {_minute(last)}" if count else "")
+
+    with closing(db):
+        # Only the part of a span inside the window is listening time of the window.
+        spans = db.execute(
+            "select max(start, ?), min(end, ?) from coverage where end >= ? and start <= ?"
+            " order by start",
+            (cutoff, moment, cutoff, moment),
+        ).fetchall()
+        (newest_loss,) = db.execute(
+            "select max(at) from missed where at >= ?", (cutoff,)
+        ).fetchone()
+        lines = [
+            f"received messages kept: {window_of('messages', 'received')}",
+            f"sent messages kept: {window_of('sent', 'sent')}",
+            f"lost messages: {window_of('missed', 'at')}",
+        ]
+    listening = sum(end - start for start, end in spans) // 60
+    lines.append(
+        f"coverage spans: {len(spans)}, listening {listening} minutes"
+        f" of the window's {WINDOW // timedelta(minutes=1)}"
+    )
+    gaps = gaps_between(spans, moment)
+    # The document names one more, from the start of the window to the newest loss, if there is one.
+    lines.append(f"gaps the document names: {len(gaps) + (newest_loss is not None)}")
+    lines.extend(f"  gap from {_spell(start)} to {_spell(end)}" for start, end in gaps[-5:])
+    if newest_loss is not None:
+        lines.append(
+            f"  gap from the start of the window to {_minute(newest_loss)} (the newest loss)"
+        )
+    return lines
 
 
 def _spell(moment: datetime) -> str:
@@ -498,6 +573,7 @@ class Bridge:
                 event = parse_envelope(notification.get("params"))
                 if event is not None and event.action == "unreadable":
                     # A message of the operator's that cannot be placed is as good as lost.
+                    print("signal bridge: dropped a message it could not place", file=sys.stderr)
                     self._missed_messages(add=True)
                 elif event is not None:
                     self._history.apply(event, self._clock())
@@ -593,9 +669,14 @@ class Bridge:
         missed = self._missed_messages() + len(dropped)
         last_miss = self._last_miss()
 
-        def render(own_kept: int | None) -> bytes:
-            """The document with the newest `own_kept` messages of the operator. The ones left out
-            are one missing message however many, and the document cannot vouch for the operator's
+        def render(
+            own_kept: int | None,
+            placeholders: int = MAX_MISSING_SHOWN,
+            separators: tuple[str, str] = READABLE_SEPARATORS,
+        ) -> bytes:
+            """The document with the newest `own_kept` messages of the operator and at most
+            `placeholders` for missing messages. The operator's messages left out are one
+            missing message however many, and the document cannot vouch for the operator's
             messages up to the newest of them. With None it does not say that it delivers any of
             them: the gate then takes every item as `answered: unknown`."""
             delivered = [] if own_kept is None else own_entries[:own_kept]
@@ -608,9 +689,9 @@ class Bridge:
                 {"id": conversation, "messages": list(reversed(messages))}
                 for conversation, messages in conversations.items()
             ]
-            missing = missed + (1 if omitted else 0)
+            missing = min(missed + (1 if omitted else 0), placeholders)
             if missing:
-                listed.append({"id": "missing", "messages": [{}] * missing})
+                listed.append({"id": "missing", "messages": [MISSING_MESSAGE] * missing})
             document: dict[str, object] = {"account": self.account, "conversations": listed}
             if own_kept is not None:
                 unsure_until = last_miss
@@ -625,30 +706,66 @@ class Bridge:
                 document[OUTGOING_GAPS] = [
                     {"from": _spell(start), "to": _spell(end)} for start, end in spans
                 ]
-            return json.dumps(document).encode()
+            return json.dumps(document, separators=separators).encode()
 
-        # The gate refuses a document over MAX_DOCUMENT_BYTES, so what the received messages
-        # leave of it is all the operator's own can have, wrappers and envelope counted: the
-        # newest that fit, found by size of the whole serialized document. While any is omitted
-        # the notes of omission are the same size, so each message kept adds to it and the size
-        # grows with their number; with none omitted the notes are gone and it is tried first.
-        # Received messages are never trimmed: a document that they alone push over the limit
-        # was refused before the operator's text was served, and stays so. When they fill it so
-        # that not even the note of an omitted message of the operator fits, the answer says
-        # nothing of the operator's messages (no note, no gaps): every item is then `unknown`
-        # for `answered`, never a `no` that a message left out might have contradicted.
-        body = render(len(own_entries))
-        if len(body) > MAX_DOCUMENT_BYTES and own_entries:
-            if len(render(0)) > MAX_DOCUMENT_BYTES:
-                return 200, render(None)
+        def placeholders_that_fit(own_kept: int | None, separators: tuple[str, str]) -> int:
+            """How many placeholders the document with none of the operator's messages (`own_kept`
+            0) or with no claim about them (None) has room for beside everything else in it,
+            wrappers and gaps counted, whatever number it should name: what is over the limit is
+            taken off them, and each weighs the same. 0 when not even one fits."""
+            wanted = min(missed + (1 if own_kept == 0 and own_entries else 0), MAX_MISSING_SHOWN)
+            over = len(render(own_kept, separators=separators)) - MAX_DOCUMENT_BYTES
+            one = json.dumps([MISSING_MESSAGE], separators=separators)
+            two = json.dumps([MISSING_MESSAGE] * 2, separators=separators)
+            weight = len(two) - len(one)
+            return max(0, wanted - max(0, (over + weight - 1) // weight))
+
+        def choose(separators: tuple[str, str]) -> tuple[bytes, int]:
+            """The answer written with `separators`, and how much it says of a loss: 2 for all of
+            it (a placeholder, and the gap, or there is no loss), 1 for a placeholder only (the
+            answer that says nothing of the operator's messages has no gaps), 0 for nothing."""
+
+            def draw(own_kept: int | None, placeholders: int = MAX_MISSING_SHOWN) -> bytes:
+                return render(own_kept, placeholders, separators)
+
+            body = draw(len(own_entries))
+            if len(body) <= MAX_DOCUMENT_BYTES:
+                return body, 2
+            placeholders = placeholders_that_fit(0, separators)
+            if own_entries and placeholders < 1:
+                fallback = placeholders_that_fit(None, separators)
+                return draw(None, fallback), (min(fallback, 1) if missed else 2)
+            said = 2 if placeholders >= 1 or not missed else 0
+            body = draw(len(own_entries), placeholders)
+            if len(body) <= MAX_DOCUMENT_BYTES or not own_entries:
+                return body, said
             low, high = 0, len(own_entries) - 1
             while low < high:
                 middle = (low + high + 1) // 2
-                if len(render(middle)) <= MAX_DOCUMENT_BYTES:
+                if len(draw(middle, placeholders)) <= MAX_DOCUMENT_BYTES:
                     low = middle
                 else:
                     high = middle - 1
-            body = render(low)
+            return draw(low, placeholders), said
+
+        # The gate refuses a document over MAX_DOCUMENT_BYTES. What it names of lost messages
+        # gives way first, never an incoming item, and what is then left of it is all the
+        # operator's own can have, wrappers and envelope counted: the newest that fit, found by
+        # size of the whole serialized document. Received messages are never trimmed: a document
+        # that they alone push over the limit was refused before the operator's text was
+        # served, and stays so. When they fill it so that not even the note of an omitted
+        # message of the operator fits, the answer says nothing of the operator's messages (no
+        # note, no gaps): every item is then `unknown` for `answered`, never a `no` that a
+        # message left out might have contradicted. Where there is a loss, it is said with its
+        # gap down to the last byte: when that does not fit as the answer is written, the white
+        # space goes (the only part of the answer that is neither an incoming item nor a gap).
+        body, said = choose(READABLE_SEPARATORS)
+        if missed and (len(body) > MAX_DOCUMENT_BYTES or said < 2):
+            compact, compact_said = choose(COMPACT_SEPARATORS)
+            if len(compact) <= MAX_DOCUMENT_BYTES and (
+                len(body) > MAX_DOCUMENT_BYTES or compact_said > said
+            ):
+                return 200, compact
         return 200, body
 
 
@@ -797,11 +914,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
+    commands.add_parser("stats", help="print counts and times of the history, never text")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "stats":  # reads only: a wrong directory is not made
+        try:
+            print(
+                "\n".join(
+                    history_summary(args.data_dir.expanduser() / "history.db", datetime.now(UTC))
+                )
+            )
+        except sqlite3.Error:
+            print(
+                "signal bridge: there is no readable history in the data directory", file=sys.stderr
+            )
+            return 1
+        return 0
     data_dir = private_directory(args.data_dir.expanduser())
     config_dir = private_directory(data_dir / "signal-cli")
     if args.command == "link":

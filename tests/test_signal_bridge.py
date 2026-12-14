@@ -26,14 +26,15 @@ from typing import Any
 import pytest
 
 from glovebox import signal_bridge
+from glovebox.formats import SKIPPED_CAP, SKIPPED_CAPPED
 from glovebox.signal_bridge import Bridge, Event, History, parse_envelope, private_directory
 from glovebox.sources import MAX_DOCUMENT_BYTES, MAX_TEXT_CHARS, parse_conversations
-from tests.client import LIST_TOOL, agent_client
+from tests.client import COUNT_TOOL, LIST_TOOL, agent_client
 from tests.conftest import GateStarter, operator
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
 from tests.test_failures import account_of
 from tests.test_gate import storage_files
-from tests.test_queries import call
+from tests.test_queries import call, call_at_once
 from tests.test_signal import CAROL, DAVE, SIGNAL, served
 
 ACCOUNT = "+15550100"
@@ -1120,9 +1121,10 @@ def failing_once(history: History, monkeypatch: pytest.MonkeyPatch) -> list[str]
 
 
 def missing_messages(body: bytes) -> int:
-    """How many empty objects the document carries, which the gate counts as missing."""
+    """How many missing-message placeholders the document carries, which the gate counts as
+    missing."""
     messages = [m for c in json.loads(body)["conversations"] for m in c["messages"]]
-    return messages.count({})
+    return messages.count(signal_bridge.MISSING_MESSAGE)
 
 
 def test_a_failed_history_write_costs_that_message_only_and_is_reported_missing(
@@ -1195,18 +1197,20 @@ def test_a_bridge_that_is_listening_has_no_gap_at_the_end_whatever_the_clock_doe
 
 
 def test_a_message_of_the_operator_that_cannot_be_placed_is_lost_and_puts_the_window_in_doubt(
-    tmp_path: Path,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     clock = Clock()
     bridge = probed_bridge(tmp_path, clock=clock)
     answer_probe(bridge, result=[])
     bridge.heartbeat()
 
-    bridge.ingest(notification(sync({}, 5)))  # to nobody it can name
+    bridge.ingest(notification(sync({}, 5, message="secret words")))  # to nobody it can name
     status, body = bridge.answer()
 
     assert status == 200 and missing_messages(body) == 1
     assert gaps_of(body)[-1] == ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z")
+    logged = capsys.readouterr().err
+    assert "could not place" in logged and "secret words" not in logged
 
 
 def test_a_message_that_was_lost_is_remembered_across_a_restart(
@@ -1229,6 +1233,74 @@ def test_a_message_that_was_lost_is_remembered_across_a_restart(
     status, body = restarted.answer()
 
     assert status == 200 and gaps_of(body)[-1][1] == "2026-01-10T12:00:00Z"
+
+
+def test_the_history_summary_is_counts_and_times_and_holds_no_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    add(history, "in-1", now - timedelta(days=3), text="received secret", conversation="dm:+1555")
+    sent(history, "out-1", now - timedelta(days=2), text="sent secret", conversation="dm:+1555")
+    history.cover(now - timedelta(days=1), now - timedelta(hours=1))
+    history.note_miss(now - timedelta(hours=5))
+
+    printed = signal_bridge.history_summary(tmp_path / "data" / "history.db", now)
+
+    assert printed[:4] == [
+        f"received messages kept: 1, from {_minute_of(now - timedelta(days=3))}"
+        f" to {_minute_of(now - timedelta(days=3))}",
+        f"sent messages kept: 1, from {_minute_of(now - timedelta(days=2))}"
+        f" to {_minute_of(now - timedelta(days=2))}",
+        f"lost messages: 1, from {_minute_of(now - timedelta(hours=5))}"
+        f" to {_minute_of(now - timedelta(hours=5))}",
+        "coverage spans: 1, listening 1380 minutes of the window's 43200",
+    ]
+    # Before it listened, since it last did, and the start of the window to the newest loss.
+    assert "gaps the document names: 3" in printed
+    assert printed[-1] == (
+        f"  gap from the start of the window to {_minute_of(now - timedelta(hours=5))}"
+        " (the newest loss)"
+    )
+    assert signal_bridge.main(["--data-dir", str(tmp_path / "data"), "stats"]) == 0
+    shown = capsys.readouterr().out
+    assert "received messages kept: 1" in shown
+    assert not any(word in shown + "\n".join(printed) for word in ("secret", "+1555", "dm:"))
+
+
+def _minute_of(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:00Z")
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "spans", "minutes"),
+    [
+        (timedelta(days=-45), timedelta(hours=-1), 1, 43140),  # crosses the start of the window
+        (timedelta(days=-50), timedelta(days=-40), 0, 0),  # before it
+        (timedelta(hours=-2), timedelta(hours=3), 1, 120),  # runs on past now
+    ],
+    ids=["crossing the start", "before the window", "past now"],
+)
+def test_the_history_summary_counts_only_the_part_of_a_span_inside_the_window(
+    tmp_path: Path, start: timedelta, end: timedelta, spans: int, minutes: int
+) -> None:
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    history.cover(now + start, now + end)
+
+    printed = signal_bridge.history_summary(tmp_path / "data" / "history.db", now)
+
+    # The window is 30 days, 43,200 minutes, and no span can make more of it than that.
+    assert f"coverage spans: {spans}, listening {minutes} minutes of the window's 43200" in printed
+
+
+def test_the_history_summary_of_a_directory_with_no_history_fails_cleanly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status = signal_bridge.main(["--data-dir", str(tmp_path / "data"), "stats"])
+
+    assert status == 1 and "no readable history" in capsys.readouterr().err
+    assert not (tmp_path / "data").exists()
 
 
 def test_a_message_of_the_operator_that_did_not_fit_the_document_puts_what_came_before_in_doubt(
@@ -1284,9 +1356,284 @@ def test_an_answer_that_the_received_messages_alone_fill_says_nothing_of_the_ope
     assert len(mailbox.items) == 3
 
 
+RETAINED_LOSSES = 200_000
+MISSING_SHOWN = signal_bridge.MAX_MISSING_SHOWN
+# Received messages of the longest text that nearly fill the budget of the received messages.
+NEARLY_FULL = 185
+# The gap from the start of the window to the newest retained loss (an hour before NOW).
+LOSS_GAP = ("2025-12-11T12:00:00Z", "2026-01-10T11:00:00Z")
+# The same for a loss at the bridge's clock, which is NOW.
+LOSS_GAP_NOW = ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z")
+
+
+def retain_losses(data: Path, count: int) -> None:
+    """`count` lost messages in the history file of the data directory, as a bridge that lost
+    that many in 30 days holds them (a bridge that is started afterwards reads them back)."""
+    when = int((NOW - timedelta(hours=1)).timestamp())
+    with closing(sqlite3.connect(data / "history.db")) as database:
+        database.executemany("insert into missed values (?)", [(when,)] * count)
+        database.commit()
+
+
+def fill_received(history: History, count: int) -> list[str]:
+    """`count` received messages of the longest text, one conversation, as many as the received
+    messages' budget holds with room to spare. Returns their ids."""
+    for index in range(count):
+        text = f"{index:04d}".ljust(MAX_TEXT_CHARS, "r")
+        add(history, f"in-{index}", NOW - timedelta(hours=2, minutes=index), text=text)
+    return [f"in-{index}" for index in range(count)]
+
+
+def weigh_exactly(bridge: Bridge, history: History, target: int) -> None:
+    """Add one small received message, in a conversation whose long name makes up the difference,
+    so that the answer weighs exactly `target` bytes."""
+
+    def add_padded(length: int) -> None:
+        add(history, "pad", NOW - timedelta(days=1), text="p", conversation="dm:" + "p" * length)
+
+    before = len(bridge.answer()[1])
+    add_padded(1)
+    unit = len(bridge.answer()[1]) - before - 1  # what the rest of that message weighs
+    history.apply(Event("delete", "pad"), NOW)
+    add_padded(target - before - unit)
+    assert len(bridge.answer()[1]) == target
+
+
+@pytest.mark.parametrize("slack", [0, 100], ids=["at the limit", "100 bytes under"])
+@pytest.mark.parametrize("operator_wrote", [False, True], ids=["no outgoing", "outgoing"])
+def test_a_snapshot_that_fitted_the_reader_with_the_old_markers_still_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operator_wrote: bool, slack: int
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, NEARLY_FULL)
+    retain_losses(tmp_path / "data", MISSING_SHOWN)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    with monkeypatch.context() as before:
+        before.setattr(signal_bridge, "MISSING_MESSAGE", {})  # how a lost message was marked
+        weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES - slack)  # wrappers and all
+        old = bridge.answer()[1]
+        old_incoming, old_gaps = sorted(served_ids(old)[0]), gaps_of(old)
+    if operator_wrote:
+        sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
+
+    status, body = bridge.answer()
+
+    # The old answer was `slack` bytes under the limit, and its 1000 markers weighed some 17,000
+    # bytes less than the new ones: the new answer makes room for them in the markers, never in
+    # the incoming items, and keeps every gap.
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    assert sorted(served_ids(body)[0]) == old_incoming == sorted([*received, "pad"])
+    assert gaps_of(body) == old_gaps and LOSS_GAP in gaps_of(body)
+    assert missing_messages(body) > SKIPPED_CAP  # the gate serves any count above 10 as `10+`
+
+
+def test_retained_losses_alone_leave_an_answer_the_reader_accepts(tmp_path: Path) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    retain_losses(tmp_path / "data", RETAINED_LOSSES)
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    mailbox = parse_conversations(json.loads(body))
+    # Losses are counted up to what the document may say, and the gap to the newest of them is
+    # named whole, whatever the count.
+    assert mailbox.skipped == MISSING_SHOWN
+    assert LOSS_GAP in gaps_of(body)
+
+
+@pytest.mark.parametrize("slack", [0, 1, 70], ids=["at the limit", "1 under", "70 under"])
+@pytest.mark.parametrize("losses", [1, 5])
+@pytest.mark.parametrize("operator_wrote", [False, True], ids=["no outgoing", "outgoing"])
+def test_a_loss_at_the_reader_limit_is_still_reported_and_costs_no_incoming_item(
+    tmp_path: Path, operator_wrote: bool, losses: int, slack: int
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, NEARLY_FULL)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES - slack)  # at most a placeholder to spare
+    if operator_wrote:
+        sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
+    for index in range(losses):  # and now messages are lost
+        bridge.ingest(notification(sync({}, 5 + index)))
+
+    status, body = bridge.answer()
+
+    # Hardly a byte is left for a placeholder or the gap of the loss, and the incoming items win
+    # the last bytes; the loss is still said, and the answer is still one the reader accepts.
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
+    # Reported as incomplete, not necessarily counted whole (the note of an omitted message of
+    # the operator's counts as one): what is said of the number is that it is not 0 and not more
+    # than there is. The gap to the newest loss is named, whatever else is not.
+    assert 0 < parse_conversations(json.loads(body)).skipped <= losses + operator_wrote
+    assert LOSS_GAP_NOW in gaps_of(body)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("operator_wrote", [False, True], ids=["no outgoing", "outgoing"])
+async def test_the_gate_marks_a_bridge_with_one_loss_at_the_limit_incomplete_and_answers_no_no(
+    start_gate: GateStarter, tmp_path: Path, operator_wrote: bool
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        received = fill_received(bridge.history, NEARLY_FULL)
+        bridge.history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+        weigh_exactly(bridge.bridge, bridge.history, MAX_DOCUMENT_BYTES)
+        if operator_wrote:  # in a conversation of its own: it answers no item
+            sent(bridge.history, "out", NOW - timedelta(hours=1), conversation="dm:y", text="ok")
+        bridge.receive(sync({}, 5))  # one lost message of the operator's
+        wait_for(lambda: bridge.history.misses(bridge.clock.now) != [], "the loss")
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                listing = await call_at_once(client, LIST_TOOL)
+                everything = await call_at_once(client, COUNT_TOOL)
+                unknown = await call_at_once(client, COUNT_TOOL, answered="unknown")
+
+    account = account_of(listing)
+    assert account["status"] == "incomplete"
+    allowed = ("1", "2") if operator_wrote else ("1",)  # the note of an omitted message counts
+    assert account["skipped_items"] in allowed
+    # Every incoming item, the padded one too, and the loss is a gap over all of them: none is
+    # `no`.
+    assert everything["count"] == str(len(received) + 1) == unknown["count"]
+
+
+@pytest.mark.anyio
+async def test_the_gate_reads_a_bridge_that_holds_200000_losses_as_incomplete_not_stale(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    History(private_directory(tmp_path / "data") / "history.db")
+    retain_losses(tmp_path / "data", RETAINED_LOSSES)
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        bridge.receive(message(DAVE, 1, "hello"))
+        wait_for(lambda: bridge.count() == 1, "a message")
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL)
+
+    assert len(served(listing)) == 1
+    # The gate itself serves a count above its cap as the cap, so naming 1000 says what naming
+    # 200,000 would.
+    account = account_of(listing)
+    assert (account["status"], account["skipped_items"]) == ("incomplete", SKIPPED_CAPPED)
+
+
+def test_losses_never_cost_a_received_message_its_place_in_the_answer(tmp_path: Path) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, NEARLY_FULL)  # most of the received messages' budget
+    retain_losses(tmp_path / "data", RETAINED_LOSSES)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    assert sorted(served_ids(body)[0]) == sorted(received)
+    assert missing_messages(body) == MISSING_SHOWN
+    assert parse_conversations(json.loads(body)).outgoing == []
+    assert LOSS_GAP in gaps_of(body)
+
+
+def test_losses_and_received_messages_dropped_for_the_budget_are_named_up_to_the_same_bound(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, NEARLY_FULL + 20)  # more than the budget holds
+    retain_losses(tmp_path / "data", RETAINED_LOSSES)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    kept = served_ids(body)[0]
+    assert 0 < len(kept) < len(received)
+    assert sorted(kept) == sorted(received[: len(kept)])  # the newest are kept
+    assert missing_messages(body) == MISSING_SHOWN
+    assert LOSS_GAP in gaps_of(body)
+
+
+def test_at_the_reader_limit_the_losses_stay_bounded_and_the_operators_messages_make_way(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, NEARLY_FULL)
+    retain_losses(tmp_path / "data", RETAINED_LOSSES)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES)
+    sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
+    assert served_ids(body)[1] == []
+    assert missing_messages(body) == MISSING_SHOWN
+
+
+def test_with_no_room_for_the_note_the_answer_says_nothing_of_the_operators_messages(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, NEARLY_FULL)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES - 5)
+    sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    assert parse_conversations(json.loads(body)).outgoing is None
+    assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
+    assert missing_messages(body) == 0
+
+
+def test_lost_messages_make_room_for_the_note_of_an_omitted_one_not_the_other_way_round(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, NEARLY_FULL)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    for index in range(5):
+        bridge.ingest(notification(sync({}, 5 + index)))
+    weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES - 5)
+    sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
+
+    status, body = bridge.answer()
+
+    # The five markers weigh more than the five bytes there are, so the note of the omitted
+    # message takes the place of one of them: the answer still names losses, still names the
+    # gap to the newest of them, and keeps every incoming item.
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    assert parse_conversations(json.loads(body)).outgoing == []
+    assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
+    assert missing_messages(body) == 5  # the note of the omitted message is one of the five
+    assert LOSS_GAP_NOW in gaps_of(body)
+
+
 def served_ids(body: bytes) -> tuple[list[str], list[str]]:
     """The ids of the received messages and of the operator's own in an answer, as listed."""
-    messages = [m for c in json.loads(body)["conversations"] for m in c["messages"] if m]
+    messages = [
+        m
+        for c in json.loads(body)["conversations"]
+        for m in c["messages"]
+        if m != signal_bridge.MISSING_MESSAGE
+    ]
     return (
         [m["id"] for m in messages if not m.get("from_me")],
         [m["id"] for m in messages if m.get("from_me")],
