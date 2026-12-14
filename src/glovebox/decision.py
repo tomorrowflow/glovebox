@@ -73,8 +73,6 @@ ITEM_KINDS = {
 }
 # The labelling convention of the evaluation set (docs/classification-quality.md): an action is
 # a request for something other than an answer, and mail that only informs asks for nothing.
-# Without that, a newsletter's "read more" or a receipt counted as a request, and a stated
-# date made it an open `of_me` commitment (GLB-1.80).
 ACTION_OPTIONS = {
     "yes": "the sender asks the recipient to do something specific, such as pay, return, "
     "send, sign, approve or fix something",

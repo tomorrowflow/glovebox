@@ -93,10 +93,9 @@ CONDITIONAL_FIELDS = {
     "currency": "invoice",
     "proposed_times": "appointment_request",
 }
-# The kinds of message that ask the recipient for nothing unless they say so in plain words, and
-# the fields that make one an open request in `list_commitments` (`action_requested` with a
-# deadline). Reported for the messages of each kind, so that bulk mail and automatic messages
-# taken for requests show as their own number and not inside the overall agreement.
+# Bulk mail and automatic messages, and the fields that make a message an open request in
+# `list_commitments`, reported for each kind so that one taken for a request shows as its own
+# number and not inside the overall agreement.
 REQUEST_KINDS = ("newsletter", "notification")
 REQUEST_FIELDS = ("action_requested", "deadline")
 ABSENT = "absent"

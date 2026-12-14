@@ -342,9 +342,7 @@ def test_scoring_counts_the_new_fields_and_the_kind_bound_ones_among_their_own_k
     assert ("language:en", "item_kind") in rows
 
 
-def test_scoring_reports_what_bulk_mail_and_notifications_are_asked_for_among_their_own_kind() -> (
-    None
-):
+def test_scoring_reports_requests_among_newsletters_and_notifications() -> None:
     parsed = ev.parse_set(
         document(
             entry(id="a", labels=label(kind="newsletter")),
