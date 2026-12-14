@@ -1358,6 +1358,10 @@ def test_an_answer_that_the_received_messages_alone_fill_says_nothing_of_the_ope
 
 RETAINED_LOSSES = 200_000
 MISSING_SHOWN = signal_bridge.MAX_MISSING_SHOWN
+# Received messages of the longest text that nearly fill the budget of the received messages.
+NEARLY_FULL = 185
+# The gap from the start of the window to the newest retained loss (an hour before NOW).
+LOSS_GAP = ("2025-12-11T12:00:00Z", "2026-01-10T11:00:00Z")
 
 
 def retain_losses(data: Path, count: int) -> None:
@@ -1406,7 +1410,7 @@ def test_retained_losses_alone_leave_an_answer_the_reader_accepts(tmp_path: Path
     # Losses are counted up to what the document may say, and the gap to the newest of them is
     # named whole, whatever the count.
     assert mailbox.skipped == MISSING_SHOWN
-    assert ("2025-12-11T12:00:00Z", "2026-01-10T11:00:00Z") in gaps_of(body)
+    assert LOSS_GAP in gaps_of(body)
 
 
 @pytest.mark.anyio
@@ -1432,7 +1436,7 @@ async def test_the_gate_reads_a_bridge_that_holds_200000_losses_as_incomplete_no
 
 def test_losses_never_cost_a_received_message_its_place_in_the_answer(tmp_path: Path) -> None:
     history = History(private_directory(tmp_path / "data") / "history.db")
-    received = fill_received(history, 185)  # most of the received messages' budget
+    received = fill_received(history, NEARLY_FULL)  # most of the received messages' budget
     retain_losses(tmp_path / "data", RETAINED_LOSSES)
     history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
     bridge = probed_bridge(tmp_path, history)
@@ -1444,14 +1448,34 @@ def test_losses_never_cost_a_received_message_its_place_in_the_answer(tmp_path: 
     assert sorted(served_ids(body)[0]) == sorted(received)
     assert missing_messages(body) == MISSING_SHOWN
     assert parse_conversations(json.loads(body)).outgoing == []
-    assert ("2025-12-11T12:00:00Z", "2026-01-10T11:00:00Z") in gaps_of(body)
+    assert LOSS_GAP in gaps_of(body)
+
+
+def test_losses_and_received_messages_dropped_for_the_budget_are_named_up_to_the_same_bound(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, NEARLY_FULL + 20)  # more than the budget holds
+    retain_losses(tmp_path / "data", RETAINED_LOSSES)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    kept = served_ids(body)[0]
+    assert 0 < len(kept) < len(received)
+    assert sorted(kept) == sorted(received[: len(kept)])  # the newest are kept
+    assert missing_messages(body) == MISSING_SHOWN
+    assert LOSS_GAP in gaps_of(body)
 
 
 def test_at_the_reader_limit_the_losses_stay_bounded_and_the_operators_messages_make_way(
     tmp_path: Path,
 ) -> None:
     history = History(private_directory(tmp_path / "data") / "history.db")
-    received = fill_received(history, 185)
+    received = fill_received(history, NEARLY_FULL)
     retain_losses(tmp_path / "data", RETAINED_LOSSES)
     history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
     bridge = probed_bridge(tmp_path, history)
@@ -1471,7 +1495,7 @@ def test_with_no_room_for_the_note_the_answer_says_nothing_of_the_operators_mess
     tmp_path: Path,
 ) -> None:
     history = History(private_directory(tmp_path / "data") / "history.db")
-    received = fill_received(history, 185)
+    received = fill_received(history, NEARLY_FULL)
     history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
     bridge = probed_bridge(tmp_path, history)
     answer_probe(bridge, result=[])

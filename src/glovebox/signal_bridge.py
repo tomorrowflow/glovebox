@@ -50,9 +50,10 @@ from glovebox.sources import (
 
 WINDOW: Final = timedelta(days=30)
 # What the received messages of one answer may weigh: the gate refuses a document over
-# `MAX_DOCUMENT_BYTES`, wrappers and all. Messages beyond it are sent as `MISSING_MESSAGE`, which
-# the gate counts as missing (`incomplete`). The operator's own messages never displace a received
-# one: they get what the received messages leave of the whole document.
+# `MAX_DOCUMENT_BYTES`, wrappers and all. Messages beyond it are sent as `MISSING_MESSAGE`
+# (at most `MAX_MISSING_SHOWN` of them), which the gate counts as missing (`incomplete`). The
+# operator's own messages never displace a received one: they get what the received messages
+# leave of the whole document.
 DOCUMENT_BUDGET: Final = 3 * 1024 * 1024
 DEFAULT_PORT: Final = 9205
 RESTART_DELAY_SECONDS: Final = 5.0
