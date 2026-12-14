@@ -90,7 +90,8 @@ def test_the_action_question_leaves_bulk_mail_notices_and_plain_replies_out_of_y
     asked = questions(TOPIC_LIST)["action_requested"]
 
     assert "other than" in asked["instructions"] and "reply" in asked["instructions"]
-    assert "send a file" in asked["criteria"]["yes"]
+    for asked_for in ("pay", "return", "add", "unlock", "approve", "send a file"):
+        assert asked_for in asked["criteria"]["yes"]
     no = asked["criteria"]["no"]
     for left_out in ("bulk or marketing mail", "notice that only informs", "answer"):
         assert left_out in no
@@ -450,7 +451,7 @@ def test_the_one_half_token_that_is_left_holds_an_ascii_character() -> None:
 
 
 def test_names_that_leave_less_than_the_preferred_room_still_get_the_item_that_fits() -> None:
-    # 32 topics with names of about 60 characters leave about 100 tokens of 2048 once every
+    # 32 topics with names of about 60 characters leave about 65 tokens of 2048 once every
     # description is gone: less than the 300 the item is given when it can be, more than none.
     topics = described_topics(32, description_chars=0, name="N" * 60)
     item = LONG_ITEM
@@ -469,11 +470,11 @@ def test_a_short_item_fits_whole_in_what_the_names_leave() -> None:
     assert server.states() == ["Subject s\n\nbody"]
 
 
-def test_long_topic_names_still_leave_room_for_a_hundred_characters_of_the_item() -> None:
+def test_long_topic_names_still_leave_room_for_120_characters_of_the_item() -> None:
     # The questions' own wording is part of what the names leave room for: a longer action
     # question left no room for any item with these 32 topics.
     topics = described_topics(32, description_chars=0, name="N" * 60)
-    item = "x" * 100
+    item = "x" * 120
     with deciding(TOPIC0, context=2048, chars_per_token=STRICT) as server:
         assert decision(server.url).decide(item, topics) == TOPIC0
 

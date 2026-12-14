@@ -74,10 +74,11 @@ ITEM_KINDS = {
 # The labelling convention of the evaluation set (docs/classification-quality.md): an action is
 # a request for something other than an answer, and mail that only informs asks for nothing.
 # Short on purpose: the questions share the model's context with the item, and 32 topics with
-# 60-character names leave about 100 characters for it with this wording (tests/test_decision.py).
+# names of about 60 characters leave about 130 characters for it at 2,048 tokens with this
+# wording (tests/test_decision.py).
 ACTION_OPTIONS = {
-    "yes": "the sender asks the recipient to pay, return, add, unlock, approve or send a file",
-    "no": "nothing is asked: bulk or marketing mail, a notice that only informs, or only an answer",
+    "yes": "the recipient is asked to pay, return, add, unlock, approve or send a file",
+    "no": "bulk or marketing mail, a notice that only informs, or only an answer",
 }
 # Reconstructed from the two phrases the operator quoted of the benchmarked wording, not copied
 # from it (docs/classification-quality.md).
