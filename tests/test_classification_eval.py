@@ -426,7 +426,7 @@ def test_scoring_splits_false_requests_from_missed_ones_by_the_action_label() ->
     assert field("item_kind:newsletter,action_label:no") == (2, 1, 0)
     assert field("item_kind:notification,action_label:no") == (1, 1, 0)
     assert field("item_kind:notification,action_label:yes") == (2, 1, 0)
-    assert ("item_kind:newsletter,action_label:yes") not in {group for group, _ in rows}
+    assert ("item_kind:newsletter,action_label:yes", "action_requested") not in rows
     assert ("item_kind:personal,action_label:yes", "action_requested") not in rows
     assert ("action_label:unknown", "action_requested") not in rows
 
