@@ -83,6 +83,20 @@ def test_the_item_goes_in_state_and_every_question_lists_the_gates_own_options()
     assert all(question["instructions"] for question in questions.values())
 
 
+def test_the_action_question_names_what_is_asked_and_what_is_not() -> None:
+    """The labelling convention of `docs/classification-quality.md` as the model reads it: a
+    request is for something other than an answer, and mail that only informs asks for nothing
+    (GLB-1.80: such mail was counted as a request, and so as an open `of_me` commitment)."""
+    asked = questions(TOPIC_LIST)["action_requested"]
+
+    assert "more than a reply" in asked["instructions"]
+    for asked_for in ("pay", "return", "add", "unlock", "approve", "send a file"):
+        assert asked_for in asked["criteria"]["yes"]
+    no = asked["criteria"]["no"]
+    for left_out in ("bulk mail", "notice that only informs"):
+        assert left_out in no
+
+
 def test_an_answer_that_is_not_a_listed_option_is_refused_and_the_rest_stand() -> None:
     answers = {**ANSWERS, "topic": "weather", "item_kind": "unknown", "urgency": "Invoice 12"}
     with deciding(answers) as server:
@@ -454,6 +468,31 @@ def test_a_short_item_fits_whole_in_what_the_names_leave() -> None:
         assert decision(server.url).decide("Subject s\n\nbody", topics) == TOPIC0
 
     assert server.states() == ["Subject s\n\nbody"]
+
+
+def test_the_action_question_costs_no_more_than_the_one_it_replaced() -> None:
+    # Every topic list that left the item room before must still leave it, so the action
+    # question and its two options may not be longer than the original's.
+    original_characters = 133
+    asked = questions(TOPIC_LIST)["action_requested"]
+
+    spent = len(asked["instructions"]) + sum(len(text) for text in asked["criteria"].values())
+    assert spent <= original_characters
+
+
+def test_topic_names_of_65_character_stems_still_leave_the_room_the_original_question_left() -> (
+    None
+):
+    # 32 topics with names of a 65-character stem and no descriptions leave 48 half-token units of
+    # 2048 tokens with the original question, so 48 characters of the item; the question may
+    # not take any of that, or a topic list that classified before stops before dispatch.
+    topics = described_topics(32, description_chars=0, name="N" * 65)
+    item = "x" * 48
+    with deciding(TOPIC0, context=2048, chars_per_token=STRICT) as server:
+        assert decision(server.url).decide(item, topics) == TOPIC0
+
+    assert server.states() == [item]
+    assert list(sent_questions(server)["topic"]["criteria"]) == [*(t.id for t in topics), "other"]
 
 
 def test_topic_names_that_alone_fill_the_context_leave_the_item_unavailable(

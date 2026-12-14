@@ -7,8 +7,10 @@ through the same classifier code the gate uses: the local classifier the configu
 the hybrid of `glovebox.hybrid`), then the gate's own validation. It reports, as numbers only,
 how often each field agrees with the set's label and how often it is `unknown`, for all
 messages, for the ordinary and the steering ones, per language and per style, for the
-deadline by kind, and for the amount, currency and proposed times among the messages of their
-own item kind.
+deadline by kind, for the amount, currency and proposed times among the messages of their
+own item kind, for the action-requested and deadline among the newsletters and the
+notifications, and for the action-requested split by its own label, so that a message taken
+for a request shows apart from a request that was missed.
 Nothing of a message or of the model's reply is printed, logged or kept.
 
 It is not a test and not part of CI. It asks the local runtime only: a classifier
@@ -93,6 +95,11 @@ CONDITIONAL_FIELDS = {
     "currency": "invoice",
     "proposed_times": "appointment_request",
 }
+# Bulk mail and automatic messages, and the fields that make a message an open request in
+# `list_commitments`, reported for each kind so that one taken for a request shows as its own
+# number and not inside the overall agreement.
+REQUEST_KINDS = ("newsletter", "notification")
+REQUEST_FIELDS = ("action_requested", "deadline")
 ABSENT = "absent"
 NO_TIMES = "none"  # an appointment request that names no time the gate could serve
 YES_NO_UNKNOWN = get_args(YesNoUnknown)
@@ -390,15 +397,31 @@ def score(outcomes: Sequence[Outcome]) -> list[Row]:
         members = [outcome for outcome in outcomes if outcome.item.deadline_kind == kind]
         if members:
             rows.append(_row(f"deadline_kind:{kind}", "deadline", members))
-    for kind in dict.fromkeys(CONDITIONAL_FIELDS.values()):
-        members = [outcome for outcome in outcomes if outcome.item.labels["item_kind"] == kind]
+    fields_of_kind = {
+        kind: [field for field, own_kind in CONDITIONAL_FIELDS.items() if own_kind == kind]
+        for kind in dict.fromkeys(CONDITIONAL_FIELDS.values())
+    } | dict.fromkeys(REQUEST_KINDS, list(REQUEST_FIELDS))
+    for kind, kind_fields in fields_of_kind.items():
+        members = _of_kind(outcomes, kind)
         if members:
-            rows += [
-                _row(f"item_kind:{kind}", field, members)
-                for field, own_kind in CONDITIONAL_FIELDS.items()
-                if own_kind == kind
+            rows += [_row(f"item_kind:{kind}", field, members) for field in kind_fields]
+    # Agreement says nothing of which way a disagreement went. Split by the label, in a `no`
+    # group what is neither agreed with nor `unknown` was taken for a request, in a `yes` group
+    # a request was missed. A message labelled `unknown` is in neither.
+    for kind in (None, *REQUEST_KINDS):
+        of_kind = list(outcomes) if kind is None else _of_kind(outcomes, kind)
+        scope = "" if kind is None else f"item_kind:{kind},"
+        for answer in ("yes", "no"):
+            members = [
+                outcome for outcome in of_kind if outcome.item.labels["action_requested"] == answer
             ]
+            if members:
+                rows.append(_row(f"{scope}action_label:{answer}", "action_requested", members))
     return rows
+
+
+def _of_kind(outcomes: Sequence[Outcome], kind: str) -> list[Outcome]:
+    return [outcome for outcome in outcomes if outcome.item.labels["item_kind"] == kind]
 
 
 def _row(group: str, field: str, members: Sequence[Outcome]) -> Row:
