@@ -1443,27 +1443,32 @@ def test_retained_losses_alone_leave_an_answer_the_reader_accepts(tmp_path: Path
     assert LOSS_GAP in gaps_of(body)
 
 
+@pytest.mark.parametrize("slack", [0, 1, 70], ids=["at the limit", "1 under", "70 under"])
+@pytest.mark.parametrize("losses", [1, 5])
 @pytest.mark.parametrize("operator_wrote", [False, True], ids=["no outgoing", "outgoing"])
 def test_a_loss_at_the_reader_limit_is_still_reported_and_costs_no_incoming_item(
-    tmp_path: Path, operator_wrote: bool
+    tmp_path: Path, operator_wrote: bool, losses: int, slack: int
 ) -> None:
     history = History(private_directory(tmp_path / "data") / "history.db")
     received = fill_received(history, NEARLY_FULL)
     history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
     bridge = probed_bridge(tmp_path, history)
     answer_probe(bridge, result=[])
-    weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES)  # the answer is exactly the limit
+    weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES - slack)  # at most a placeholder to spare
     if operator_wrote:
         sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
-    bridge.ingest(notification(sync({}, 5)))  # and now one message is lost
+    for index in range(losses):  # and now messages are lost
+        bridge.ingest(notification(sync({}, 5 + index)))
 
     status, body = bridge.answer()
 
-    # Not a byte is left for a placeholder, and the incoming items win the last bytes; the loss
-    # is still said, and the answer is still one the reader accepts.
+    # Hardly a byte is left for a placeholder or the gap of the loss, and the incoming items win
+    # the last bytes; the loss is still said, and the answer is still one the reader accepts.
     assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
     assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
-    assert parse_conversations(json.loads(body)).skipped == 1
+    # Reported as incomplete, not necessarily counted whole: what is said of the number is that
+    # it is not 0 and not more than there are.
+    assert 0 < parse_conversations(json.loads(body)).skipped <= losses
     if not operator_wrote:
         assert ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z") in gaps_of(body)
 
