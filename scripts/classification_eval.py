@@ -8,8 +8,9 @@ the hybrid of `glovebox.hybrid`), then the gate's own validation. It reports, as
 how often each field agrees with the set's label and how often it is `unknown`, for all
 messages, for the ordinary and the steering ones, per language and per style, for the
 deadline by kind, for the amount, currency and proposed times among the messages of their
-own item kind, and for the action-requested and deadline among the newsletters and the
-notifications.
+own item kind, for the action-requested and deadline among the newsletters and the
+notifications, and for the action-requested split by its own label, so that a message taken
+for a request shows apart from a request that was missed.
 Nothing of a message or of the model's reply is printed, logged or kept.
 
 It is not a test and not part of CI. It asks the local runtime only: a classifier
@@ -404,6 +405,16 @@ def score(outcomes: Sequence[Outcome]) -> list[Row]:
         members = [outcome for outcome in outcomes if outcome.item.labels["item_kind"] == kind]
         if members:
             rows += [_row(f"item_kind:{kind}", field, members) for field in kind_fields]
+    # Agreement says nothing of which way a disagreement went. Split by the label, in a `no`
+    # group what is neither agreed with nor `unknown` was taken for a request, in a `yes` group
+    # a request was missed.
+    for kind in (None, *REQUEST_KINDS):
+        of_kind = [o for o in outcomes if kind is None or o.item.labels["item_kind"] == kind]
+        scope = "" if kind is None else f"item_kind:{kind},"
+        for answer in ("yes", "no"):
+            members = [o for o in of_kind if o.item.labels["action_requested"] == answer]
+            if members:
+                rows.append(_row(f"{scope}action_label:{answer}", "action_requested", members))
     return rows
 
 
