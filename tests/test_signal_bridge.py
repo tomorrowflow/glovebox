@@ -1362,6 +1362,8 @@ MISSING_SHOWN = signal_bridge.MAX_MISSING_SHOWN
 NEARLY_FULL = 185
 # The gap from the start of the window to the newest retained loss (an hour before NOW).
 LOSS_GAP = ("2025-12-11T12:00:00Z", "2026-01-10T11:00:00Z")
+# The same for a loss at the bridge's clock, which is NOW.
+LOSS_GAP_NOW = ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z")
 
 
 def retain_losses(data: Path, count: int) -> None:
@@ -1466,22 +1468,25 @@ def test_a_loss_at_the_reader_limit_is_still_reported_and_costs_no_incoming_item
     # the last bytes; the loss is still said, and the answer is still one the reader accepts.
     assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
     assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
-    # Reported as incomplete, not necessarily counted whole: what is said of the number is that
-    # it is not 0 and not more than there are.
-    assert 0 < parse_conversations(json.loads(body)).skipped <= losses
-    if not operator_wrote:
-        assert ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z") in gaps_of(body)
+    # Reported as incomplete, not necessarily counted whole (the note of an omitted message of
+    # the operator's counts as one): what is said of the number is that it is not 0 and not more
+    # than there is. The gap to the newest loss is named, whatever else is not.
+    assert 0 < parse_conversations(json.loads(body)).skipped <= losses + operator_wrote
+    assert LOSS_GAP_NOW in gaps_of(body)
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("operator_wrote", [False, True], ids=["no outgoing", "outgoing"])
 async def test_the_gate_marks_a_bridge_with_one_loss_at_the_limit_incomplete_and_answers_no_no(
-    start_gate: GateStarter, tmp_path: Path
+    start_gate: GateStarter, tmp_path: Path, operator_wrote: bool
 ) -> None:
     with running_bridge(tmp_path) as bridge:
         add_account(tmp_path, bridge.url)
         received = fill_received(bridge.history, NEARLY_FULL)
         bridge.history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
         weigh_exactly(bridge.bridge, bridge.history, MAX_DOCUMENT_BYTES)
+        if operator_wrote:  # in a conversation of its own: it answers no item
+            sent(bridge.history, "out", NOW - timedelta(hours=1), conversation="dm:y", text="ok")
         bridge.receive(sync({}, 5))  # one lost message of the operator's
         wait_for(lambda: bridge.history.misses(bridge.clock.now) != [], "the loss")
         with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
@@ -1491,7 +1496,9 @@ async def test_the_gate_marks_a_bridge_with_one_loss_at_the_limit_incomplete_and
                 unknown = await call_at_once(client, COUNT_TOOL, answered="unknown")
 
     account = account_of(listing)
-    assert (account["status"], account["skipped_items"]) == ("incomplete", "1")
+    assert account["status"] == "incomplete"
+    allowed = ("1", "2") if operator_wrote else ("1",)  # the note of an omitted message counts
+    assert account["skipped_items"] in allowed
     # Every incoming item, the padded one too, and the loss is a gap over all of them: none is
     # `no`.
     assert everything["count"] == str(len(received) + 1) == unknown["count"]
@@ -1616,7 +1623,7 @@ def test_lost_messages_make_room_for_the_note_of_an_omitted_one_not_the_other_wa
     assert parse_conversations(json.loads(body)).outgoing == []
     assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
     assert missing_messages(body) == 5  # the note of the omitted message is one of the five
-    assert ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z") in gaps_of(body)
+    assert LOSS_GAP_NOW in gaps_of(body)
 
 
 def served_ids(body: bytes) -> tuple[list[str], list[str]]:

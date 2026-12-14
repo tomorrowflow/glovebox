@@ -86,9 +86,9 @@ MISSING_MESSAGE: Final = {"from": "missing"}
 # could outgrow the gate's limit by itself. What they weigh (about 21 KB) comes out of the room
 # the document has beyond the received messages' budget, and no received message is dropped
 # for them, and fewer are named when the answer has less room than that (`placeholders_that_fit`).
-# The account is `incomplete` however many (one is always named, in the compact form if that
-# is what it takes), and the gap to the newest loss is named whole, so a count above what is
-# named is the only thing the document does not say.
+# The account is `incomplete` however many (one is named, in the compact form if that is what
+# it takes), and the gap to the newest loss is named whole, so a count above what is named is
+# the only thing the document does not say.
 MAX_MISSING_SHOWN: Final = 1000
 # How the document is written, and written when that leaves it over the gate's limit: `json`'s
 # own separators, and without white space.
@@ -720,24 +720,25 @@ class Bridge:
             weight = len(two) - len(one)
             return max(0, wanted - max(0, (over + weight - 1) // weight))
 
-        def choose(separators: tuple[str, str]) -> tuple[bytes, bool]:
-            """The answer written with `separators`, and whether it says that messages are
-            missing when some are."""
+        def choose(separators: tuple[str, str]) -> tuple[bytes, int]:
+            """The answer written with `separators`, and how much it says of a loss: 2 for all of
+            it (a placeholder, and the gap, or there is no loss), 1 for a placeholder only (the
+            answer that says nothing of the operator's messages has no gaps), 0 for nothing."""
 
             def draw(own_kept: int | None, placeholders: int = MAX_MISSING_SHOWN) -> bytes:
                 return render(own_kept, placeholders, separators)
 
             body = draw(len(own_entries))
             if len(body) <= MAX_DOCUMENT_BYTES:
-                return body, True
+                return body, 2
             placeholders = placeholders_that_fit(0, separators)
             if own_entries and placeholders < 1:
                 fallback = placeholders_that_fit(None, separators)
-                return draw(None, fallback), fallback >= 1 or not missed
-            reported = placeholders >= 1 or not missed
+                return draw(None, fallback), (min(fallback, 1) if missed else 2)
+            said = 2 if placeholders >= 1 or not missed else 0
             body = draw(len(own_entries), placeholders)
             if len(body) <= MAX_DOCUMENT_BYTES or not own_entries:
-                return body, reported
+                return body, said
             low, high = 0, len(own_entries) - 1
             while low < high:
                 middle = (low + high + 1) // 2
@@ -745,7 +746,7 @@ class Bridge:
                     low = middle
                 else:
                     high = middle - 1
-            return draw(low, placeholders), reported
+            return draw(low, placeholders), said
 
         # The gate refuses a document over MAX_DOCUMENT_BYTES. What it names of lost messages
         # gives way first, never an incoming item, and what is then left of it is all the
@@ -755,15 +756,14 @@ class Bridge:
         # served, and stays so. When they fill it so that not even the note of an omitted
         # message of the operator fits, the answer says nothing of the operator's messages (no
         # note, no gaps): every item is then `unknown` for `answered`, never a `no` that a
-        # message left out might have contradicted. A loss is always said, and its gap with it,
-        # to the last byte: when that does not fit as it is written, the white space goes (the
-        # compact form is the only part of the answer that is neither an incoming item nor a
-        # gap).
-        body, reported = choose(READABLE_SEPARATORS)
-        if len(body) > MAX_DOCUMENT_BYTES or not reported:
-            compact, compact_reported = choose(COMPACT_SEPARATORS)
+        # message left out might have contradicted. Where there is a loss, it is said with its
+        # gap down to the last byte: when that does not fit as the answer is written, the white
+        # space goes (the only part of the answer that is neither an incoming item nor a gap).
+        body, said = choose(READABLE_SEPARATORS)
+        if missed and (len(body) > MAX_DOCUMENT_BYTES or said < 2):
+            compact, compact_said = choose(COMPACT_SEPARATORS)
             if len(compact) <= MAX_DOCUMENT_BYTES and (
-                len(body) > MAX_DOCUMENT_BYTES or compact_reported
+                len(body) > MAX_DOCUMENT_BYTES or compact_said > said
             ):
                 return 200, compact
         return 200, body
