@@ -1255,10 +1255,11 @@ def test_the_history_summary_is_counts_and_times_and_holds_no_text(
         f" to {_minute_of(now - timedelta(hours=5))}",
         "coverage spans: 1, listening 1380 minutes of the window's 43200",
     ]
-    assert "gaps the document names: 2" in printed
-    assert (
-        printed[-1]
-        == f"all before {_minute_of(now - timedelta(hours=5))} is in doubt for the newest loss"
+    # Before it listened, since it last did, and the start of the window to the newest loss.
+    assert "gaps the document names: 3" in printed
+    assert printed[-1] == (
+        f"  gap from the start of the window to {_minute_of(now - timedelta(hours=5))}"
+        " (the newest loss)"
     )
     assert signal_bridge.main(["--data-dir", str(tmp_path / "data"), "stats"]) == 0
     shown = capsys.readouterr().out
@@ -1276,7 +1277,7 @@ def test_the_history_summary_of_a_directory_with_no_history_fails_cleanly(
     status = signal_bridge.main(["--data-dir", str(tmp_path / "data"), "stats"])
 
     assert status == 1 and "no readable history" in capsys.readouterr().err
-    assert not (tmp_path / "data" / "history.db").exists()
+    assert not (tmp_path / "data").exists()
 
 
 def test_a_message_of_the_operator_that_did_not_fit_the_document_puts_what_came_before_in_doubt(

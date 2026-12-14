@@ -87,7 +87,7 @@ glovebox account add signal --kind signal --source http://127.0.0.1:9205 --crede
 
 The source must be the bridge's address. A bridge on another host needs `--credentials` and an `https` source (the same rule as the iMessage bridge); the bridge in this repository serves this host only.
 
-When every item reads `answered: unknown`, `python -m glovebox.signal_bridge stats` (same `--data-dir`, bridge running or not) prints what the history holds as counts and times to the minute, never a key, text, conversation or sender: received and sent messages kept, messages lost, how long the bridge listened, the newest gaps the document names, and the time before which the newest loss leaves everything in doubt. A `lost messages` count above 0 with a time in the last 30 days, or a short `listening` total, is the cause; the bridge also logs `dropped a message it could not place` or `dropped a notification (ErrorType)` on its own stderr when it loses one.
+When every item reads `answered: unknown`, `python -m glovebox.signal_bridge stats` (same `--data-dir`, bridge running or not) prints what the history holds as counts and times to the minute, never a key, text, conversation or sender: received and sent messages kept, messages lost, how long the bridge listened, the newest gaps the document names, and the span from the start of the window to the newest loss. A `lost messages` count above 0 with a time in the last 30 days, or a short `listening` total, is the cause; the bridge also logs `dropped a message it could not place` or `dropped a notification (ErrorType)` on its own stderr when it loses one.
 
 ## The test tier
 

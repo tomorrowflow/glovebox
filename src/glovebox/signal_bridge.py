@@ -394,6 +394,8 @@ def history_summary(path: Path, now: datetime) -> list[str]:
     moment = int(now.timestamp())
     cutoff = moment - int(WINDOW.total_seconds())
 
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+
     def window_of(table: str, column: str) -> str:
         count, first, last = db.execute(
             f"select count(*), min({column}), max({column}) from {table} where {column} >= ?",
@@ -401,7 +403,6 @@ def history_summary(path: Path, now: datetime) -> list[str]:
         ).fetchone()
         return f"{count}" + (f", from {_minute(first)} to {_minute(last)}" if count else "")
 
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     with closing(db):
         spans = db.execute(
             "select start, end from coverage where end >= ? order by start", (cutoff,)
@@ -420,10 +421,13 @@ def history_summary(path: Path, now: datetime) -> list[str]:
         f" of the window's {WINDOW // timedelta(minutes=1)}"
     )
     gaps = gaps_between(spans, moment)
-    lines.append(f"gaps the document names: {len(gaps)}")
+    # The document names one more, from the start of the window to the newest loss, if there is one.
+    lines.append(f"gaps the document names: {len(gaps) + (newest_loss is not None)}")
     lines.extend(f"  gap from {_spell(start)} to {_spell(end)}" for start, end in gaps[-5:])
     if newest_loss is not None:
-        lines.append(f"all before {_minute(newest_loss)} is in doubt for the newest loss")
+        lines.append(
+            f"  gap from the start of the window to {_minute(newest_loss)} (the newest loss)"
+        )
     return lines
 
 
@@ -858,17 +862,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    data_dir = private_directory(args.data_dir.expanduser())
-    config_dir = private_directory(data_dir / "signal-cli")
-    if args.command == "stats":
+    if args.command == "stats":  # reads only: a wrong directory is not made
         try:
-            print("\n".join(history_summary(data_dir / "history.db", datetime.now(UTC))))
+            print(
+                "\n".join(
+                    history_summary(args.data_dir.expanduser() / "history.db", datetime.now(UTC))
+                )
+            )
         except sqlite3.Error:
             print(
                 "signal bridge: there is no readable history in the data directory", file=sys.stderr
             )
             return 1
         return 0
+    data_dir = private_directory(args.data_dir.expanduser())
+    config_dir = private_directory(data_dir / "signal-cli")
     if args.command == "link":
         # signal-cli prints the link (`sgnl://linkdevice?...`) for the phone to scan; render
         # it with any QR tool. Nothing here is read or kept.
