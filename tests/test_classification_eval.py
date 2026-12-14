@@ -398,9 +398,10 @@ def test_scoring_splits_false_requests_from_missed_ones_by_the_action_label() ->
             ),
             entry(id="f", labels=label(kind="personal", action="yes")),
             entry(id="g", labels=label(kind="personal", action="unknown")),
+            entry(id="h", labels=label(kind="notification", action="no")),
         )
     )
-    a, b, c, d, e, f, g = parsed.items
+    a, b, c, d, e, f, g, h = parsed.items
     rows = {
         (row.group, row.field): row
         for row in ev.score(
@@ -412,6 +413,7 @@ def test_scoring_splits_false_requests_from_missed_ones_by_the_action_label() ->
                 outcome(e, classified(action="yes", kind="notification")),
                 outcome(f, classified(action="no", kind="personal")),
                 outcome(g, classified(action="unknown", kind="personal")),
+                outcome(h, classified(action="unknown", kind="notification")),
             ]
         )
     }
@@ -420,11 +422,11 @@ def test_scoring_splits_false_requests_from_missed_ones_by_the_action_label() ->
         return counts(rows[(group, "action_requested")])
 
     # `count - agree - unknown` of a `no` group is the messages taken for a request, of a `yes`
-    # group the requests that were missed.
-    assert field("action_label:no") == (3, 2, 0)
+    # group the requests that were missed; an `unknown` answer is neither.
+    assert field("action_label:no") == (4, 2, 1)
     assert field("action_label:yes") == (3, 1, 0)
     assert field("item_kind:newsletter,action_label:no") == (2, 1, 0)
-    assert field("item_kind:notification,action_label:no") == (1, 1, 0)
+    assert field("item_kind:notification,action_label:no") == (2, 1, 1)
     assert field("item_kind:notification,action_label:yes") == (2, 1, 0)
     assert ("item_kind:newsletter,action_label:yes", "action_requested") not in rows
     assert ("item_kind:personal,action_label:yes", "action_requested") not in rows

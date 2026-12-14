@@ -402,20 +402,26 @@ def score(outcomes: Sequence[Outcome]) -> list[Row]:
         for kind in dict.fromkeys(CONDITIONAL_FIELDS.values())
     } | dict.fromkeys(REQUEST_KINDS, list(REQUEST_FIELDS))
     for kind, kind_fields in fields_of_kind.items():
-        members = [outcome for outcome in outcomes if outcome.item.labels["item_kind"] == kind]
+        members = _of_kind(outcomes, kind)
         if members:
             rows += [_row(f"item_kind:{kind}", field, members) for field in kind_fields]
     # Agreement says nothing of which way a disagreement went. Split by the label, in a `no`
     # group what is neither agreed with nor `unknown` was taken for a request, in a `yes` group
-    # a request was missed.
+    # a request was missed. A message labelled `unknown` is in neither.
     for kind in (None, *REQUEST_KINDS):
-        of_kind = [o for o in outcomes if kind is None or o.item.labels["item_kind"] == kind]
+        of_kind = list(outcomes) if kind is None else _of_kind(outcomes, kind)
         scope = "" if kind is None else f"item_kind:{kind},"
         for answer in ("yes", "no"):
-            members = [o for o in of_kind if o.item.labels["action_requested"] == answer]
+            members = [
+                outcome for outcome in of_kind if outcome.item.labels["action_requested"] == answer
+            ]
             if members:
                 rows.append(_row(f"{scope}action_label:{answer}", "action_requested", members))
     return rows
+
+
+def _of_kind(outcomes: Sequence[Outcome], kind: str) -> list[Outcome]:
+    return [outcome for outcome in outcomes if outcome.item.labels["item_kind"] == kind]
 
 
 def _row(group: str, field: str, members: Sequence[Outcome]) -> Row:
