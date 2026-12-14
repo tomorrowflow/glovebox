@@ -54,6 +54,7 @@ GroupBy = Literal[
     "item_kind",
     "urgency",
     "classification_status",
+    "answered",
 ]
 
 OFFSET_BYTES = 4

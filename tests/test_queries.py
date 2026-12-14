@@ -290,6 +290,8 @@ async def test_items_are_grouped_with_counts_by_sender_thread_and_each_enum_fiel
             assert by_sender[2:] == sorted(by_sender[2:])
             assert await groups("read_status") == [("unread", "3"), ("read", "2"), ("unknown", "1")]
             assert await groups("source_kind") == [("fixture_mail", "6")]
+            # The fixture source delivers no outgoing messages, so nothing is known.
+            assert await groups("answered") == [("unknown", "6")]
             # "How many unread items are there per thread", and with attachments only.
             unread_per_thread = await groups("thread_handle", read_status="unread")
             assert sorted(count for _, count in unread_per_thread) == ["1", "1", "1"]
@@ -735,6 +737,7 @@ async def test_inputs_are_closed_and_there_is_no_text_or_semantic_query(
                 "limit",
                 "cursor",
             }
+            assert "answered" in tools[GROUP_TOOL].input_schema["properties"]["group_by"]["enum"]
             # Every parameter is an enum, an anchored pattern, a boolean or a bounded number.
             for tool in tools.values():
                 assert tool.input_schema["additionalProperties"] is False

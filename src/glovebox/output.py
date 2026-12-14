@@ -246,6 +246,7 @@ GROUP_KEY_TYPES: dict[str, Any] = {
     "item_kind": ItemKind,
     "urgency": Urgency,
     "classification_status": ClassificationStatus,
+    "answered": YesNoUnknown,
 }
 
 

@@ -91,20 +91,6 @@ EVENT_COLUMNS = (
     "event_handle, account_handle, start_time, end_time, all_day, busy_status, accounts.label"
 )
 EVENTS_WITH_LABELS = "events left join accounts on accounts.handle = events.account_handle"
-GROUP_COLUMNS: dict[GroupBy, str] = {
-    "sender_handle": "sender_handle",
-    "sender_label": "contact_labels.label",
-    "thread_handle": "thread_handle",
-    "read_status": "read_status",
-    "source_kind": "items.source_kind",
-    "topic": "topic",
-    "reply_needed": "reply_needed",
-    "action_requested": "action_requested",
-    "deadline": "deadline",
-    "item_kind": "item_kind",
-    "urgency": "urgency",
-    "classification_status": "classification_status",
-}
 STATUSES = get_args(ClassificationStatus)
 # How an unknown value is stored: the word itself, or for proposed times its JSON string.
 UNKNOWN_VALUES = (UNKNOWN, json.dumps(UNKNOWN))
@@ -143,6 +129,22 @@ ANSWERED = (
     " and outgoing_gaps.gap_end > items.received) then 'unknown'"
     " else 'no' end"
 )
+
+GROUP_COLUMNS: dict[GroupBy, str] = {
+    "sender_handle": "sender_handle",
+    "sender_label": "contact_labels.label",
+    "thread_handle": "thread_handle",
+    "read_status": "read_status",
+    "source_kind": "items.source_kind",
+    "topic": "topic",
+    "reply_needed": "reply_needed",
+    "action_requested": "action_requested",
+    "deadline": "deadline",
+    "item_kind": "item_kind",
+    "urgency": "urgency",
+    "classification_status": "classification_status",
+    "answered": f"({ANSWERED})",
+}
 
 # The columns of an item row that the classifier decides, with its status.
 SEMANTIC_COLUMNS = (

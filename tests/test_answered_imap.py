@@ -15,11 +15,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from mcp import Client
 
 from glovebox import imapmail
 from glovebox.credentials import Secret
 from glovebox.sources import ImapMailSource, SourceMailbox, SourceOutgoing
-from tests.client import ACCOUNTS_TOOL, COUNT_TOOL, LIST_TOOL, agent_client
+from tests.client import ACCOUNTS_TOOL, COUNT_TOOL, GROUP_TOOL, LIST_TOOL, agent_client
 from tests.conftest import GateStarter
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
 from tests.imap_standin import (
@@ -188,6 +189,62 @@ async def test_the_list_and_the_count_filter_on_answered_alike(
     assert counts == {"yes": "2", "no": "3", "unknown": "0"}
     assert listed == counts
     assert narrowed["count"] == "3"  # combined with the other filters, by AND
+
+
+async def grouped_and_counted(client: Client) -> tuple[dict[str, str], dict[str, str]]:
+    """The `answered` groups of `group_items` and the `count_items` of each value, each with
+    the values that have no item left out."""
+    grouped = await call(client, GROUP_TOOL, group_by="answered")
+    groups = {group["key"]: group["count"] for group in grouped["groups"]}
+    counts = {
+        value: (await call(client, COUNT_TOOL, answered=value))["count"]
+        for value in ("yes", "no", "unknown")
+    }
+    return groups, {value: count for value, count in counts.items() if count != "0"}
+
+
+@pytest.mark.anyio
+async def test_the_groups_of_answered_equal_the_count_of_each_value(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with imap_serving(inbox(), sent=sent()) as standin:
+        with serving_gate(start_gate, tmp_path, "imap", standin) as gate:
+            async with agent_client(gate) as client:
+                groups, counts = await grouped_and_counted(client)
+                narrowed = await call(
+                    client, GROUP_TOOL, group_by="answered", read_status="unread", limit=1
+                )
+
+    assert groups == counts == {"yes": "2", "no": "3"}
+    assert narrowed["groups"] == [{"key": "no", "count": "3"}]  # largest first, with the filters
+    assert narrowed["next_cursor"] is not None
+
+
+@pytest.mark.anyio
+async def test_a_source_without_outgoing_coverage_is_one_unknown_group(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with imap_serving(inbox()) as standin:  # no Sent folder at all
+        with serving_gate(start_gate, tmp_path, "imap", standin) as gate:
+            async with agent_client(gate) as client:
+                groups, counts = await grouped_and_counted(client)
+
+    assert groups == counts == {"unknown": "5"}
+
+
+@pytest.mark.anyio
+async def test_a_gap_in_the_outgoing_messages_shows_as_unknown_among_the_groups(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    replies = sent()
+    replies[1].internaldate = b'"not a date"'
+    with imap_serving(inbox(), sent=replies) as standin:
+        with serving_gate(start_gate, tmp_path, "imap", standin) as gate:
+            async with agent_client(gate) as client:
+                groups, counts = await grouped_and_counted(client)
+
+    assert groups == counts
+    assert set(groups) == {"yes", "unknown"}
 
 
 @pytest.mark.anyio

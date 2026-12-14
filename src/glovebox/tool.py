@@ -186,8 +186,8 @@ SPECS: dict[str, ToolSpec] = {
             "Counts the mail and messenger items of the last 30 days that match the filters, "
             "grouped by "
             "sender handle, sender label, thread handle, read status, source kind, topic, "
-            "reply needed, action requested, deadline, item kind, urgency or classification "
-            "status. Largest groups first. "
+            "reply needed, action requested, deadline, item kind, urgency, classification "
+            "status or answered. Largest groups first. "
             f"{FILTERS_TEXT} A count above 1000 is reported as 1000+. {PAGED_TEXT} {SYNC_TEXT}",
             GroupInput,
             GroupOutput,
