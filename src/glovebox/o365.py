@@ -20,19 +20,20 @@ import http.client
 import json
 import logging
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 import msal
 
-from glovebox.credentials import CredentialsError, Secret, write_credentials
+from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
 from glovebox.imapmail import KnownKeys
 from glovebox.sources import (
     BLOCKED_HTTP_STATUSES,
@@ -96,20 +97,23 @@ MAX_PAGE_BYTES = 16 * 1024 * 1024
 MAX_MESSAGES = 5_000
 # One read, its token and all its pages, ends by then whatever the servers do.
 READ_DEADLINE_SECONDS = 60
+# Held while a login is read, refreshed and written back, and for that alone: the worker reads
+# Sent Items while a read of an incoming item may be running, and both use the one login file.
+TOKEN_LOCK = threading.Lock()
 MESSAGES_PATH = "/me/mailFolders/inbox/messages"
 # The operator's Sent Items, read for `answered` and the commitments: the message's ID, the
 # conversation it is in and the minute it was sent, so a page can be long. The text, `subject`
 # and `body`, is asked for only by the read the background worker makes for it.
 SENT_PATH = "/me/mailFolders/sentitems/messages"
 SENT_FIELDS = "id,conversationId,sentDateTime"
-SENT_TEXT_FIELDS = f"{SENT_FIELDS},subject,body"
 SENT_PAGE_SIZE = 100
-# A page of bodies is as long as the inbox's, and the worker, which holds the read lock while it
-# reads, takes a backlog in pieces of this many messages, each classified before the next.
-SENT_TEXT_PAGE_SIZE = 25
+# One message, by its ID, wherever it is: the text of the Sent Items that wait is asked for one
+# at a time, so that no message that is settled is downloaded again.
+MESSAGE_PATH = "/me/messages"
+SENT_TEXT_FIELDS = "subject,body"
+# The worker takes a backlog in pieces of this many messages, each classified before the next
+# is fetched.
 SENT_TEXTS_PER_READ = 100
-# Sent times are kept to the minute: a message sent in a minute is sent by the end of it.
-SENT_MINUTE = timedelta(minutes=1)
 FIELDS = "id,conversationId,from,receivedDateTime,isRead,hasAttachments,subject,body"
 # Plain text bodies, and message IDs that stay the same when a message is moved to another
 # folder, so that its handle does too.
@@ -291,7 +295,10 @@ class O365MailSource:
 
     The operator's Sent Items come with the minute, the conversation and the ID of each, and no
     text. Only a source given `settled` (the IDs of those whose commitment is made) reads their
-    text, and then reads nothing else: the worker's read of the messages that wait.
+    text, and then reads nothing else: the worker's read of the messages that wait. It is read
+    with no lock of the gate held, so that no read of an incoming item waits for it, and what it
+    shares with the reads that do hold one is the login file, which only one source at a time
+    reads and rewrites (`TOKEN_LOCK`).
     """
 
     kind: SourceKind = "o365_mail"
@@ -300,13 +307,11 @@ class O365MailSource:
         self,
         location: str,
         credentials: Path,
-        secret: Secret,
         with_outgoing: bool = True,
         settled: KnownKeys | None = None,
     ) -> None:
         self._location = location
         self._credentials = credentials
-        self._secret = secret
         self._with_outgoing = with_outgoing
         self._settled = settled
 
@@ -314,23 +319,32 @@ class O365MailSource:
         deadline = time.monotonic() + READ_DEADLINE_SECONDS
         if graph_problem(self._location) is not None:
             raise SourceBlocked  # nothing is sent: access is not granted
+        with TOKEN_LOCK:
+            session, token = self._sign_in()
         try:
-            session = Session(Login.parse(self._secret))
+            return self._read(token, since, deadline)
+        except SourceBlocked:
+            # Graph refused a token the cache thought good: it is not handed out again.
+            with TOKEN_LOCK:
+                session.forget_access_tokens()
+                self._remember(session)
+            raise
+
+    def _sign_in(self) -> tuple[Session, str]:
+        """The session of the login as the file holds it now, which another read may just have
+        refreshed, and a token of it. Call it with `TOKEN_LOCK` held: Microsoft rotates the
+        refresh token, and two reads that refresh from the same one lose it."""
+        secret = read_credentials(self._credentials)
+        try:
+            session = Session(Login.parse(secret))
         except LoginError:
             raise SourceBlocked from None
         except Exception:
             raise SourceError from None
         try:
-            token = session.access_token()
+            return session, session.access_token()
         finally:
             self._remember(session)
-        try:
-            return self._read(token, since, deadline)
-        except SourceBlocked:
-            # Graph refused a token the cache thought good: it is not handed out again.
-            session.forget_access_tokens()
-            self._remember(session)
-            raise
 
     def _remember(self, session: Session) -> None:
         remember(self._credentials, session)
@@ -470,42 +484,38 @@ def read_sent_texts(
     """The subject and body of the newest `SENT_TEXTS_PER_READ` Sent Items of the window whose
     IDs `settled` does not name (the commitment of each of those is made), with their IDs and
     conversations. The window is listed first, three small fields a message as a read does, and
-    the text is asked for only over the span of the messages that need it, so that a message
-    that is settled is not downloaded again and a backlog is taken in pieces. No gaps are named:
-    the caller stores none of it. A read that fails after it has some of them returns those, not
-    `complete`. Raises SourceBlocked or SourceError as a Graph read does, if it has none.
+    the text of each message that needs it is then asked for by its own ID, so that no message
+    that is settled is downloaded again, whatever times lie between those that are not, and a
+    backlog is taken in pieces. No gaps are named: the caller stores none of it. A read that
+    fails after it has some of them returns those, not `complete`. Raises SourceBlocked or
+    SourceError as a Graph read does, if it has none.
     """
-    listed = [reply for reply in read_sent(base, token, since, deadline).messages if reply.key]
-    done = settled([reply.key for reply in listed if reply.key is not None])
-    wanted = [reply for reply in listed if reply.key not in done][:SENT_TEXTS_PER_READ]
-    if not wanted:
-        return SentItems([], [])
-    window = (
-        f"sentDateTime ge {utc_text(min(reply.sent for reply in wanted))}"
-        f" and sentDateTime le {utc_text(max(reply.sent for reply in wanted) + SENT_MINUTE)}"
-    )
-    keys = {reply.key for reply in wanted}
-    origin = urlsplit(base)[:2]
-    found: dict[str, SourceOutgoing] = {}
+    listed = {
+        reply.key: reply
+        for reply in read_sent(base, token, since, deadline).messages
+        if reply.key is not None
+    }
+    done = settled(list(listed))
+    wanted = [(key, reply) for key, reply in listed.items() if key not in done]
+    found: list[SourceOutgoing] = []
     complete = True
-    page: str | None = sent_url(base, SENT_TEXT_FIELDS, window, SENT_TEXT_PAGE_SIZE)
-    while page is not None:
+    for key, reply in wanted[:SENT_TEXTS_PER_READ]:
         try:
-            document = get_page(page, token, deadline)
-            messages = document.get("value")
-            if not isinstance(messages, list):
-                raise SourceError
-            page = next_page(document, origin)
+            document = get_page(message_url(base, key), token, deadline)
         except SourceError:
             if not found:
                 raise
             complete = False
             break
-        for message in messages:
-            reply = parse_graph_sent(message, with_text=True)
-            if reply is not None and reply.key is not None and reply.key in keys:
-                found.setdefault(reply.key, reply)
-    return SentItems(list(found.values()), [], complete)
+        text = graph_text_of(document)
+        found.append(replace(reply, text=text if text.strip() else None))
+    return SentItems(found, [], complete)
+
+
+def message_url(base: str, identifier: str) -> str:
+    """The address of one message by its ID (an immutable one: the ID of a message that was
+    moved is the same), with its subject and body selected."""
+    return f"{base}{MESSAGE_PATH}/{quote(identifier, safe='')}?$select={SENT_TEXT_FIELDS}"
 
 
 def parse_graph_sent(message: object, with_text: bool = False) -> SourceOutgoing | None:

@@ -90,8 +90,9 @@ MAX_MESSAGE_BYTES = 64 * 1024
 # one response is unbounded; the read state of the stored ones, this many to a command.
 BATCH_SIZE = 100
 FLAG_BATCH_SIZE = 1000
-# The most Sent messages one read of their text fetches: the worker holds the read lock while it
-# does, so a backlog is taken in pieces, each classified before the next is fetched.
+# The most Sent messages one read of their text fetches: a backlog is taken in pieces, each
+# classified before the next is fetched, so that no read is long and none holds the worker from
+# an item that has come in.
 SENT_TEXTS_PER_READ = 100
 CONNECT_TIMEOUT_SECONDS = 10
 # One read, from the name lookup to logout, is cut off after this long wherever the server stalls:

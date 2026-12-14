@@ -20,7 +20,6 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from glovebox import o365
-from glovebox.credentials import read_credentials
 from glovebox.sources import SourceGap, SourceOutgoing
 from tests.client import ACCOUNTS_TOOL, COUNT_TOOL, LIST_TOOL, agent_client
 from tests.conftest import GateStarter
@@ -239,9 +238,7 @@ async def test_sent_items_are_read_with_a_get_that_selects_three_fields(
 
 
 def adapter(microsoft: Microsoft, credentials: Path, with_outgoing: bool) -> o365.O365MailSource:
-    return o365.O365MailSource(
-        microsoft.graph, credentials, read_credentials(credentials), with_outgoing
-    )
+    return o365.O365MailSource(microsoft.graph, credentials, with_outgoing)
 
 
 def test_the_adapter_reads_no_sent_items_when_it_is_not_asked_to(

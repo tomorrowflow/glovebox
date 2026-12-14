@@ -927,7 +927,7 @@ def open_source(
         # Imported late: MSAL and its HTTP library load only for an account that needs them.
         from glovebox.o365 import O365MailSource
 
-        return O365MailSource(location, credentials, secret, with_outgoing, settled)
+        return O365MailSource(location, credentials, with_outgoing, settled)
     adapter = FIXTURE_SOURCES.get(kind)
     if adapter is None:
         raise SourceError

@@ -13,22 +13,23 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import anyio
 import pytest
 
 from glovebox import o365
-from glovebox.credentials import read_credentials
 from glovebox.sources import SourceError
 from tests.client import COMMITMENTS_TOOL, LIST_TOOL, agent_client, until_classified
 from tests.conftest import GateStarter
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
 from tests.o365 import (
     GRAPH_PATH,
+    MESSAGE_PREFIX,
     SENT_PATH,
     Microsoft,
     certificate,
+    graph_message,
     graph_sent,
     microsoft_serving,
     trust_environment,
@@ -38,7 +39,7 @@ from tests.test_classifier import Setup, digest
 from tests.test_commitments import PROMISE, asked, hostile_proposals, stored, until_made
 from tests.test_failures import account_of
 from tests.test_gate import storage_files
-from tests.test_o365 import add_account, sign_in, work_gate
+from tests.test_o365 import WORK, add_account, sign_in, work_gate
 from tests.test_queries import call
 
 DUE = "2026-01-14T16:00Z"
@@ -89,9 +90,21 @@ def sent_requests(microsoft: Microsoft) -> list[dict[str, list[str]]]:
     ]
 
 
-def text_requests(microsoft: Microsoft) -> list[dict[str, list[str]]]:
-    """The requests for Sent Items that selected a body."""
-    return [query for query in sent_requests(microsoft) if "body" in query.get("$select", [""])[0]]
+def text_requests(microsoft: Microsoft) -> list[tuple[str, dict[str, list[str]]]]:
+    """The requests for the text of one message, by its ID: the ID and the query."""
+    requests = []
+    for seen in microsoft.graph_requests():
+        parts = urlsplit(seen.path)
+        if parts.path.startswith(MESSAGE_PREFIX):
+            requests.append(
+                (unquote(parts.path.removeprefix(MESSAGE_PREFIX)), parse_qs(parts.query))
+            )
+    return requests
+
+
+def text_ids(microsoft: Microsoft) -> list[str]:
+    """The IDs of the messages whose text was asked for, in the order it was."""
+    return [identifier for identifier, _ in text_requests(microsoft)]
 
 
 @pytest.mark.anyio
@@ -134,13 +147,16 @@ async def test_the_text_is_read_with_gets_only_and_the_inbox_is_not_read_again(
             inbox_reads = len(microsoft.inbox_requests())
 
     assert {seen.method for seen in microsoft.requests if seen.path.startswith("/v1.0/")} == {"GET"}
-    (query, *_) = text_requests(microsoft)
-    assert query["$select"] == ["id,conversationId,sentDateTime,subject,body"]
+    # Each message of Sent Items is asked for by its ID, for its subject and body alone.
+    assert sorted(text_ids(microsoft)) == ["s1", "s2", "s3"]
+    assert {tuple(query["$select"]) for _, query in text_requests(microsoft)} == {("subject,body",)}
     # The inbox was read by the reads of the test and by the worker's pass over the items, and
     # by nothing that read the Sent Items for their text.
     assert inbox_reads >= 1
     assert all(
-        urlsplit(seen.path).path in (GRAPH_PATH, SENT_PATH) for seen in microsoft.graph_requests()
+        urlsplit(seen.path).path in (GRAPH_PATH, SENT_PATH)
+        or urlsplit(seen.path).path.startswith(MESSAGE_PREFIX)
+        for seen in microsoft.graph_requests()
     )
 
 
@@ -191,27 +207,29 @@ async def test_the_window_of_sent_items_is_read_once_and_a_restart_reads_none_ag
         async with agent_client(gate) as client:
             await call(client, LIST_TOOL)
             await until_made(gate.db, 3)
-            fetched = len(text_requests(microsoft))
+            fetched = len(text_ids(microsoft))
             for _ in range(3):  # reads after the pass ask for nothing more
                 await call(client, LIST_TOOL)
                 await anyio.sleep(0.1)
-            assert len(text_requests(microsoft)) == fetched
-            # A message the operator writes later is the only one the classifier is asked about.
+            assert len(text_ids(microsoft)) == fetched
+            # A message that turns up in Sent Items, dated between two that are settled, is the
+            # only one the classifier is asked about and the only one whose text is fetched.
             microsoft.sent_messages.append(
                 graph_sent(
-                    "s4", "2026-01-09T09:00:00Z", conversation="conv-more", text="I will call"
+                    "s4", "2026-01-07T09:00:00Z", conversation="conv-more", text="I will call"
                 )
             )
             await call(client, LIST_TOOL)
             await until_made(gate.db, 4)
-            before_restart = len(text_requests(microsoft))
+            before_restart = len(text_ids(microsoft))
     with work_gate(start_gate, microsoft, extra_env=setup.env()) as gate:
         async with agent_client(gate) as client:
             await call(client, LIST_TOOL)
             await anyio.sleep(0.5)
 
-    assert 0 < fetched < before_restart
-    assert len(text_requests(microsoft)) == before_restart  # no one is waiting: no text is asked
+    assert sorted(text_ids(microsoft)[:fetched]) == ["s1", "s2", "s3"]
+    assert text_ids(microsoft)[fetched:] == ["s4"]  # the one written later, and nothing again
+    assert len(text_ids(microsoft)) == before_restart  # no one is waiting: no text is asked
     outgoing = [text for direction, text in asked(setup) if direction == "out"]
     assert sorted(outgoing) == sorted(
         digest(f"{text}\n\n{text}") for text in [*WRITTEN.values(), "I will call"]
@@ -269,7 +287,7 @@ async def test_sent_items_that_fail_once_the_commitments_are_made_do_not_have_th
         async with agent_client(gate) as client:
             await call(client, LIST_TOOL)
             made = await until_made(gate.db, 3)
-            fetched = len(text_requests(microsoft))
+            fetched = len(text_ids(microsoft))
             microsoft.sent_status = 500
             await call(client, LIST_TOOL)  # a read that cannot see Sent Items
             during = stored(gate.db)
@@ -279,8 +297,40 @@ async def test_sent_items_that_fail_once_the_commitments_are_made_do_not_have_th
             after = stored(gate.db)
 
     assert during == after == made  # a failed read drops none, and the next reads none again
-    assert len(text_requests(microsoft)) == fetched
+    assert len(text_ids(microsoft)) == fetched
     assert len([direction for direction, _ in asked(setup) if direction == "out"]) == 3
+
+
+@pytest.mark.anyio
+async def test_a_read_of_incoming_mail_is_not_held_up_by_a_slow_sent_items(
+    start_gate: GateStarter, microsoft: Microsoft, signed_in: Path, tmp_path: Path
+) -> None:
+    """The worker reads the text of Sent Items with no lock of the gate held: a read that comes
+    in while Graph is slow to answer for it is answered at once, with a token of its own, and
+    sees the mail that arrived meanwhile."""
+    setup = Setup(tmp_path)
+    setup.rule("I will", PROMISE)
+    microsoft.hold_sent_text = True
+    with work_gate(start_gate, microsoft, extra_env=setup.env()) as gate:
+        async with agent_client(gate) as client:
+            await call(client, LIST_TOOL)
+            await until_classified(client)
+            assert await anyio.to_thread.run_sync(microsoft.sent_text_held.wait, 20)
+            microsoft.messages.append(
+                graph_message("a9", f"eve@{WORK}", "2026-01-09T09:00:00Z", conversation="conv-new")
+            )
+            # The tool is called as it is, not through `call`, which waits for the worker to
+            # have classified every item: the worker is with the slow service.
+            with anyio.fail_after(10):
+                answer = await client.call_tool(LIST_TOOL, {"limit": 50})
+            during = answer.structured_content
+            assert during is not None and during["error"] == "none"
+            held = not microsoft.sent_text_release.is_set()
+            microsoft.sent_text_release.set()  # Graph answers
+            rows = await until_made(gate.db, 3)
+
+    assert held and len(during["items"]) == len(inbox()) + 1
+    assert [row["status"] for row in rows] == ["classified"] * 3
 
 
 @pytest.mark.anyio
@@ -303,9 +353,8 @@ async def test_a_backlog_of_sent_items_is_read_in_pieces_each_message_once(
         rows = await until_made(gate.db, 130)
 
     assert {row["commitment"] for row in rows} == {"no"}
-    # Two reads of the text (each asks for its first page: the others are links): the newest
-    # hundred, then the thirty that are left, and no message is downloaded again for the second.
-    assert len(text_requests(microsoft)) == 2
+    # The newest hundred, then the thirty that are left: each message was asked for once.
+    assert sorted(text_ids(microsoft)) == sorted(f"s{n}" for n in range(130))
     outgoing = [text for direction, text in asked(setup) if direction == "out"]
     assert len(outgoing) == len(set(outgoing)) == 130
 
@@ -337,16 +386,15 @@ async def test_sent_items_that_stop_answering_for_the_text_leave_the_commitments
 def test_a_read_that_fails_after_some_text_returns_what_it_has(
     microsoft: Microsoft, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    microsoft.page_size = 1
     microsoft.access_tokens.add("token")
     real = o365.get_page
-    bodies = 0
+    texts = 0
 
     def get_page(url: str, token: str, deadline: float, prefer: str = o365.PREFER) -> Any:
-        nonlocal bodies
-        if "body" in url or bodies:  # the pages of the text, the later ones by their links
-            bodies += 1
-            if bodies > 2:
+        nonlocal texts
+        if o365.MESSAGE_PATH in url:
+            texts += 1
+            if texts > 2:
                 raise SourceError
         return real(url, token, deadline, prefer)
 
@@ -377,21 +425,23 @@ def test_messages_that_are_settled_are_not_returned_and_the_rest_carry_their_tex
     ]
 
 
-def test_the_text_is_asked_for_only_over_the_span_of_the_messages_that_need_it(
+def test_the_text_of_a_settled_message_is_never_asked_for_whatever_times_lie_around_it(
     microsoft: Microsoft,
 ) -> None:
+    """The settled message was sent between two that are wanted, so that a request over the span
+    of the wanted ones would have downloaded its body."""
     microsoft.access_tokens.add("token")
 
     found = o365.read_sent_texts(
-        microsoft.graph, "token", SINCE, time.monotonic() + 30, lambda keys: {"s1", "s2"}
+        microsoft.graph, "token", SINCE, time.monotonic() + 30, lambda keys: {"s2"}
     )
 
-    assert [reply.key for reply in found.messages] == ["s3"]
-    (query,) = text_requests(microsoft)
-    # The two that are settled, in the days before, are not downloaded again.
-    assert query["$filter"] == [
-        "sentDateTime ge 2026-01-08T09:00:00Z and sentDateTime le 2026-01-08T09:01:00Z"
-    ]
+    assert [reply.key for reply in found.messages] == ["s3", "s1"]
+    assert text_ids(microsoft) == ["s3", "s1"]
+    # Nor was a list asked to hand over bodies: the lists select the three small fields.
+    assert {tuple(query["$select"]) for query in sent_requests(microsoft)} == {
+        ("id,conversationId,sentDateTime",)
+    }
 
 
 def test_a_read_takes_the_newest_messages_that_need_text_and_leaves_the_rest_for_the_next(
@@ -410,9 +460,7 @@ def test_a_read_takes_the_newest_messages_that_need_text_and_leaves_the_rest_for
 def test_a_source_given_no_settled_keys_hands_over_no_text(
     microsoft: Microsoft, signed_in: Path
 ) -> None:
-    source = o365.O365MailSource(
-        microsoft.graph, signed_in, read_credentials(signed_in), with_outgoing=True
-    )
+    source = o365.O365MailSource(microsoft.graph, signed_in, with_outgoing=True)
     found = source.fetch(SINCE, NOW)
 
     assert found.outgoing is not None

@@ -22,6 +22,7 @@ from typing import Any
 import anyio
 import pytest
 
+from glovebox.access import Access
 from tests.client import COMMITMENTS_TOOL, LIST_TOOL, agent_client, until_classified
 from tests.conftest import GateStarter, RunningGate
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
@@ -404,6 +405,76 @@ async def test_a_sent_folder_the_worker_cannot_read_is_not_tried_for_each_messag
     # A few connections for the reads and the worker's looks at what waits, whose number does
     # not follow the twelve messages that wait.
     assert standin.commands.count("LOGIN") - logins <= 8
+
+
+@pytest.mark.anyio
+async def test_a_read_of_incoming_mail_is_not_held_up_by_a_slow_sent_folder(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """The worker reads the text of the Sent folder with no lock of the gate held: a read that
+    comes in while the server is slow to answer for it is answered at once, and sees the mail
+    that arrived meanwhile."""
+    setup = Setup(tmp_path)
+    setup.rule("I will", PROMISE)
+    with imap_serving(inbox(), sent=sent_mail()) as standin:
+        standin.hold_sent_text = True
+        with serving(start_gate, tmp_path, standin, setup) as gate:
+            async with agent_client(gate) as client:
+                await call(client, LIST_TOOL)
+                await until_classified(client)
+                assert await anyio.to_thread.run_sync(standin.sent_text_held.wait, 20)
+                standin.mails.append(
+                    mail(6, "Eve <eve@example.test>", "2026-01-09T09:00:00Z", subject="Hello")
+                )
+                # The tool is called as it is, not through `call`, which waits for the worker to
+                # have classified every item: the worker is with the slow server.
+                with anyio.fail_after(10):
+                    answer = await client.call_tool(LIST_TOOL, {"limit": 50})
+                during = answer.structured_content
+                assert during is not None and during["error"] == "none"
+                held = not standin.released.is_set()
+                standin.released.set()  # the server answers
+                rows = await until_made(gate.db, 3)
+
+    assert held and len(during["items"]) == len(inbox()) + 1
+    assert [row["status"] for row in rows] == ["classified"] * 3
+
+
+@pytest.mark.anyio
+async def test_what_was_read_from_a_source_the_account_has_left_is_not_stored(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """The account is pointed at another server while the first is slow to answer. The messages
+    of the second are numbered as the first's were, so that a commitment made of the text of the
+    first would be taken for the second's: it is not stored, and the second is read."""
+    setup = Setup(tmp_path)
+    setup.rule("I will", PROMISE)
+    quiet = [
+        mail(
+            FIRST_SENT_UID + n,
+            OPERATOR,
+            f"2026-01-0{5 + n}T09:00:00Z",
+            subject=f"Quiet {n}",
+            body="Nothing promised.",
+        )
+        for n in range(3)
+    ]
+    with (
+        imap_serving(inbox(), sent=sent_mail()) as slow,
+        imap_serving(inbox(), sent=quiet) as other,
+    ):
+        slow.hold_sent_text = True
+        with serving(start_gate, tmp_path, slow, setup) as gate:
+            async with agent_client(gate) as client:
+                await call(client, LIST_TOOL)
+                await until_classified(client)
+                assert await anyio.to_thread.run_sync(slow.sent_text_held.wait, 20)
+                Access(gate.db).set_source(ACCOUNT, other.url)
+                await client.call_tool(LIST_TOOL, {"limit": 50})  # reads the other server
+                slow.released.set()  # the first server answers, for an account that has left it
+                rows = await until_made(gate.db, 3)
+
+    assert {row["commitment"] for row in rows} == {"no"}
 
 
 @pytest.mark.anyio
