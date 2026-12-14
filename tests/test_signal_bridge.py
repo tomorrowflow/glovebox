@@ -29,12 +29,12 @@ from glovebox import signal_bridge
 from glovebox.formats import SKIPPED_CAP, SKIPPED_CAPPED
 from glovebox.signal_bridge import Bridge, Event, History, parse_envelope, private_directory
 from glovebox.sources import MAX_DOCUMENT_BYTES, MAX_TEXT_CHARS, parse_conversations
-from tests.client import LIST_TOOL, agent_client
+from tests.client import COUNT_TOOL, LIST_TOOL, agent_client
 from tests.conftest import GateStarter, operator
 from tests.hostile import CORPUS, assert_no_corpus, observe_gate
 from tests.test_failures import account_of
 from tests.test_gate import storage_files
-from tests.test_queries import call
+from tests.test_queries import call, call_at_once
 from tests.test_signal import CAROL, DAVE, SIGNAL, served
 
 ACCOUNT = "+15550100"
@@ -1441,6 +1441,55 @@ def test_retained_losses_alone_leave_an_answer_the_reader_accepts(tmp_path: Path
     # named whole, whatever the count.
     assert mailbox.skipped == MISSING_SHOWN
     assert LOSS_GAP in gaps_of(body)
+
+
+@pytest.mark.parametrize("operator_wrote", [False, True], ids=["no outgoing", "outgoing"])
+def test_a_loss_at_the_reader_limit_is_still_reported_and_costs_no_incoming_item(
+    tmp_path: Path, operator_wrote: bool
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, NEARLY_FULL)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES)  # the answer is exactly the limit
+    if operator_wrote:
+        sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
+    bridge.ingest(notification(sync({}, 5)))  # and now one message is lost
+
+    status, body = bridge.answer()
+
+    # Not a byte is left for a placeholder, and the incoming items win the last bytes; the loss
+    # is still said, and the answer is still one the reader accepts.
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
+    assert parse_conversations(json.loads(body)).skipped == 1
+    if not operator_wrote:
+        assert ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z") in gaps_of(body)
+
+
+@pytest.mark.anyio
+async def test_the_gate_marks_a_bridge_with_one_loss_at_the_limit_incomplete_and_answers_no_no(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        received = fill_received(bridge.history, NEARLY_FULL)
+        bridge.history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+        weigh_exactly(bridge.bridge, bridge.history, MAX_DOCUMENT_BYTES)
+        bridge.receive(sync({}, 5))  # one lost message of the operator's
+        wait_for(lambda: bridge.history.misses(bridge.clock.now) != [], "the loss")
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                listing = await call_at_once(client, LIST_TOOL)
+                everything = await call_at_once(client, COUNT_TOOL)
+                unknown = await call_at_once(client, COUNT_TOOL, answered="unknown")
+
+    account = account_of(listing)
+    assert (account["status"], account["skipped_items"]) == ("incomplete", "1")
+    # Every incoming item, the padded one too, and the loss is a gap over all of them: none is
+    # `no`.
+    assert everything["count"] == str(len(received) + 1) == unknown["count"]
 
 
 @pytest.mark.anyio
