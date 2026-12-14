@@ -1120,9 +1120,10 @@ def failing_once(history: History, monkeypatch: pytest.MonkeyPatch) -> list[str]
 
 
 def missing_messages(body: bytes) -> int:
-    """How many empty objects the document carries, which the gate counts as missing."""
+    """How many missing-message placeholders the document carries, which the gate counts as
+    missing."""
     messages = [m for c in json.loads(body)["conversations"] for m in c["messages"]]
-    return messages.count({})
+    return messages.count(signal_bridge.MISSING_MESSAGE)
 
 
 def test_a_failed_history_write_costs_that_message_only_and_is_reported_missing(
@@ -1195,18 +1196,20 @@ def test_a_bridge_that_is_listening_has_no_gap_at_the_end_whatever_the_clock_doe
 
 
 def test_a_message_of_the_operator_that_cannot_be_placed_is_lost_and_puts_the_window_in_doubt(
-    tmp_path: Path,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     clock = Clock()
     bridge = probed_bridge(tmp_path, clock=clock)
     answer_probe(bridge, result=[])
     bridge.heartbeat()
 
-    bridge.ingest(notification(sync({}, 5)))  # to nobody it can name
+    bridge.ingest(notification(sync({}, 5, message="secret words")))  # to nobody it can name
     status, body = bridge.answer()
 
     assert status == 200 and missing_messages(body) == 1
     assert gaps_of(body)[-1] == ("2025-12-11T12:00:00Z", "2026-01-10T12:00:00Z")
+    logged = capsys.readouterr().err
+    assert "could not place" in logged and "secret words" not in logged
 
 
 def test_a_message_that_was_lost_is_remembered_across_a_restart(
@@ -1229,6 +1232,51 @@ def test_a_message_that_was_lost_is_remembered_across_a_restart(
     status, body = restarted.answer()
 
     assert status == 200 and gaps_of(body)[-1][1] == "2026-01-10T12:00:00Z"
+
+
+def test_the_history_summary_is_counts_and_times_and_holds_no_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    add(history, "in-1", now - timedelta(days=3), text="received secret", conversation="dm:+1555")
+    sent(history, "out-1", now - timedelta(days=2), text="sent secret", conversation="dm:+1555")
+    history.cover(now - timedelta(days=1), now - timedelta(hours=1))
+    history.note_miss(now - timedelta(hours=5))
+
+    printed = signal_bridge.history_summary(tmp_path / "data" / "history.db", now)
+
+    assert printed[:4] == [
+        f"received messages kept: 1, from {_minute_of(now - timedelta(days=3))}"
+        f" to {_minute_of(now - timedelta(days=3))}",
+        f"sent messages kept: 1, from {_minute_of(now - timedelta(days=2))}"
+        f" to {_minute_of(now - timedelta(days=2))}",
+        f"lost messages: 1, from {_minute_of(now - timedelta(hours=5))}"
+        f" to {_minute_of(now - timedelta(hours=5))}",
+        "coverage spans: 1, listening 1380 minutes of the window's 43200",
+    ]
+    assert "gaps the document names: 2" in printed
+    assert (
+        printed[-1]
+        == f"all before {_minute_of(now - timedelta(hours=5))} is in doubt for the newest loss"
+    )
+    assert signal_bridge.main(["--data-dir", str(tmp_path / "data"), "stats"]) == 0
+    shown = capsys.readouterr().out
+    assert "received messages kept: 1" in shown
+    assert not any(word in shown + "\n".join(printed) for word in ("secret", "+1555", "dm:"))
+
+
+def _minute_of(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:00Z")
+
+
+def test_the_history_summary_of_a_directory_with_no_history_fails_cleanly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status = signal_bridge.main(["--data-dir", str(tmp_path / "data"), "stats"])
+
+    assert status == 1 and "no readable history" in capsys.readouterr().err
+    assert not (tmp_path / "data" / "history.db").exists()
 
 
 def test_a_message_of_the_operator_that_did_not_fit_the_document_puts_what_came_before_in_doubt(
@@ -1286,7 +1334,12 @@ def test_an_answer_that_the_received_messages_alone_fill_says_nothing_of_the_ope
 
 def served_ids(body: bytes) -> tuple[list[str], list[str]]:
     """The ids of the received messages and of the operator's own in an answer, as listed."""
-    messages = [m for c in json.loads(body)["conversations"] for m in c["messages"] if m]
+    messages = [
+        m
+        for c in json.loads(body)["conversations"]
+        for m in c["messages"]
+        if m != signal_bridge.MISSING_MESSAGE
+    ]
     return (
         [m["id"] for m in messages if not m.get("from_me")],
         [m["id"] for m in messages if m.get("from_me")],

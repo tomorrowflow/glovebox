@@ -12,6 +12,7 @@ message, reaction, receipt or deletion and changes nothing on Signal's side.
 
     python -m glovebox.signal_bridge link --device-name Glovebox   # operator, once: pairing
     python -m glovebox.signal_bridge serve --account +49... --token-file FILE
+    python -m glovebox.signal_bridge stats   # operator: counts and times of the history, no text
 
 Everything signal-cli reports is read through `parse_envelope`, which takes the sender, the
 group, the text and whether there are attachments, and nothing else: names, quotes, previews,
@@ -30,6 +31,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -48,8 +50,8 @@ from glovebox.sources import (
 
 WINDOW: Final = timedelta(days=30)
 # What the received messages of one answer may weigh: the gate refuses a document over
-# `MAX_DOCUMENT_BYTES`, wrappers and all. Messages beyond it are sent as empty objects, which the
-# gate counts as missing (`incomplete`). The operator's own messages never displace a received
+# `MAX_DOCUMENT_BYTES`, wrappers and all. Messages beyond it are sent as `MISSING_MESSAGE`, which
+# the gate counts as missing (`incomplete`). The operator's own messages never displace a received
 # one: they get what the received messages leave of the whole document.
 DOCUMENT_BUDGET: Final = 3 * 1024 * 1024
 DEFAULT_PORT: Final = 9205
@@ -73,6 +75,11 @@ CATCH_UP: Final = timedelta(minutes=10)
 # The most gaps the document names; a bridge that flaps more often than that says that
 # everything before the newest ones is one gap.
 MAX_GAPS: Final = 50
+# A message the bridge could not serve, as the document says it: the gate counts it as missing
+# (`incomplete`). It names a sender because the gate takes a message that names none for one of
+# the operator's and puts the whole window in doubt, however long ago it was lost; which of the
+# operator's messages may be missing is what `outgoing_gaps` says, to the minute.
+MISSING_MESSAGE: Final = {"from": "missing"}
 # What signal-cli says, in lower case, when the account is no longer a linked device.
 SESSION_LOST_MARKERS: Final = (
     "not registered",
@@ -345,23 +352,10 @@ class History:
         what was written around then cannot be told from what was not). At most MAX_GAPS: the
         older ones are one gap from the start of the window."""
         moment = int(now.timestamp())
-        now = datetime.fromtimestamp(moment, UTC)  # coverage is noted in whole seconds
-        start = now - WINDOW
         with self._lock:
             self._prune(moment)
             spans = self._db.execute("select start, end from coverage order by start").fetchall()
-        gaps: list[tuple[datetime, datetime]] = []
-        cursor = start
-        for first, last in spans:
-            begins = datetime.fromtimestamp(first, UTC)
-            if begins > cursor:
-                gaps.append((cursor, min(begins + CATCH_UP, now)))
-            cursor = max(cursor, datetime.fromtimestamp(last, UTC))
-        if cursor < now:
-            gaps.append((cursor, now))
-        if len(gaps) > MAX_GAPS:
-            gaps = [(start, gaps[-MAX_GAPS][1]), *gaps[-MAX_GAPS + 1 :]]
-        return gaps
+        return gaps_between(spans, moment)
 
     def _prune(self, moment: int) -> None:
         cutoff = moment - int(WINDOW.total_seconds())
@@ -371,6 +365,66 @@ class History:
         self._db.execute("delete from sent where expires <= ? or sent < ?", (moment, cutoff))
         self._db.execute("delete from coverage where end < ?", (cutoff,))
         self._db.execute("delete from missed where at < ?", (cutoff,))
+
+
+def gaps_between(spans: Sequence[tuple[int, int]], moment: int) -> list[tuple[datetime, datetime]]:
+    """The gaps of the window ending at `moment` (epoch seconds) that the covered `spans`, oldest
+    first, leave: what `History.gaps` says."""
+    now = datetime.fromtimestamp(moment, UTC)  # coverage is noted in whole seconds
+    start = now - WINDOW
+    gaps: list[tuple[datetime, datetime]] = []
+    cursor = start
+    for first, last in spans:
+        begins = datetime.fromtimestamp(first, UTC)
+        if begins > cursor:
+            gaps.append((cursor, min(begins + CATCH_UP, now)))
+        cursor = max(cursor, datetime.fromtimestamp(last, UTC))
+    if cursor < now:
+        gaps.append((cursor, now))
+    if len(gaps) > MAX_GAPS:
+        gaps = [(start, gaps[-MAX_GAPS][1]), *gaps[-MAX_GAPS + 1 :]]
+    return gaps
+
+
+def history_summary(path: Path, now: datetime) -> list[str]:
+    """What `history.db` holds, as counts and times to the minute and nothing else: no key, text,
+    conversation or sender. It is opened read-only, so the bridge may be running. For the operator
+    to see whether the gate's `answered: unknown` is a coverage gap, a lost message or a table
+    that nothing has filled."""
+    moment = int(now.timestamp())
+    cutoff = moment - int(WINDOW.total_seconds())
+
+    def window_of(table: str, column: str) -> str:
+        count, first, last = db.execute(
+            f"select count(*), min({column}), max({column}) from {table} where {column} >= ?",
+            (cutoff,),
+        ).fetchone()
+        return f"{count}" + (f", from {_minute(first)} to {_minute(last)}" if count else "")
+
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    with closing(db):
+        spans = db.execute(
+            "select start, end from coverage where end >= ? order by start", (cutoff,)
+        ).fetchall()
+        (newest_loss,) = db.execute(
+            "select max(at) from missed where at >= ?", (cutoff,)
+        ).fetchone()
+        lines = [
+            f"received messages kept: {window_of('messages', 'received')}",
+            f"sent messages kept: {window_of('sent', 'sent')}",
+            f"lost messages: {window_of('missed', 'at')}",
+        ]
+    listening = sum(end - start for start, end in spans) // 60
+    lines.append(
+        f"coverage spans: {len(spans)}, listening {listening} minutes"
+        f" of the window's {WINDOW // timedelta(minutes=1)}"
+    )
+    gaps = gaps_between(spans, moment)
+    lines.append(f"gaps the document names: {len(gaps)}")
+    lines.extend(f"  gap from {_spell(start)} to {_spell(end)}" for start, end in gaps[-5:])
+    if newest_loss is not None:
+        lines.append(f"all before {_minute(newest_loss)} is in doubt for the newest loss")
+    return lines
 
 
 def _spell(moment: datetime) -> str:
@@ -498,6 +552,7 @@ class Bridge:
                 event = parse_envelope(notification.get("params"))
                 if event is not None and event.action == "unreadable":
                     # A message of the operator's that cannot be placed is as good as lost.
+                    print("signal bridge: dropped a message it could not place", file=sys.stderr)
                     self._missed_messages(add=True)
                 elif event is not None:
                     self._history.apply(event, self._clock())
@@ -610,7 +665,7 @@ class Bridge:
             ]
             missing = missed + (1 if omitted else 0)
             if missing:
-                listed.append({"id": "missing", "messages": [{}] * missing})
+                listed.append({"id": "missing", "messages": [dict(MISSING_MESSAGE)] * missing})
             document: dict[str, object] = {"account": self.account, "conversations": listed}
             if own_kept is not None:
                 unsure_until = last_miss
@@ -797,6 +852,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT)
+    commands.add_parser("stats", help="print counts and times of the history, never text")
     return parser
 
 
@@ -804,6 +860,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     data_dir = private_directory(args.data_dir.expanduser())
     config_dir = private_directory(data_dir / "signal-cli")
+    if args.command == "stats":
+        try:
+            print("\n".join(history_summary(data_dir / "history.db", datetime.now(UTC))))
+        except sqlite3.Error:
+            print(
+                "signal bridge: there is no readable history in the data directory", file=sys.stderr
+            )
+            return 1
+        return 0
     if args.command == "link":
         # signal-cli prints the link (`sgnl://linkdevice?...`) for the phone to scan; render
         # it with any QR tool. Nothing here is read or kept.
