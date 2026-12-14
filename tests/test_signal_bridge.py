@@ -1357,22 +1357,16 @@ def test_an_answer_that_the_received_messages_alone_fill_says_nothing_of_the_ope
 
 
 RETAINED_LOSSES = 200_000
-# What the document may say of lost messages: no more placeholders than this, whatever is kept.
-MISSING_SHOWN = 1000
+MISSING_SHOWN = signal_bridge.MAX_MISSING_SHOWN
 
 
-def retain_losses(history: History, count: int) -> None:
-    """`count` lost messages in the history file, as a bridge that lost that many in 30 days
-    holds them (a bridge that is started afterwards reads them back)."""
+def retain_losses(data: Path, count: int) -> None:
+    """`count` lost messages in the history file of the data directory, as a bridge that lost
+    that many in 30 days holds them (a bridge that is started afterwards reads them back)."""
     when = int((NOW - timedelta(hours=1)).timestamp())
-    with closing(sqlite3.connect(history_path(history))) as database:
+    with closing(sqlite3.connect(data / "history.db")) as database:
         database.executemany("insert into missed values (?)", [(when,)] * count)
         database.commit()
-
-
-def history_path(history: History) -> Path:
-    (_, _, path), *_ = history._db.execute("pragma database_list").fetchall()
-    return Path(path)
 
 
 def fill_received(history: History, count: int) -> list[str]:
@@ -1401,7 +1395,7 @@ def weigh_exactly(bridge: Bridge, history: History, target: int) -> None:
 
 def test_retained_losses_alone_leave_an_answer_the_reader_accepts(tmp_path: Path) -> None:
     history = History(private_directory(tmp_path / "data") / "history.db")
-    retain_losses(history, RETAINED_LOSSES)
+    retain_losses(tmp_path / "data", RETAINED_LOSSES)
     bridge = probed_bridge(tmp_path, history)
     answer_probe(bridge, result=[])
 
@@ -1419,7 +1413,8 @@ def test_retained_losses_alone_leave_an_answer_the_reader_accepts(tmp_path: Path
 async def test_the_gate_reads_a_bridge_that_holds_200000_losses_as_incomplete_not_stale(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
-    retain_losses(History(private_directory(tmp_path / "data") / "history.db"), RETAINED_LOSSES)
+    History(private_directory(tmp_path / "data") / "history.db")
+    retain_losses(tmp_path / "data", RETAINED_LOSSES)
     with running_bridge(tmp_path) as bridge:
         add_account(tmp_path, bridge.url)
         bridge.receive(message(DAVE, 1, "hello"))
@@ -1438,7 +1433,7 @@ async def test_the_gate_reads_a_bridge_that_holds_200000_losses_as_incomplete_no
 def test_losses_never_cost_a_received_message_its_place_in_the_answer(tmp_path: Path) -> None:
     history = History(private_directory(tmp_path / "data") / "history.db")
     received = fill_received(history, 185)  # most of the received messages' budget
-    retain_losses(history, RETAINED_LOSSES)
+    retain_losses(tmp_path / "data", RETAINED_LOSSES)
     history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
     bridge = probed_bridge(tmp_path, history)
     answer_probe(bridge, result=[])
@@ -1457,7 +1452,7 @@ def test_at_the_reader_limit_the_losses_stay_bounded_and_the_operators_messages_
 ) -> None:
     history = History(private_directory(tmp_path / "data") / "history.db")
     received = fill_received(history, 185)
-    retain_losses(history, RETAINED_LOSSES)
+    retain_losses(tmp_path / "data", RETAINED_LOSSES)
     history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
     bridge = probed_bridge(tmp_path, history)
     answer_probe(bridge, result=[])
