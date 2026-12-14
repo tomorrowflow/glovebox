@@ -1427,6 +1427,141 @@ def test_the_answer_that_says_nothing_of_the_operators_messages_fits_the_limit_t
     assert missing_messages(body) == missing_messages(alone)
 
 
+RETAINED_LOSSES = 200_000
+# What the document may say of lost messages: no more placeholders than this, whatever is kept.
+MISSING_SHOWN = 1000
+
+
+def retain_losses(history: History, count: int) -> None:
+    """`count` lost messages in the history file, as a bridge that lost that many in 30 days
+    holds them (a bridge that is started afterwards reads them back)."""
+    when = int((NOW - timedelta(hours=1)).timestamp())
+    with closing(sqlite3.connect(history_path(history))) as database:
+        database.executemany("insert into missed values (?)", [(when,)] * count)
+        database.commit()
+
+
+def history_path(history: History) -> Path:
+    (_, _, path), *_ = history._db.execute("pragma database_list").fetchall()
+    return Path(path)
+
+
+def fill_received(history: History, count: int) -> list[str]:
+    """`count` received messages of the longest text, one conversation, as many as the received
+    messages' budget holds with room to spare. Returns their ids."""
+    for index in range(count):
+        text = f"{index:04d}".ljust(MAX_TEXT_CHARS, "r")
+        add(history, f"in-{index}", NOW - timedelta(hours=2, minutes=index), text=text)
+    return [f"in-{index}" for index in range(count)]
+
+
+def weigh_exactly(bridge: Bridge, history: History, target: int) -> None:
+    """Add one small received message, in a conversation whose long name makes up the difference,
+    so that the answer weighs exactly `target` bytes."""
+
+    def add_padded(length: int) -> None:
+        add(history, "pad", NOW - timedelta(days=1), text="p", conversation="dm:" + "p" * length)
+
+    before = len(bridge.answer()[1])
+    add_padded(1)
+    unit = len(bridge.answer()[1]) - before - 1  # what the rest of that message weighs
+    history.apply(Event("delete", "pad"), NOW)
+    add_padded(target - before - unit)
+    assert len(bridge.answer()[1]) == target
+
+
+def test_retained_losses_alone_leave_an_answer_the_reader_accepts(tmp_path: Path) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    retain_losses(history, RETAINED_LOSSES)
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    mailbox = parse_conversations(json.loads(body))
+    # Losses are counted up to what the document may say, and the gap to the newest of them is
+    # named whole, whatever the count.
+    assert mailbox.skipped == MISSING_SHOWN
+    assert ("2025-12-11T12:00:00Z", "2026-01-10T11:00:00Z") in gaps_of(body)
+
+
+@pytest.mark.anyio
+async def test_the_gate_reads_a_bridge_that_holds_200000_losses_as_incomplete_not_stale(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    retain_losses(History(private_directory(tmp_path / "data") / "history.db"), RETAINED_LOSSES)
+    with running_bridge(tmp_path) as bridge:
+        add_account(tmp_path, bridge.url)
+        bridge.receive(message(DAVE, 1, "hello"))
+        wait_for(lambda: bridge.count() == 1, "a message")
+        with start_gate(accounts={"chat": bridge.url}, kinds={"chat": SIGNAL}) as gate:
+            async with agent_client(gate) as client:
+                listing = await call(client, LIST_TOOL)
+
+    assert len(served(listing)) == 1
+    account = account_of(listing)
+    assert (account["status"], account["skipped_items"]) == ("incomplete", str(MISSING_SHOWN))
+
+
+def test_losses_never_cost_a_received_message_its_place_in_the_answer(tmp_path: Path) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, 185)  # most of the received messages' budget
+    retain_losses(history, RETAINED_LOSSES)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    assert sorted(served_ids(body)[0]) == sorted(received)
+    assert missing_messages(body) == MISSING_SHOWN
+    assert parse_conversations(json.loads(body)).outgoing == []
+    assert ("2025-12-11T12:00:00Z", "2026-01-10T11:00:00Z") in gaps_of(body)
+
+
+def test_at_the_reader_limit_the_losses_stay_bounded_and_the_operators_messages_make_way(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, 185)
+    retain_losses(history, RETAINED_LOSSES)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES)
+    sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
+    assert served_ids(body)[1] == []
+    assert missing_messages(body) == MISSING_SHOWN
+
+
+def test_with_no_room_for_the_note_the_answer_says_nothing_of_the_operators_messages(
+    tmp_path: Path,
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, 185)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    for index in range(5):  # fewer lost messages than the document may name
+        bridge.ingest(notification(sync({}, 5 + index)))
+    weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES - 5)
+    sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
+
+    status, body = bridge.answer()
+
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    assert parse_conversations(json.loads(body)).outgoing is None
+    assert sorted(served_ids(body)[0]) == sorted([*received, "pad"])
+    assert missing_messages(body) == 5
+
+
 def served_ids(body: bytes) -> tuple[list[str], list[str]]:
     """The ids of the received messages and of the operator's own in an answer, as listed."""
     messages = [
