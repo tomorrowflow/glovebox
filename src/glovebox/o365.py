@@ -430,15 +430,6 @@ class SentItems:
     complete: bool = True
 
 
-def sent_url(base: str, fields: str, window: str, page_size: int) -> str:
-    """The first page of Sent Items newest first, with `fields` selected, for the messages sent
-    in `window` (a `$filter` on `sentDateTime`)."""
-    return (
-        f"{base}{SENT_PATH}?$select={fields}&$filter={quote(window)}"
-        f"&$orderby={quote('sentDateTime desc')}&$top={page_size}"
-    )
-
-
 def read_sent(base: str, token: str, since: datetime, deadline: float) -> SentItems:
     """Sent Items from `since` on, newest first: for each message its ID, the conversation it is
     in and the minute it was sent, which are the only fields selected (never a body, a subject
@@ -449,7 +440,11 @@ def read_sent(base: str, token: str, since: datetime, deadline: float) -> SentIt
     it puts the whole window in doubt; more messages than `MAX_MESSAGES` leave the window before
     the oldest one kept in doubt. Raises SourceBlocked or SourceError as a Graph read does.
     """
-    first = sent_url(base, SENT_FIELDS, f"sentDateTime ge {utc_text(since)}", SENT_PAGE_SIZE)
+    first = (
+        f"{base}{SENT_PATH}?$select={SENT_FIELDS}"
+        f"&$filter={quote('sentDateTime ge ' + utc_text(since))}"
+        f"&$orderby={quote('sentDateTime desc')}&$top={SENT_PAGE_SIZE}"
+    )
     origin = urlsplit(base)[:2]
     found: dict[SourceOutgoing, None] = {}
     unplaced = False
@@ -518,10 +513,9 @@ def message_url(base: str, identifier: str) -> str:
     return f"{base}{MESSAGE_PATH}/{quote(identifier, safe='')}?$select={SENT_TEXT_FIELDS}"
 
 
-def parse_graph_sent(message: object, with_text: bool = False) -> SourceOutgoing | None:
+def parse_graph_sent(message: object) -> SourceOutgoing | None:
     """One Sent Items message as an outgoing message, or None if it has no conversation or time
-    that can be read. A message with no ID has no key, and no commitment waits for it. The text
-    is the subject and the body, read only `with_text`: None if there is none."""
+    that can be read. A message with no ID has no key, and no commitment waits for it."""
     if not isinstance(message, Mapping):
         return None
     conversation = message.get("conversationId")
@@ -529,12 +523,10 @@ def parse_graph_sent(message: object, with_text: bool = False) -> SourceOutgoing
     if not isinstance(conversation, str) or not conversation or sent is None:
         return None
     identifier = message.get("id")
-    text = graph_text_of(message) if with_text else ""
     return SourceOutgoing(
         conversation,
         sent,
-        text if text.strip() else None,
-        identifier if isinstance(identifier, str) and identifier else None,
+        key=identifier if isinstance(identifier, str) and identifier else None,
     )
 
 
