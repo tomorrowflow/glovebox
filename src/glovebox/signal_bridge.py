@@ -665,7 +665,7 @@ class Bridge:
             ]
             missing = missed + (1 if omitted else 0)
             if missing:
-                listed.append({"id": "missing", "messages": [dict(MISSING_MESSAGE)] * missing})
+                listed.append({"id": "missing", "messages": [MISSING_MESSAGE] * missing})
             document: dict[str, object] = {"account": self.account, "conversations": listed}
             if own_kept is not None:
                 unsure_until = last_miss
