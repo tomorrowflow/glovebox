@@ -470,8 +470,8 @@ def test_a_short_item_fits_whole_in_what_the_names_leave() -> None:
 
 
 def test_long_topic_names_still_leave_room_for_a_hundred_characters_of_the_item() -> None:
-    # The gate's own questions are part of what the names leave room for: a longer question
-    # than this leaves the 32 topics of the configuration's longest usual names no room at all.
+    # The questions' own wording is part of what the names leave room for: a longer action
+    # question left no room for any item with these 32 topics.
     topics = described_topics(32, description_chars=0, name="N" * 60)
     item = "x" * 100
     with deciding(TOPIC0, context=2048, chars_per_token=STRICT) as server:
