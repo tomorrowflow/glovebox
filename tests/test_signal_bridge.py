@@ -1271,21 +1271,26 @@ def _minute_of(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:00Z")
 
 
+@pytest.mark.parametrize(
+    ("start", "end", "spans", "minutes"),
+    [
+        (timedelta(days=-45), timedelta(hours=-1), 1, 43140),  # crosses the start of the window
+        (timedelta(days=-50), timedelta(days=-40), 0, 0),  # before it
+        (timedelta(hours=-2), timedelta(hours=3), 1, 120),  # runs on past now
+    ],
+    ids=["crossing the start", "before the window", "past now"],
+)
 def test_the_history_summary_counts_only_the_part_of_a_span_inside_the_window(
-    tmp_path: Path,
+    tmp_path: Path, start: timedelta, end: timedelta, spans: int, minutes: int
 ) -> None:
     now = datetime.now(UTC).replace(second=0, microsecond=0)
     history = History(private_directory(tmp_path / "data") / "history.db")
-    # Listening from 45 days ago to an hour ago: 30 days less that hour are in the window.
-    history.cover(now - timedelta(days=45), now - timedelta(hours=1))
+    history.cover(now + start, now + end)
 
     printed = signal_bridge.history_summary(tmp_path / "data" / "history.db", now)
 
-    window_minutes = signal_bridge.WINDOW // timedelta(minutes=1)
-    assert (
-        f"coverage spans: 1, listening {window_minutes - 60} minutes of the window's "
-        in (printed[3])
-    )
+    # The window is 30 days, 43,200 minutes, and no span can make more of it than that.
+    assert f"coverage spans: {spans}, listening {minutes} minutes of the window's 43200" in printed
 
 
 def test_the_history_summary_of_a_directory_with_no_history_fails_cleanly(
@@ -1356,10 +1361,12 @@ LOSSES = 3
 def at_the_old_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Bridge, History, bytes, int]:
-    """A bridge that has five received messages and lost `LOSSES` of the operator's, with the
-    limits set to what its answer weighed when a lost message was an empty object: the received
-    messages exactly fill their budget and the answer exactly fits the gate's limit. Returns the
-    bridge, its history, the answer as it is now and that limit."""
+    """A bridge with five received messages, of which the budget of the received messages holds
+    three with 60 bytes to spare, and `LOSSES` lost messages of the operator's. The gate's limit
+    is what its answer weighs when a lost message is an empty object, as it was, plus those 60
+    bytes: the received messages and the rest of the answer have the room they had, so the
+    answer must fit now that each placeholder is longer. Returns the bridge, its history, the
+    answer with every received message (before the budget is set) and that limit."""
     history = History(private_directory(tmp_path / "data") / "history.db")
     bridge = probed_bridge(tmp_path, history)
     answer_probe(bridge, result=[])
@@ -1369,16 +1376,17 @@ def at_the_old_limit(
     for index in range(LOSSES):
         bridge.ingest(notification(sync({}, 5 + index)))
     everything = bridge.answer()[1]
-    received = [
-        message
+    sizes = [
+        len(json.dumps(message))
         for conversation in json.loads(everything)["conversations"]
         for message in conversation["messages"]
         if "from" in message and message != signal_bridge.MISSING_MESSAGE
     ]
-    limit = len(everything) - LOSSES * (
-        len(json.dumps(signal_bridge.MISSING_MESSAGE)) - len(json.dumps({}))
-    )
-    monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", sum(len(json.dumps(m)) for m in received))
+    monkeypatch.setattr(signal_bridge, "DOCUMENT_BUDGET", 3 * sizes[0] + 60)
+    with monkeypatch.context() as before:
+        before.setattr(signal_bridge, "MISSING_MESSAGE", {})
+        before.setattr(signal_bridge, "MISSING_EXTRA_BYTES", 0)
+        limit = len(bridge.answer()[1]) + 60
     monkeypatch.setattr(signal_bridge, "MAX_DOCUMENT_BYTES", limit)
     return bridge, history, everything, limit
 
@@ -1394,7 +1402,7 @@ def test_the_placeholders_of_lost_messages_weigh_in_the_budget_of_the_received_o
     # What is kept is the newest. No lost message is forgotten, and what was dropped to make room
     # is missing too; the gaps, the one up to the newest loss among them, are as they were.
     kept = served_ids(body)[0]
-    assert sorted(kept) == [f"in-{index}" for index in range(len(kept))] and len(kept) < 5
+    assert sorted(kept) == [f"in-{index}" for index in range(len(kept))] and 0 < len(kept) < 5
     assert missing_messages(body) == LOSSES + 5 - len(kept)
     assert gaps_of(body) == gaps_of(everything)
     assert parse_conversations(json.loads(body)).outgoing == []

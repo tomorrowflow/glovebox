@@ -451,18 +451,20 @@ def _minute(epoch_seconds: int) -> str:
 Entry = tuple[int, str, dict[str, object]]  # received (epoch seconds), conversation, message
 
 
-def _fit(entries: Sequence[Entry], budget: int) -> tuple[list[Entry], list[Entry]]:
+def _fit(
+    entries: Sequence[Entry], budget: int, drop_cost: int = 0
+) -> tuple[list[Entry], list[Entry]]:
     """Of `entries`, which must be newest first, those that fit in `budget` bytes of JSON, and the
     rest: once one does not fit, no older one is kept either, so that what is dropped is a span
-    ending in the past."""
+    ending in the past. A dropped one costs `drop_cost` bytes more, which is what the
+    placeholder that stands for it adds; an entry weighs more than that, so what is kept never
+    grows with what is dropped."""
     spent = 0
-    kept: list[Entry] = []
     for index, entry in enumerate(entries):
         spent += len(json.dumps(entry[2]))
-        if spent > budget:
-            return kept, list(entries[index:])
-        kept.append(entry)
-    return kept, []
+        if spent + drop_cost * (len(entries) - index - 1) > budget:
+            return list(entries[:index]), list(entries[index:])
+    return list(entries), []
 
 
 class Bridge:
@@ -653,10 +655,12 @@ class Bridge:
                 if text:
                     outgoing["text"] = text
                 own_entries.append((received, conversation, outgoing))
-        lost = self._missed_messages()
-        kept, dropped = _fit(received_entries, DOCUMENT_BUDGET - MISSING_EXTRA_BYTES * lost)
+        losses = self._missed_messages()
+        kept, dropped = _fit(
+            received_entries, DOCUMENT_BUDGET - MISSING_EXTRA_BYTES * losses, MISSING_EXTRA_BYTES
+        )
         gaps = self._history.gaps(now)
-        missed = lost + len(dropped)
+        missed = losses + len(dropped)
         last_miss = self._last_miss()
 
         def render(own_kept: int | None) -> bytes:
