@@ -211,13 +211,18 @@ async def test_the_groups_of_answered_equal_the_count_of_each_value(
         with serving_gate(start_gate, tmp_path, "imap", standin) as gate:
             async with agent_client(gate) as client:
                 groups, counts = await grouped_and_counted(client)
-                narrowed = await call(
-                    client, GROUP_TOOL, group_by="answered", read_status="unread", limit=1
+                first = await call(client, GROUP_TOOL, group_by="answered", limit=1)
+                second = await call(
+                    client,
+                    GROUP_TOOL,
+                    group_by="answered",
+                    limit=1,
+                    cursor=first["next_cursor"],
                 )
 
     assert groups == counts == {"yes": "2", "no": "3"}
-    assert narrowed["groups"] == [{"key": "no", "count": "3"}]  # largest first, with the filters
-    assert narrowed["next_cursor"] is not None
+    assert first["groups"] == [{"key": "no", "count": "3"}]  # largest first
+    assert second["groups"] == [{"key": "yes", "count": "2"}]
 
 
 @pytest.mark.anyio
