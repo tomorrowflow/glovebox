@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 
 from glovebox import signal_bridge
-from glovebox.formats import SKIPPED_CAPPED
+from glovebox.formats import SKIPPED_CAP, SKIPPED_CAPPED
 from glovebox.signal_bridge import Bridge, Event, History, parse_envelope, private_directory
 from glovebox.sources import MAX_DOCUMENT_BYTES, MAX_TEXT_CHARS, parse_conversations
 from tests.client import LIST_TOOL, agent_client
@@ -1395,6 +1395,35 @@ def weigh_exactly(bridge: Bridge, history: History, target: int) -> None:
     history.apply(Event("delete", "pad"), NOW)
     add_padded(target - before - unit)
     assert len(bridge.answer()[1]) == target
+
+
+@pytest.mark.parametrize("operator_wrote", [False, True], ids=["no outgoing", "outgoing"])
+def test_a_snapshot_that_fitted_the_reader_with_the_old_markers_still_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operator_wrote: bool
+) -> None:
+    history = History(private_directory(tmp_path / "data") / "history.db")
+    received = fill_received(history, NEARLY_FULL)
+    retain_losses(tmp_path / "data", MISSING_SHOWN)
+    history.cover(NOW - timedelta(days=2), NOW + timedelta(hours=1))
+    bridge = probed_bridge(tmp_path, history)
+    answer_probe(bridge, result=[])
+    with monkeypatch.context() as before:
+        before.setattr(signal_bridge, "MISSING_MESSAGE", {})  # how a lost message was marked
+        weigh_exactly(bridge, history, MAX_DOCUMENT_BYTES - 100)  # wrappers and all
+        old = bridge.answer()[1]
+    if operator_wrote:
+        sent(history, "out", NOW - timedelta(hours=1), conversation="dm:x", text="I will do it")
+
+    status, body = bridge.answer()
+
+    # The old answer was 100 bytes under the limit, and its 1000 markers weighed 17,000 bytes
+    # less than the new ones: the new answer makes room for them in the markers, never in the
+    # incoming items, and keeps every gap.
+    assert len(old) == MAX_DOCUMENT_BYTES - 100
+    assert status == 200 and len(body) <= MAX_DOCUMENT_BYTES
+    assert sorted(served_ids(body)[0]) == sorted(served_ids(old)[0]) == sorted([*received, "pad"])
+    assert gaps_of(body) == gaps_of(old) and LOSS_GAP in gaps_of(body)
+    assert missing_messages(body) > SKIPPED_CAP  # the gate serves any count above 10 as `10+`
 
 
 def test_retained_losses_alone_leave_an_answer_the_reader_accepts(tmp_path: Path) -> None:
