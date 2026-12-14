@@ -471,10 +471,8 @@ def test_a_short_item_fits_whole_in_what_the_names_leave() -> None:
 
 
 def test_the_action_question_costs_no_more_than_the_one_it_replaced() -> None:
-    # Every topic list that left the item room before must still leave it: the action question
-    # of GLB-1.80 may not be longer than the original ("Does the sender ask the recipient to do
-    # something?" with "the sender asks the recipient to do something" and "the sender asks
-    # for nothing to be done"), which was 133 characters in all.
+    # Every topic list that left the item room before must still leave it, so the action
+    # question and its two options may not be longer than the original's 133 characters.
     asked = questions(TOPIC_LIST)["action_requested"]
 
     spent = len(asked["instructions"]) + sum(len(text) for text in asked["criteria"].values())
