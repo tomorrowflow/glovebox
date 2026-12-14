@@ -73,12 +73,13 @@ ITEM_KINDS = {
 }
 # The labelling convention of the evaluation set (docs/classification-quality.md): an action is
 # a request for something other than an answer, and mail that only informs asks for nothing.
-# Short on purpose: the questions share the model's context with the item, and 32 topics with
-# names of about 60 characters leave about 130 characters for it at 2,048 tokens with this
-# wording (tests/test_decision.py).
+# The question and these options together are no longer than the ones they replaced (133
+# characters): the questions share the model's context with the item, and a topic list that
+# left the item room before must still leave it (tests/test_decision.py).
+ACTION_INSTRUCTIONS = "Is more than a reply asked of the recipient?"
 ACTION_OPTIONS = {
-    "yes": "the recipient is asked to pay, return, add, unlock, approve or send a file",
-    "no": "bulk or marketing mail, a notice that only informs, or only an answer",
+    "yes": "pay, return, add, unlock, approve, send a file",
+    "no": "bulk mail, a notice that only informs",
 }
 # Reconstructed from the two phrases the operator quoted of the benchmarked wording, not copied
 # from it (docs/classification-quality.md).
@@ -106,10 +107,7 @@ def questions(topics: Sequence[Topic], description_chars: int | None = None) -> 
             "Does the sender expect an answer?",
             {"yes": "the sender expects an answer", "no": "the sender does not expect one"},
         ),
-        ACTION_REQUESTED: _choice(
-            "Does the sender ask the recipient to do something other than reply?",
-            ACTION_OPTIONS,
-        ),
+        ACTION_REQUESTED: _choice(ACTION_INSTRUCTIONS, ACTION_OPTIONS),
         ITEM_KIND: _choice("What kind of message is this?", ITEM_KINDS),
         URGENCY: _choice("How soon does this message need attention?", URGENCIES),
     }

@@ -89,11 +89,11 @@ def test_the_action_question_leaves_bulk_mail_notices_and_plain_replies_out_of_y
     (GLB-1.80: such mail was counted as a request, and so as an open `of_me` commitment)."""
     asked = questions(TOPIC_LIST)["action_requested"]
 
-    assert "other than" in asked["instructions"] and "reply" in asked["instructions"]
+    assert "more than a reply" in asked["instructions"]
     for asked_for in ("pay", "return", "add", "unlock", "approve", "send a file"):
         assert asked_for in asked["criteria"]["yes"]
     no = asked["criteria"]["no"]
-    for left_out in ("bulk or marketing mail", "notice that only informs", "answer"):
+    for left_out in ("bulk mail", "notice that only informs"):
         assert left_out in no
 
 
@@ -451,7 +451,7 @@ def test_the_one_half_token_that_is_left_holds_an_ascii_character() -> None:
 
 
 def test_names_that_leave_less_than_the_preferred_room_still_get_the_item_that_fits() -> None:
-    # 32 topics with names of about 60 characters leave about 65 tokens of 2048 once every
+    # 32 topics with names of about 60 characters leave about 100 tokens of 2048 once every
     # description is gone: less than the 300 the item is given when it can be, more than none.
     topics = described_topics(32, description_chars=0, name="N" * 60)
     item = LONG_ITEM
@@ -470,11 +470,23 @@ def test_a_short_item_fits_whole_in_what_the_names_leave() -> None:
     assert server.states() == ["Subject s\n\nbody"]
 
 
-def test_long_topic_names_still_leave_room_for_120_characters_of_the_item() -> None:
-    # The questions' own wording is part of what the names leave room for: a longer action
-    # question left no room for any item with these 32 topics.
-    topics = described_topics(32, description_chars=0, name="N" * 60)
-    item = "x" * 120
+def test_the_action_question_costs_no_more_than_the_one_it_replaced() -> None:
+    # Every topic list that left the item room before must still leave it: the action question
+    # of GLB-1.80 may not be longer than the original ("Does the sender ask the recipient to do
+    # something?" with "the sender asks the recipient to do something" and "the sender asks
+    # for nothing to be done"), which was 133 characters in all.
+    asked = questions(TOPIC_LIST)["action_requested"]
+
+    spent = len(asked["instructions"]) + sum(len(text) for text in asked["criteria"].values())
+    assert spent <= 133
+
+
+def test_topic_names_of_65_characters_still_leave_the_room_the_original_question_left() -> None:
+    # 32 topics with names of 65 characters and no descriptions leave 48 half-token units of
+    # 2048 tokens with the original question, so 48 characters of the item; the question may
+    # not take any of that, or a topic list that classified before stops before dispatch.
+    topics = described_topics(32, description_chars=0, name="N" * 65)
+    item = "x" * 48
     with deciding(TOPIC0, context=2048, chars_per_token=STRICT) as server:
         assert decision(server.url).decide(item, topics) == TOPIC0
 
