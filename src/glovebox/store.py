@@ -710,12 +710,13 @@ class Store:
                     "select account_handle, count(*) from outgoing_gaps group by account_handle"
                 ).fetchall()
             )
-            synced = dict(
-                database.execute(
+            synced = {
+                account: last_sync
+                for account, last_sync in database.execute(
                     "select account_handle, last_sync from sync_state"
-                    f" where last_sync != '{NEVER_SYNCED}'"
                 ).fetchall()
-            )
+                if last_sync != NEVER_SYNCED
+            }
         by_value: Counter[tuple[str, str]] = Counter()
         for account, value, delivered in items:
             if value == "unknown":
