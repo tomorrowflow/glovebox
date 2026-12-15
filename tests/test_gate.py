@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -142,7 +142,30 @@ async def read_items(gate: RunningGate) -> list[dict[str, object]]:
 
 def storage_files(db: Path) -> dict[str, bytes]:
     """Every file SQLite keeps for the database: the file itself and any journal."""
-    return {path.name: path.read_bytes() for path in db.parent.glob(db.name + "*")}
+    files = {}
+    for path in db.parent.glob(db.name + "*"):
+        # The running gate commits, and SQLite removes its journal; nothing is left to check.
+        with suppress(FileNotFoundError):
+            files[path.name] = path.read_bytes()
+    return files
+
+
+def test_storage_files_skips_a_journal_that_sqlite_removes_before_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "stack.db"
+    db.write_bytes(b"database")
+    (tmp_path / "stack.db-journal").write_bytes(b"journal")
+    real_read_bytes = Path.read_bytes
+
+    def unlink_journal_then_read(path: Path) -> bytes:
+        if path.name.endswith("-journal"):
+            path.unlink()
+        return real_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", unlink_journal_then_read)
+
+    assert storage_files(db) == {"stack.db": b"database"}
 
 
 @contextmanager
