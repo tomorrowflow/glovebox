@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TextIO
 from urllib.parse import urlsplit
 
-from glovebox import classification_stats, davcalendar, imapmail
+from glovebox import answered_stats, classification_stats, davcalendar, imapmail
 from glovebox.access import OPERATIONS, Access, AccessError
 from glovebox.config import ConfigError, Settings
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
@@ -148,6 +148,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    answered = commands.add_parser("answered", help="why items read answered: unknown")
+    answered_commands = answered.add_subparsers(dest="action", required=True)
+    answered_commands.add_parser(
+        "stats",
+        help=(
+            "count the stored items that read yes, no, and unknown by cause (the source delivers "
+            "no outgoing messages, or a gap in them ends after the item), per account and "
+            "source, with the outgoing messages and gaps held; counts only"
+        ),
+    )
+
     login = commands.add_parser(
         "o365-login",
         help=(
@@ -221,6 +232,9 @@ def run(
             classification_stats.render(
                 access.accounts(), Store(settings.db_path).classification_outcomes(), out
             )
+            return 0
+        if args.command == "answered":
+            answered_stats.render(access.accounts(), Store(settings.db_path).answered_counts(), out)
             return 0
         if args.command == "account":
             return _account(args, access, out)

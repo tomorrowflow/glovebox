@@ -94,6 +94,17 @@ MAX_MISSING_SHOWN: Final = 1000
 # own separators, and without white space.
 READABLE_SEPARATORS: Final = (", ", ": ")
 COMPACT_SEPARATORS: Final = (",", ":")
+# What `stats` says of the notifications signal-cli sent, by kind (`heard_kind`): whether the
+# phone's own sent messages reach this device at all is told by `sent` and `sent_dropped` against
+# `sync_other` and `other`, which show that it hears anything.
+HEARD: Final = {
+    "received": "messages from others",
+    "sent": "the operator's messages kept",
+    "sent_dropped": "the operator's messages not kept",
+    "sync_other": "other syncs from the operator's devices",
+    "other": "anything else",
+}
+SECONDS_PER_DAY: Final = 24 * 60 * 60
 # What signal-cli says, in lower case, when the account is no longer a linked device.
 SESSION_LOST_MARKERS: Final = (
     "not registered",
@@ -179,15 +190,35 @@ def _sent_event(sync: Mapping[str, object]) -> Event | None:
     )
 
 
-def parse_envelope(params: object) -> Event | None:
-    """The event a `receive` notification stands for, or None for everything that is not a
-    message from someone else or one the operator wrote on another device: receipts, typing,
-    reactions, calls, stories and anything that cannot be understood."""
+def _envelope(params: object) -> Mapping[str, object] | None:
     if not isinstance(params, Mapping):
         return None
     result = params.get("result", params)
     envelope = result.get("envelope") if isinstance(result, Mapping) else None
-    if not isinstance(envelope, Mapping):
+    return envelope if isinstance(envelope, Mapping) else None
+
+
+def heard_kind(params: object, event: Event | None) -> str | None:
+    """What kind of thing a `receive` notification was, for the counts `stats` prints and for
+    nothing else (a key of `HEARD`), or None if it holds no envelope. `event` is what
+    `parse_envelope` made of it."""
+    envelope = _envelope(params)
+    if envelope is None:
+        return None
+    if event is not None:
+        return {"sent": "sent", "unreadable": "sent_dropped"}.get(event.action, "received")
+    sync = envelope.get("syncMessage")
+    if isinstance(sync, Mapping):
+        return "sent_dropped" if "sentMessage" in sync else "sync_other"
+    return "other"
+
+
+def parse_envelope(params: object) -> Event | None:
+    """The event a `receive` notification stands for, or None for everything that is not a
+    message from someone else or one the operator wrote on another device: receipts, typing,
+    reactions, calls, stories and anything that cannot be understood."""
+    envelope = _envelope(params)
+    if envelope is None:
         return None
     sender = envelope.get("sourceNumber") or envelope.get("sourceUuid")
     if not isinstance(sender, str) or not sender:
@@ -270,6 +301,13 @@ class History:
         )
         # When a message the bridge could not keep was lost, so that a restart does not forget it.
         self._db.execute("create table if not exists missed (at integer not null)")
+        # How many notifications of each kind arrived on each day (UTC) and when the last did:
+        # counts only, so that it can be told whether the operator's own messages reach this
+        # device at all.
+        self._db.execute(
+            "create table if not exists heard (day integer not null, kind text not null,"
+            " count integer not null, last integer not null, primary key (day, kind)) without rowid"
+        )
 
     def apply(self, event: Event, now: datetime) -> None:
         moment = int(now.timestamp())
@@ -341,6 +379,16 @@ class History:
         with self._lock:
             self._db.execute("insert into missed values (?)", (int(now.timestamp()),))
 
+    def note_heard(self, kind: str, now: datetime) -> None:
+        """Count one notification of `kind` (a key of `HEARD`) received at `now`."""
+        moment = int(now.timestamp())
+        with self._lock:
+            self._db.execute(
+                "insert into heard values (?, ?, 1, ?) on conflict (day, kind)"
+                " do update set count = count + 1, last = excluded.last",
+                (moment // SECONDS_PER_DAY, kind, moment),
+            )
+
     def misses(self, now: datetime) -> list[datetime]:
         """When messages were lost that would still be inside the window."""
         with self._lock:
@@ -379,6 +427,7 @@ class History:
         self._db.execute("delete from sent where expires <= ? or sent < ?", (moment, cutoff))
         self._db.execute("delete from coverage where end < ?", (cutoff,))
         self._db.execute("delete from missed where at < ?", (cutoff,))
+        self._db.execute("delete from heard where day < ?", (cutoff // SECONDS_PER_DAY,))
 
 
 def gaps_between(spans: Sequence[tuple[int, int]], moment: int) -> list[tuple[datetime, datetime]]:
@@ -432,11 +481,31 @@ def history_summary(path: Path, now: datetime) -> list[str]:
             f"sent messages kept: {window_of('sent', 'sent')}",
             f"lost messages: {window_of('missed', 'at')}",
         ]
+        counted = db.execute("select 1 from sqlite_master where name = 'heard'").fetchone()
+        heard = dict.fromkeys(HEARD, (0, 0))
+        if counted:
+            heard.update(
+                (kind, (count, last))
+                for kind, count, last in db.execute(
+                    "select kind, sum(count), max(last) from heard where day >= ? group by kind",
+                    (cutoff // SECONDS_PER_DAY,),
+                )
+                if kind in HEARD
+            )
     listening = sum(end - start for start, end in spans) // 60
     lines.append(
         f"coverage spans: {len(spans)}, listening {listening} minutes"
         f" of the window's {WINDOW // timedelta(minutes=1)}"
     )
+    # Whether the operator's own messages reach this device at all: `sent` and `sent not kept`
+    # against what else it hears.
+    if counted:
+        lines.extend(
+            f"heard, {HEARD[kind]}: {count}" + (f", newest {_minute(last)}" if count else "")
+            for kind, (count, last) in heard.items()
+        )
+    else:
+        lines.append("heard: not counted before the bridge was last restarted")
     gaps = gaps_between(spans, moment)
     # The document names one more, from the start of the window to the newest loss, if there is one.
     lines.append(f"gaps the document names: {len(gaps) + (newest_loss is not None)}")
@@ -577,6 +646,7 @@ class Bridge:
                     self._missed_messages(add=True)
                 elif event is not None:
                     self._history.apply(event, self._clock())
+                self._count_heard(notification.get("params"), event)
             except Exception as error:
                 # The reader must outlive any one notification (a locked or full history, a
                 # shape nobody foresaw): that message is lost, and the document says so. Only
@@ -586,6 +656,16 @@ class Bridge:
                     file=sys.stderr,
                 )
                 self._missed_messages(add=True)
+
+    def _count_heard(self, params: object, event: Event | None) -> None:
+        """Count a notification by kind. A count that cannot be kept costs nothing else: the
+        message it was about is already kept or reported lost."""
+        kind = heard_kind(params, event)
+        if kind is not None:
+            try:
+                self._history.note_heard(kind, self._clock())
+            except sqlite3.Error:
+                pass
 
     def _missed_messages(self, add: bool = False) -> int:
         """How many messages could not be kept and would still be inside the window, after

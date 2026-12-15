@@ -1272,6 +1272,62 @@ def _minute_of(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:00Z")
 
 
+def test_the_bridge_counts_what_signal_cli_tells_it_by_kind_and_stats_prints_counts_only(
+    tmp_path: Path,
+) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    bridge = Bridge(ACCOUNT, tmp_path / "data" / "signal-cli", History(path), Clock())
+    syncs: list[dict[str, object]] = [
+        sync({"destinationNumber": DAVE}, sent=2, message="sent secret"),
+        sync({"destinationNumber": DAVE}, sent=3, reaction={"emoji": "x"}),
+        sync({"destinationNumber": DAVE}, sent=4, message=None),
+        sync({}, sent=5),  # claims to be a message of the operator and cannot be placed
+        envelope(ACCOUNT, 6, syncMessage={"readMessages": [{"sender": DAVE, "timestamp": 1}]}),
+        envelope(DAVE, 7, receiptMessage={"type": "DELIVERY"}),
+        envelope(DAVE, 8, typingMessage={"action": "STARTED"}),
+    ]
+
+    for params in [message(DAVE, 1, "received secret"), *syncs]:
+        bridge.ingest(notification(params))
+    printed = signal_bridge.history_summary(path, NOW)
+
+    newest = _minute_of(NOW)
+    assert [line for line in printed if line.startswith("heard")] == [
+        f"heard, messages from others: 1, newest {newest}",
+        f"heard, the operator's messages kept: 1, newest {newest}",
+        f"heard, the operator's messages not kept: 3, newest {newest}",
+        f"heard, other syncs from the operator's devices: 1, newest {newest}",
+        f"heard, anything else: 2, newest {newest}",
+    ]
+    assert not any(word in "\n".join(printed) for word in ("secret", "+1555", "dm:"))
+
+
+def test_what_the_bridge_heard_is_counted_for_the_window_only(tmp_path: Path) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    history = History(path)
+    history.note_heard("received", NOW - timedelta(days=31))
+    history.note_heard("received", NOW - timedelta(days=2))
+    history.prune(NOW)
+
+    printed = signal_bridge.history_summary(path, NOW)
+
+    assert (
+        f"heard, messages from others: 1, newest {_minute_of(NOW - timedelta(days=2))}" in printed
+    )
+
+
+def test_a_history_from_before_the_bridge_counted_what_it_heard_says_so(tmp_path: Path) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    History(path)
+    with closing(sqlite3.connect(path)) as database, database:
+        database.execute("drop table heard")
+
+    printed = signal_bridge.history_summary(path, NOW)
+
+    assert "heard: not counted before the bridge was last restarted" in printed
+    assert not any(line.startswith("heard, ") for line in printed)
+
+
 @pytest.mark.parametrize(
     ("start", "end", "spans", "minutes"),
     [

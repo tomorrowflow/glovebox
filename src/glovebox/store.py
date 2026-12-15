@@ -14,6 +14,7 @@ import hmac
 import json
 import secrets
 import sqlite3
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -201,6 +202,23 @@ class ClassificationOutcome:
     status: ClassificationStatus
     unknown: frozenset[str]
     invalid: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class AnsweredCounts:
+    """How one account's stored items read for `answered`, and what stands behind it, as counts
+    for the operator's statistics. `unknown_not_delivered` is the items that are `unknown` because
+    the source says nothing of the operator's messages, `unknown_gap` those because a span in which
+    they may be missing ends after the item; `outgoing` and `gaps` are the messages and spans
+    stored."""
+
+    account: str
+    yes: int = 0
+    no: int = 0
+    unknown_not_delivered: int = 0
+    unknown_gap: int = 0
+    outgoing: int = 0
+    gaps: int = 0
 
 
 @dataclass(frozen=True)
@@ -665,6 +683,46 @@ class Store:
                 invalid=_decode_invalid(row[11]),
             )
             for row in rows
+        ]
+
+    def answered_counts(self) -> list[AnsweredCounts]:
+        """Why stored items read `answered` as they do, per account, for the operator's
+        statistics: the served value of every item (`ANSWERED`, which the tools use) and, for an
+        `unknown`, whether the source delivers the operator's messages at all. Counts only; no
+        tool serves it."""
+        with self._reader() as database:
+            items = database.execute(
+                f"select account_handle, {ANSWERED}, coalesce((select outgoing_covered"
+                " from sync_state where sync_state.account_handle = items.account_handle), 0)"
+                " from items"
+            ).fetchall()
+            outgoing = dict(
+                database.execute(
+                    "select account_handle, count(*) from outgoing group by account_handle"
+                ).fetchall()
+            )
+            gaps = dict(
+                database.execute(
+                    "select account_handle, count(*) from outgoing_gaps group by account_handle"
+                ).fetchall()
+            )
+        by_value: Counter[tuple[str, str]] = Counter()
+        for account, value, delivered in items:
+            if value == "unknown":
+                value = "gap" if delivered else "not_delivered"
+            by_value[account, value] += 1
+        accounts = {account for account, _, _ in items} | outgoing.keys() | gaps.keys()
+        return [
+            AnsweredCounts(
+                account,
+                yes=by_value[account, "yes"],
+                no=by_value[account, "no"],
+                unknown_not_delivered=by_value[account, "not_delivered"],
+                unknown_gap=by_value[account, "gap"],
+                outgoing=outgoing.get(account, 0),
+                gaps=gaps.get(account, 0),
+            )
+            for account in sorted(accounts)
         ]
 
     def commit_calendar(
