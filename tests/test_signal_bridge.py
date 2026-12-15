@@ -1333,11 +1333,37 @@ def test_a_sent_sync_that_could_not_be_stored_is_counted_apart_and_ingestion_goe
     assert counts["the operator's messages heard but not stored"] == "1"
     assert counts["the operator's messages kept"] == "0"
     assert counts["messages, edits and deletions from others"] == "1"
-    assert any(line.startswith("heard: incomplete") for line in printed)
+    # The check is inconclusive up to the last of them, and only up to it.
+    assert f"heard: incomplete up to {_minute_of(NOW)}" in "\n".join(printed)
+
+
+def test_a_sent_sync_that_could_not_be_read_is_counted_as_arrived_and_not_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    bridge = Bridge(ACCOUNT, tmp_path / "data" / "signal-cli", History(path), Clock())
+    real_parse = signal_bridge.parse_envelope
+    failures: list[str] = []
+
+    def parse(params: object) -> Event | None:
+        if not failures:
+            failures.append("shape")
+            raise ValueError("a shape nobody foresaw")
+        return real_parse(params)
+
+    monkeypatch.setattr(signal_bridge, "parse_envelope", parse)
+
+    bridge.ingest(notification(sync({"destinationNumber": DAVE}, sent=1, message="lost words")))
+    bridge.ingest(notification(message(DAVE, 2, "kept words")))
+    counts = heard_counts(signal_bridge.history_summary(path, NOW))
+
+    assert failures == ["shape"] and stored_texts(path) == ["kept words"]
+    assert counts["the operator's messages heard but not stored"] == "1"
+    assert counts["the operator's messages not kept"] == "0"
 
 
 def test_a_count_that_could_not_be_written_is_made_up_by_the_next_and_the_summary_says_so(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = private_directory(tmp_path / "data") / "history.db"
     history = History(path)
@@ -1368,7 +1394,9 @@ def test_a_count_that_could_not_be_written_is_made_up_by_the_next_and_the_summar
     assert counts["notifications that could not be counted"] == "1"
     assert counts["messages, edits and deletions from others"] == "1"
     assert counts["the operator's messages kept"] == "0"  # the count that failed is not guessed
-    assert any(line.startswith("heard: incomplete") for line in printed)
+    assert f"heard: incomplete up to {_minute_of(NOW)}" in "\n".join(printed)
+    # Where no later count makes it up, the bridge's stderr is the only trace, and holds no text.
+    assert capsys.readouterr().err == "signal bridge: could not count a notification\n"
 
 
 def test_what_the_bridge_heard_is_counted_for_the_window_only(tmp_path: Path) -> None:

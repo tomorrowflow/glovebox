@@ -204,11 +204,12 @@ def _envelope(params: object) -> Mapping[str, object] | None:
     return envelope if isinstance(envelope, Mapping) else None
 
 
-def heard_kind(params: object, event: Event | None, stored: bool = True) -> str | None:
+def heard_kind(params: object, event: Event | None, stored: bool) -> str | None:
     """What kind of thing a `receive` notification was, for the counts `stats` prints and for
     nothing else (a key of `HEARD`), or None if it holds no envelope. `event` is what
-    `parse_envelope` made of it, and `stored` whether the history took it: a message of the
-    operator that it did not take still arrived, and is counted as that."""
+    `parse_envelope` made of it (None where it made nothing, or raised), and `stored` whether
+    the notification was taken: a message of the operator that was not still arrived, and is
+    counted as that."""
     envelope = _envelope(params)
     if envelope is None:
         return None
@@ -218,7 +219,9 @@ def heard_kind(params: object, event: Event | None, stored: bool = True) -> str 
         return "sent_dropped" if event.action == "unreadable" else "received"
     sync = envelope.get("syncMessage")
     if isinstance(sync, Mapping):
-        return "sent_dropped" if "sentMessage" in sync else "sync_other"
+        if "sentMessage" not in sync:
+            return "sync_other"
+        return "sent_dropped" if stored else "sent_unstored"
     return "other"
 
 
@@ -511,11 +514,13 @@ def history_summary(path: Path, now: datetime) -> list[str]:
             f"heard, {HEARD[kind]}: {count}" + (f", newest {_minute(last)}" if count else "")
             for kind, (count, last) in heard.items()
         )
-        if any(heard[kind][0] for kind in INCOMPLETE_COUNTS):
+        incomplete = [heard[kind] for kind in INCOMPLETE_COUNTS if heard[kind][0]]
+        if incomplete:
+            newest = max(last for _, last in incomplete)
             lines.append(
-                "heard: incomplete, a message of the operator's arrived and was not stored or a"
-                " notification was not counted, so these counts do not show where the operator's"
-                " messages stop"
+                f"heard: incomplete up to {_minute(newest)}, a message of the operator's arrived"
+                " and was not stored or a notification was not counted, so the counts before"
+                " then do not show whether the operator's messages reach the bridge"
             )
     else:
         lines.append("heard: not counted before the bridge was last restarted")
@@ -686,6 +691,9 @@ class Bridge:
         try:
             self._history.note_heard(kind, now)
         except sqlite3.Error:
+            # Said on stderr as well, for a count that is never made up (the bridge stops, or
+            # nothing more can be written): the history then holds no trace of it.
+            print("signal bridge: could not count a notification", file=sys.stderr)
             self._uncounted += 1
             return
         if self._uncounted:

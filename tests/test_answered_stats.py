@@ -186,23 +186,33 @@ async def test_it_prints_counts_and_account_names_and_nothing_else(
         assert forbidden not in stats.stdout
 
 
+class Rows:
+    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+        self._rows = rows
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        return self._rows
+
+
 class RefreshAfterFirstRead:
-    """A connection that lets another writer try to commit after the first `select` it runs, the
-    moment a live refresh could fall between the reads of one report."""
+    """A connection that lets another writer try to commit once the first `select` it runs has
+    been read to the end, the moment a live refresh could fall between the reads of one report."""
 
     def __init__(self, database: sqlite3.Connection, refresh: threading.Thread) -> None:
         self._database = database
         self._refresh = refresh
         self._started = False
 
-    def execute(self, sql: str) -> sqlite3.Cursor:
+    def execute(self, sql: str) -> sqlite3.Cursor | Rows:
         cursor = self._database.execute(sql)
-        if sql.lstrip().lower().startswith("select") and not self._started:
-            self._started = True
-            self._refresh.start()
-            # A writer that is not held off by the report has committed by now.
-            self._refresh.join(timeout=1)
-        return cursor
+        if not sql.lstrip().lower().startswith("select") or self._started:
+            return cursor
+        self._started = True
+        rows = cursor.fetchall()
+        self._refresh.start()
+        # A writer that the report does not hold off has committed within this second.
+        self._refresh.join(timeout=1)
+        return Rows(rows)
 
 
 def test_the_counts_of_one_report_come_from_one_snapshot_whatever_a_refresh_does_between_reads(
