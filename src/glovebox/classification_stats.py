@@ -48,16 +48,19 @@ def render(accounts: Sequence[Account], snapshot: ClassificationSnapshot, out: T
         by_status[outcome.account, outcome.status] += 1
         for field in outcome.unknown:
             by_cause[outcome.account, field, unknown_cause(outcome, field)] += 1
+    synced = {
+        account.handle: last_sync_cell(snapshot.last_syncs.get(account.handle))
+        for account in accounts
+    }
     print("\t".join(("account", "source", "last_sync", *STATUSES)), file=out)
     for account in accounts:
-        synced = last_sync_cell(snapshot.last_syncs.get(account.handle))
         counts = (by_status[account.handle, status] for status in STATUSES)
-        print("\t".join((account.name, account.kind, synced, *map(str, counts))), file=out)
+        row = (account.name, account.kind, synced[account.handle], *map(str, counts))
+        print("\t".join(row), file=out)
     print(file=out)
     print("\t".join(("account", "source", "last_sync", "field", *CAUSES)), file=out)
     for account in accounts:
-        synced = last_sync_cell(snapshot.last_syncs.get(account.handle))
         for field in SEMANTIC_FIELDS:
             counts = (by_cause[account.handle, field, cause] for cause in CAUSES)
-            row = (account.name, account.kind, synced, field, *map(str, counts))
+            row = (account.name, account.kind, synced[account.handle], field, *map(str, counts))
             print("\t".join(row), file=out)
