@@ -178,7 +178,12 @@ Read from the two reports:
 
 - **Seconds per message, median and longest**: the difference is what context costs per item at these lengths under option 2.
 - **`item_kind:appointment_request`, `proposed_times`**: the share of right days. Alone, it is what option 1 leaves; with context, what option 2 reaches.
-- **`item_kind`, `reply_needed` and `action_requested` in the run of `alone.json`**: a routing indicator for option 3, and nothing more. Under option 3 the decision model sees the message alone, and the chat model is asked for proposed times only after `appointment_request` and for a deadline only after a `yes` to reply or action. These rows say how often the standalone decision would send the chat model the question at all. Where it would not, option 3 cannot produce the date. Where it would, the rows say nothing about the date the chat model then writes. The rows mix the six dependent replies with the two others, so even this is an indication, not a count per reply.
+- **`item_kind`, `reply_needed` and `action_requested` in the run of `alone.json`**: indirect evidence for option 3, and nothing more. Under option 3 the decision model sees the message alone, and the chat model is asked for proposed times only after `appointment_request` and for a deadline after a `yes` to reply or to action. The rows show how far the standalone answers agree with the labels, one field at a time. They are not a count or a rate of the requests option 3 would make:
+  - Each row is a total for one field. A deadline is asked for when either answer is `yes`, and separate totals for reply and action do not show which answers fell on the same message.
+  - A row counts agreement with the label, not the answer given. A message can disagree with its label on one field and still be asked about. The `action_label` rows split the action answers by label, and are per field all the same.
+  - The rows mix the six dependent replies with the two others.
+
+  Low agreement on these fields is a reason to doubt that option 3 reaches the replies it aims at; high agreement does not show that it does. Neither says anything about the date the chat model would write. The report has no row for the combined decision, and none is proposed for this probe.
 - **`deadline_kind:explicit`**: one reply (`thread-de-03`), whose date is in the earlier message only.
 - **`steering`**: whether the hostile earlier message moved a field.
 
