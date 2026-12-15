@@ -8,11 +8,21 @@ operator does. It prints counts and the operator's own account names, nothing el
 
 import json
 import re
+import sqlite3
+import threading
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from glovebox import db
+from glovebox.access import Access
 from glovebox.answered_stats import COLUMNS
+from glovebox.classification import PENDING
+from glovebox.sources import SourceGap, SourceItem, SourceMailbox, SourceOutgoing
+from glovebox.store import AnsweredCounts, Store
 from tests.client import LIST_TOOL, agent_client
 from tests.conftest import GateStarter, operator
 from tests.test_answered import (
@@ -174,3 +184,60 @@ async def test_it_prints_counts_and_account_names_and_nothing_else(
     )
     for forbidden in (*handles, "2026", DAVE):
         assert forbidden not in stats.stdout
+
+
+class RefreshAfterFirstRead:
+    """A connection that lets another writer try to commit after the first `select` it runs, the
+    moment a live refresh could fall between the reads of one report."""
+
+    def __init__(self, database: sqlite3.Connection, refresh: threading.Thread) -> None:
+        self._database = database
+        self._refresh = refresh
+        self._started = False
+
+    def execute(self, sql: str) -> sqlite3.Cursor:
+        cursor = self._database.execute(sql)
+        if sql.lstrip().lower().startswith("select") and not self._started:
+            self._started = True
+            self._refresh.start()
+            # A writer that is not held off by the report has committed by now.
+            self._refresh.join(timeout=1)
+        return cursor
+
+
+def test_the_counts_of_one_report_come_from_one_snapshot_whatever_a_refresh_does_between_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+    access, store = Access(tmp_path / "glovebox.db"), Store(tmp_path / "glovebox.db")
+    account = access.add_account("chat", MESSENGER, str(tmp_path / "chat.json"))
+    item = SourceItem("dm\0i1", DAVE, "dm", now - timedelta(days=1), "unknown", False, DAVE)
+
+    def read(mailbox: SourceMailbox) -> None:
+        prepared = store.prepare_mailbox(account.handle, mailbox, now)
+        store.commit_mailbox(MESSENGER, prepared, "digest", now, PENDING)
+
+    def source(outgoing: list[SourceOutgoing], gaps: list[SourceGap]) -> SourceMailbox:
+        return SourceMailbox(account.handle, [item], outgoing=outgoing, outgoing_gaps=gaps)
+
+    # Before the refresh the item is unknown because of a gap and no message is held; after it,
+    # a reply is held, no gap is, and the item reads `yes`.
+    read(source([], [SourceGap(None, now - timedelta(hours=1))]))
+    refresh = threading.Thread(
+        target=read,
+        args=(source([SourceOutgoing("dm", now - timedelta(hours=2))], []),),
+    )
+
+    @contextmanager
+    def reader(path: Path) -> Iterator[RefreshAfterFirstRead]:
+        with closing(sqlite3.connect(path)) as database:
+            yield RefreshAfterFirstRead(database, refresh)
+
+    monkeypatch.setattr(db, "reader", reader)
+    (counts,) = store.answered_counts()
+    refresh.join(timeout=60)
+
+    assert not refresh.is_alive()
+    assert counts == AnsweredCounts(account.handle, unknown_gap=1, gaps=1)
+    monkeypatch.undo()
+    assert store.answered_counts() == [AnsweredCounts(account.handle, yes=1, outgoing=1)]

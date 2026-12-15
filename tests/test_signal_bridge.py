@@ -1296,10 +1296,79 @@ def test_the_bridge_counts_what_signal_cli_tells_it_by_kind_and_stats_prints_cou
         f"heard, messages, edits and deletions from others: 1, newest {newest}",
         f"heard, the operator's messages kept: 1, newest {newest}",
         f"heard, the operator's messages not kept: 3, newest {newest}",
+        "heard, the operator's messages heard but not stored: 0",
         f"heard, other syncs from the operator's devices: 1, newest {newest}",
         f"heard, anything else: 2, newest {newest}",
+        "heard, notifications that could not be counted: 0",
     ]
     assert not any(word in "\n".join(printed) for word in ("secret", "+1555", "dm:"))
+
+
+def heard_counts(printed: list[str]) -> dict[str, str]:
+    """The `heard` lines of a summary, as the number after each label."""
+    return {
+        line.partition(": ")[0].removeprefix("heard, "): line.partition(": ")[2].split(",")[0]
+        for line in printed
+        if line.startswith("heard, ")
+    }
+
+
+def test_a_sent_sync_that_could_not_be_stored_is_counted_apart_and_ingestion_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    history = History(path)
+    bridge = Bridge(ACCOUNT, tmp_path / "data" / "signal-cli", history, Clock())
+    failures = failing_once(history, monkeypatch)
+
+    bridge.ingest(notification(sync({"destinationNumber": DAVE}, sent=1, message="lost words")))
+    bridge.ingest(notification(message(DAVE, 2, "kept words")))
+    printed = signal_bridge.history_summary(path, NOW)
+
+    assert failures == ["locked"]
+    assert stored_texts(path) == ["kept words"]  # the next notification was read and kept
+    counts = heard_counts(printed)
+    # The sync arrived, so the phone does reach the bridge; it is told apart from one that never
+    # came, and the summary says that the counts cannot show where the messages stop.
+    assert counts["the operator's messages heard but not stored"] == "1"
+    assert counts["the operator's messages kept"] == "0"
+    assert counts["messages, edits and deletions from others"] == "1"
+    assert any(line.startswith("heard: incomplete") for line in printed)
+
+
+def test_a_count_that_could_not_be_written_is_made_up_by_the_next_and_the_summary_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    history = History(path)
+    bridge = Bridge(ACCOUNT, tmp_path / "data" / "signal-cli", history, Clock())
+    real_note = history.note_heard
+    failures: list[str] = []
+
+    def note_heard(kind: str, now: datetime, count: int = 1) -> None:
+        if not failures:
+            failures.append("locked")
+            raise sqlite3.OperationalError("database is locked")
+        real_note(kind, now, count)
+
+    monkeypatch.setattr(history, "note_heard", note_heard)
+
+    written = millis(NOW)
+    bridge.ingest(
+        notification(sync({"destinationNumber": DAVE}, sent=written, message="kept words"))
+    )
+    bridge.ingest(notification(message(DAVE, 2, "also kept")))
+    printed = signal_bridge.history_summary(path, NOW)
+
+    assert failures == ["locked"]
+    # No message was lost for it: both were kept, though the first was not counted.
+    assert stored_texts(path) == ["also kept"]
+    assert [text for *_, text in history.recent_sent(NOW)] == ["kept words"]
+    counts = heard_counts(printed)
+    assert counts["notifications that could not be counted"] == "1"
+    assert counts["messages, edits and deletions from others"] == "1"
+    assert counts["the operator's messages kept"] == "0"  # the count that failed is not guessed
+    assert any(line.startswith("heard: incomplete") for line in printed)
 
 
 def test_what_the_bridge_heard_is_counted_for_the_window_only(tmp_path: Path) -> None:

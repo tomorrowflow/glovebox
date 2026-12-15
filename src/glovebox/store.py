@@ -689,8 +689,10 @@ class Store:
         """Why stored items read `answered` as they do, per account, for the operator's
         statistics: the served value of every item (`ANSWERED`, which the tools use) and, for an
         `unknown`, whether the source delivers the operator's messages at all. Counts only; no
-        tool serves it."""
+        tool serves it. The three reads share one transaction, so that a refresh that commits
+        between them cannot pair the causes of one read with the coverage of another."""
         with self._reader() as database:
+            database.execute("begin")
             items = database.execute(
                 f"select account_handle, {ANSWERED}, coalesce((select outgoing_covered"
                 " from sync_state where sync_state.account_handle = items.account_handle), 0)"
