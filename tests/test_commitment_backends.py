@@ -34,7 +34,6 @@ from glovebox.inference import InferenceClassifier
 from tests.decision_standin import DecisionStandin, deciding
 from tests.test_inference import Standin, closed_address, seed_state, standin
 
-NOW = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
 SENT = datetime(2026, 1, 9, 23, 30, tzinfo=UTC)  # already the next day in Berlin
 RANGE = DeadlineRange(datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 12, 31, tzinfo=UTC))
 TEXT = "I will send you the contract tomorrow at 09:00"
