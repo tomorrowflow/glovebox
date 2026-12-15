@@ -156,14 +156,14 @@ def test_storage_files_skips_a_journal_that_sqlite_removes_before_it_is_read(
     db = tmp_path / "stack.db"
     db.write_bytes(b"database")
     (tmp_path / "stack.db-journal").write_bytes(b"journal")
-    read_bytes = Path.read_bytes
+    real_read_bytes = Path.read_bytes
 
-    def read_after_commit(path: Path) -> bytes:
+    def unlink_journal_then_read(path: Path) -> bytes:
         if path.name.endswith("-journal"):
             path.unlink()
-        return read_bytes(path)
+        return real_read_bytes(path)
 
-    monkeypatch.setattr(Path, "read_bytes", read_after_commit)
+    monkeypatch.setattr(Path, "read_bytes", unlink_journal_then_read)
 
     assert storage_files(db) == {"stack.db": b"database"}
 
