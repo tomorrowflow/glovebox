@@ -335,7 +335,6 @@ def test_the_counts_of_one_report_come_from_one_snapshot_whatever_a_refresh_does
     refresh.join(timeout=60)
 
     assert not refresh.is_alive()
-    synced = "2026-01-10T12:00Z"
-    assert counts == AnsweredCounts(account.handle, synced, unknown_gap=1, gaps=1)
+    assert counts == AnsweredCounts(account.handle, SYNCED, unknown_gap=1, gaps=1)
     monkeypatch.undo()
-    assert store.answered_counts() == [AnsweredCounts(account.handle, synced, yes=1, outgoing=1)]
+    assert store.answered_counts() == [AnsweredCounts(account.handle, SYNCED, yes=1, outgoing=1)]
