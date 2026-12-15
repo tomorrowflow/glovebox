@@ -15,7 +15,7 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Final, Literal, Protocol, get_args, runtime_checkable
 from zoneinfo import ZoneInfo
@@ -25,6 +25,7 @@ from glovebox.fields import ClassificationStatus, Currency, ItemKind, Urgency
 from glovebox.formats import (
     AMOUNT_MAX,
     MAX_PROPOSED_TIMES,
+    MINUTE_FORMAT,
     RESERVED_TOPICS,
     TOPIC_UNKNOWN,
     WINDOW_DAYS,
@@ -61,6 +62,10 @@ AMOUNT_SHAPE = re.compile(r"[0-9]{1,7}(\.[0-9]{1,2})?")
 DEADLINE_SHAPE = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,6})?)?(Z|[+-][0-9]{2}:[0-9]{2})"
 )
+# A proposed time that names a time of day and no day, as the model is asked to write it.
+TIME_OF_DAY_SHAPE = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
+# An appointment request with a time this close to its receipt is at least `high` urgency.
+URGENT_WITHIN: Final = timedelta(hours=48)
 
 
 @dataclass(frozen=True)
@@ -222,8 +227,9 @@ class QuarantinedClassifier:
         """The classification of one item received at `received`, made at `now`."""
         if self._backend is None:
             return UNAVAILABLE
+        reference = Reference(received, self._zone)
         try:
-            raw = self._backend.classify(text, self._topics, Reference(received, self._zone))
+            raw = self._backend.classify(text, self._topics, reference)
         except ClassifierRefused:
             logger.warning("classifier refused the item")
             return REFUSED
@@ -235,7 +241,11 @@ class QuarantinedClassifier:
             logger.warning("classifier failed: %s", type(error).__name__)
             return UNAVAILABLE
         return validate(
-            raw, {topic.id for topic in self._topics}, *self._range.bounds(now), look_ahead(now)
+            raw,
+            {topic.id for topic in self._topics},
+            *self._range.bounds(now),
+            look_ahead(now),
+            reference,
         )
 
     def classify_outgoing(self, text: str, now: datetime, *, sent: datetime) -> Commitment:
@@ -279,6 +289,7 @@ def validate(
     earliest: datetime,
     latest: datetime,
     proposal_range: tuple[datetime, datetime],
+    reference: Reference,
 ) -> Classification:
     """Check a raw proposal field by field. The output holds nothing of `raw` itself:
     every value in it is a constant of this module, a configured topic ID, a parsed
@@ -287,7 +298,10 @@ def validate(
     `earliest` and `latest` bound a deadline, `proposal_range` the times an appointment
     request proposes. An amount and its currency are checked only for an invoice and the
     proposed times only for an appointment request: for any other kind the model's
-    values for them are not read, and the item has none.
+    values for them are not read, and the item has none. A proposed time written as a time of
+    day alone is resolved against `reference`. An appointment request whose deadline or
+    earliest proposed time, once valid, is within `URGENT_WITHIN` of the reference's receipt
+    is `high` urgency whatever the model said.
     """
     proposal = _parse(raw)
     if proposal is None:
@@ -304,15 +318,19 @@ def validate(
         "action_requested": action_requested is not None,
         "deadline": deadline_valid,
         "item_kind": item_kind is not None,
-        "urgency": urgency is not None,
     }
     amount = currency = proposed_times = None
     if item_kind == "invoice":
         amount_valid, amount, currency = _price(proposal.get("amount"), proposal.get("currency"))
         valid["amount"] = valid["currency"] = amount_valid
     elif item_kind == "appointment_request":
-        times_valid, proposed_times = _times(proposal.get("proposed_times"), *proposal_range)
+        times_valid, proposed_times = _times(
+            proposal.get("proposed_times"), *proposal_range, reference
+        )
         valid["proposed_times"] = times_valid
+        if _is_near(deadline, proposed_times, reference.received):
+            urgency = "high"
+    valid["urgency"] = urgency is not None
     status: ClassificationStatus = (
         "classified" if all(valid.values()) else "partial" if any(valid.values()) else "invalid"
     )
@@ -369,28 +387,63 @@ def _deadline(value: object, earliest: datetime, latest: datetime) -> tuple[bool
     return moment is not None, moment
 
 
-def _moment(value: object, earliest: datetime, latest: datetime) -> str | None:
-    """The minute a proposed timestamp names, if it is well formed and inside the range."""
-    if not isinstance(value, str) or DEADLINE_SHAPE.fullmatch(value) is None:
+def _moment(
+    value: object, earliest: datetime, latest: datetime, reference: Reference | None = None
+) -> str | None:
+    """The minute a proposed timestamp names, if it is well formed and inside the range. With a
+    `reference`, a time of day alone (`13:00`) names its next occurrence after the receipt."""
+    if not isinstance(value, str):
         return None
-    try:
-        parsed = datetime.fromisoformat(value).astimezone(UTC).replace(second=0, microsecond=0)
-    except (ValueError, OverflowError):
+    if reference is not None and (clock := TIME_OF_DAY_SHAPE.fullmatch(value)):
+        parsed = _next_occurrence(time(int(clock[1]), int(clock[2])), reference)
+    elif DEADLINE_SHAPE.fullmatch(value):
+        try:
+            parsed = datetime.fromisoformat(value).astimezone(UTC).replace(second=0, microsecond=0)
+        except (ValueError, OverflowError):
+            return None
+    else:
         return None
     if not earliest.replace(second=0, microsecond=0) <= parsed <= latest:
         return None
     return minute(parsed)
 
 
-def _times(value: object, earliest: datetime, latest: datetime) -> tuple[bool, Times]:
+def _next_occurrence(clock: time, reference: Reference) -> datetime:
+    """The first moment after the receipt at which the clock of the reference's zone shows
+    `clock`, in UTC. A day on which the clocks skip that time has none, and the next day's is
+    taken; on a day it is shown twice (the clocks going back) both count."""
+    day = reference.received.astimezone(reference.zone).date()
+    while True:
+        local = datetime.combine(day, clock, reference.zone)
+        moments = sorted(local.replace(fold=fold).astimezone(UTC) for fold in (0, 1))
+        for moment in moments:
+            if moment.astimezone(reference.zone).time() == clock and moment > reference.received:
+                return moment
+        day += timedelta(days=1)
+
+
+def _is_near(deadline: str | None, proposed_times: Times | None, received: datetime) -> bool:
+    """Whether the deadline or any proposed time (minutes, as validated) is no earlier than the
+    receipt and no later than `URGENT_WITHIN` after it."""
+    minutes = [*proposed_times] if isinstance(proposed_times, tuple) else []
+    if deadline is not None:
+        minutes.append(deadline)
+    moments = (datetime.strptime(value, MINUTE_FORMAT).replace(tzinfo=UTC) for value in minutes)
+    return any(received <= moment <= received + URGENT_WITHIN for moment in moments)
+
+
+def _times(
+    value: object, earliest: datetime, latest: datetime, reference: Reference
+) -> tuple[bool, Times]:
     """Whether the proposal was valid, and its minutes, soonest first. An empty list is a
     valid answer (no time is proposed); a proposal that is not valid is `unknown` as a whole,
-    never in part, as is one that says so."""
+    never in part, as is one that says so. An entry that is a time of day alone is resolved
+    against the reference."""
     if value == UNKNOWN:
         return True, UNKNOWN
     if not isinstance(value, list) or len(value) > MAX_PROPOSED_TIMES:
         return False, UNKNOWN
-    moments = [_moment(entry, earliest, latest) for entry in value]
+    moments = [_moment(entry, earliest, latest, reference) for entry in value]
     if None in moments:
         return False, UNKNOWN
     return True, tuple(sorted({moment for moment in moments if moment is not None}))
