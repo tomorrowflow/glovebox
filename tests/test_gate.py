@@ -142,7 +142,14 @@ async def read_items(gate: RunningGate) -> list[dict[str, object]]:
 
 def storage_files(db: Path) -> dict[str, bytes]:
     """Every file SQLite keeps for the database: the file itself and any journal."""
-    return {path.name: path.read_bytes() for path in db.parent.glob(db.name + "*")}
+    files = {}
+    for path in db.parent.glob(db.name + "*"):
+        try:
+            files[path.name] = path.read_bytes()
+        except FileNotFoundError:
+            # The running gate commits, and SQLite removes its journal; nothing is left to check.
+            continue
+    return files
 
 
 def test_storage_files_skips_a_journal_that_sqlite_removes_before_it_is_read(
