@@ -21,7 +21,13 @@ import pytest
 
 from glovebox.access import Access
 from glovebox.background import BackgroundClassifier
-from glovebox.classification import PENDING, QuarantinedClassifier, Reference, Topic
+from glovebox.classification import (
+    PENDING,
+    DeadlineRange,
+    QuarantinedClassifier,
+    Reference,
+    Topic,
+)
 from glovebox.classifier_config import parse_classifier_config
 from glovebox.query import Filters
 from glovebox.sources import SourceItem, SourceMailbox
@@ -37,6 +43,7 @@ APPOINTMENT = {
     "proposed_times": ["2026-12-15T10:00:00+01:00", "2026-12-16T10:00:00+01:00"],
 }
 DEADLINE = {**GOOD, "deadline": "2026-11-24T09:00:00+01:00"}  # 20 days before the receipt
+TOPIC = Topic("billing", "Invoices and payments", "Money owed or paid.")
 STORED_FIELDS = ("deadline", "proposed_times", "urgency", "classification_status")
 
 
@@ -112,6 +119,28 @@ def test_a_deadline_classified_late_is_stored_as_at_receipt(
     }
     assert late["deadline"] == "2026-11-24T08:00Z"
     assert late["classification_status"] == "classified"
+
+
+@pytest.mark.parametrize(
+    ("proposed", "valid"),
+    [
+        (RECEIVED - timedelta(minutes=1), False),
+        (RECEIVED, True),
+        (RECEIVED + timedelta(days=90), True),
+        (RECEIVED + timedelta(days=90, minutes=1), False),
+    ],
+)
+def test_proposed_times_may_lie_from_the_receipt_to_ninety_days_after_it(
+    proposed: datetime, valid: bool
+) -> None:
+    answer = {**APPOINTMENT, "proposed_times": [proposed.isoformat()]}
+    classifier = QuarantinedClassifier(Answers(answer), [TOPIC], DeadlineRange())
+
+    result = classifier.classify("body", received=RECEIVED)
+
+    assert result.proposed_times == (
+        (proposed.strftime("%Y-%m-%dT%H:%MZ"),) if valid else "unknown"
+    )
 
 
 def test_a_proposal_that_has_passed_by_the_read_is_not_served_though_it_is_stored(

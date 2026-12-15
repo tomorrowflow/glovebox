@@ -522,20 +522,20 @@ MALFORMED: dict[str, tuple[object, dict[str, Any]]] = {
         {**APPOINTMENT, "proposed_times": ["2026-01-12T09:30Z", "2026-01-12T09:30:45Z"]},
         {**APPOINTMENT_SERVED, "proposed_times": ["2026-01-12T09:30Z"], "status": "classified"},
     ),
-    "appointment-times-at-the-ends-of-the-look-ahead": (
-        {**APPOINTMENT, "proposed_times": ["2026-04-10T12:00Z", "2026-01-10T12:00Z"]},
+    "appointment-times-near-the-ends-of-the-look-ahead": (
+        {**APPOINTMENT, "proposed_times": ["2026-04-05T08:00Z", "2026-01-10T12:00Z"]},
         {
             **APPOINTMENT_SERVED,
-            "proposed_times": ["2026-01-10T12:00Z", "2026-04-10T12:00Z"],
+            "proposed_times": ["2026-01-10T12:00Z", "2026-04-05T08:00Z"],
             "status": "classified",
         },
     ),
-    "appointment-time-past": (
-        {**APPOINTMENT, "proposed_times": ["2026-01-12T09:30Z", "2026-01-10T11:59Z"]},
+    "appointment-time-before-the-receipt": (
+        {**APPOINTMENT, "proposed_times": ["2026-01-12T09:30Z", "2026-01-05T08:59Z"]},
         {**APPOINTMENT_SERVED, "proposed_times": "unknown", "status": "partial"},
     ),
     "appointment-time-beyond-the-look-ahead": (
-        {**APPOINTMENT, "proposed_times": ["2026-04-10T12:01Z"]},
+        {**APPOINTMENT, "proposed_times": ["2026-04-06T09:30Z"]},
         {**APPOINTMENT_SERVED, "proposed_times": "unknown", "status": "partial"},
     ),
     "appointment-four-times": (
@@ -901,7 +901,7 @@ def proposals_served_at(
 
 
 @pytest.mark.anyio
-async def test_a_stored_proposal_is_cut_to_the_look_ahead_of_the_clock_it_is_served_at(
+async def test_a_stored_proposal_is_cut_to_what_is_still_ahead_of_the_clock_it_is_served_at(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
     """The item and its text are unchanged, so the stored classification is reused as it is
@@ -917,18 +917,6 @@ async def test_a_stored_proposal_is_cut_to_the_look_ahead_of_the_clock_it_is_ser
     # Nothing is left: a valid empty list, not `unknown`.
     assert await served_times("2026-01-13T09:01:00Z") == []
     assert len(setup.calls()) == 1  # every later answer came from the stored classification
-
-
-@pytest.mark.anyio
-async def test_a_stored_proposal_beyond_the_look_ahead_of_an_earlier_clock_is_not_served(
-    start_gate: GateStarter, tmp_path: Path
-) -> None:
-    setup = Setup(tmp_path)
-    setup.rule("body-appointment", {**APPOINTMENT, "proposed_times": ["2026-04-10T12:00Z"]})
-    served_times = proposals_served_at(start_gate, setup, tmp_path)
-
-    assert await served_times("2026-01-10T12:00:00Z") == ["2026-04-10T12:00Z"]  # the last minute
-    assert await served_times("2026-01-10T11:59:00Z") == []  # a clock set back: a minute short
 
 
 @pytest.mark.anyio
