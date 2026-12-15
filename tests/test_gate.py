@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -144,11 +144,9 @@ def storage_files(db: Path) -> dict[str, bytes]:
     """Every file SQLite keeps for the database: the file itself and any journal."""
     files = {}
     for path in db.parent.glob(db.name + "*"):
-        try:
+        # The running gate commits, and SQLite removes its journal; nothing is left to check.
+        with suppress(FileNotFoundError):
             files[path.name] = path.read_bytes()
-        except FileNotFoundError:
-            # The running gate commits, and SQLite removes its journal; nothing is left to check.
-            continue
     return files
 
 
