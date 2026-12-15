@@ -144,7 +144,8 @@ def build_parser() -> argparse.ArgumentParser:
         "stats",
         help=(
             "count the stored items by classification status, and the unknown values of each "
-            "semantic field by cause, per account and source; counts only"
+            "semantic field by cause, per account and source, as of each account's last_sync "
+            "(an agent's read of the account moves it); counts only"
         ),
     )
 
@@ -155,7 +156,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "count the stored items that read yes, no, and unknown by cause (the source delivers "
             "no outgoing messages, or a gap in them ends after the item), per account and "
-            "source, with the outgoing messages and gaps held; counts only"
+            "source, with the outgoing messages and gaps held, as of each account's last_sync "
+            "(an agent's read of the account moves it); counts only"
         ),
     )
 
@@ -227,15 +229,9 @@ def run(
                 stdin=stdin,
             )
         settings = Settings.from_env(env)
+        if args.command in ("classification", "answered"):
+            return _stats(args.command, env, settings.db_path, out)
         access = Access(settings.db_path)
-        if args.command == "classification":
-            classification_stats.render(
-                access.accounts(), Store(settings.db_path).classification_outcomes(), out
-            )
-            return 0
-        if args.command == "answered":
-            answered_stats.render(access.accounts(), Store(settings.db_path).answered_counts(), out)
-            return 0
         if args.command == "account":
             return _account(args, access, out)
         if args.command == "label":
@@ -244,6 +240,38 @@ def run(
     except (AccessError, CredentialsError, ConfigError, SuggestError) as error:
         print(f"glovebox: {error}", file=err)
         return 1
+
+
+def _stats(command: str, env: Mapping[str, str], db_path: Path, out: TextIO) -> int:
+    """`classification stats` or `answered stats`. A database that is not there to read, or holds
+    no account, is an error of one line and not an empty table: the counts are the service's, and
+    a table of nothing looks like a service with nothing stored. Nothing here may create the
+    database, so the default file is not opened when `GLOVEBOX_DB` is unset."""
+    if not env.get("GLOVEBOX_DB"):
+        raise AccessError(
+            "GLOVEBOX_DB is not set; set it to the service's database file, as the service has it"
+        )
+    if not db_path.is_file():
+        raise AccessError(
+            f"the database {db_path} does not exist; GLOVEBOX_DB must name the service's file"
+        )
+    accounts = Access(db_path).accounts()
+    if not accounts:
+        raise AccessError(
+            f"the database {db_path} has no accounts; is GLOVEBOX_DB the service's database file?"
+        )
+    store = Store(db_path)
+    if command == "answered":
+        answered_stats.render(accounts, store.answered_counts(), out)
+    else:
+        # The sync times are read first: a refresh in between then shows a time that is not
+        # later than the counts it comes with.
+        synced = {
+            sync["account_handle"]: sync["last_sync"]
+            for sync in store.account_sync([account.handle for account in accounts])
+        }
+        classification_stats.render(accounts, store.classification_outcomes(), synced, out)
+    return 0
 
 
 def _account(args: argparse.Namespace, access: Access, out: TextIO) -> int:

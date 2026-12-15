@@ -1,16 +1,19 @@
 """`glovebox classification stats`: where the `unknown` values come from (GLB-1.64).
 
 Counts only, per account and source: the stored items by classification status, and for each
-semantic field how many are `unknown` and why. The output holds the operator's own account
-names and numbers, and no handle, label, text or time (ADR 0001 is unchanged: the command
-runs on the gate host outside MCP, and what it prints could cross the gate).
+semantic field how many are `unknown` and why. They are as of each account's last successful
+read, whose minute the status rows show (GLB-1.84); the command reads nothing from a source.
+The output holds the operator's own account names and numbers, and no handle, label or text, and
+no time but that sync (ADR 0001 is unchanged: the command runs on the gate host outside MCP, and
+what it prints could cross the gate).
 """
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TextIO
 
 from glovebox.access import Account
+from glovebox.answered_stats import last_sync_cell
 from glovebox.classification import SEMANTIC_FIELDS
 from glovebox.store import STATUSES, ClassificationOutcome
 
@@ -34,9 +37,13 @@ def unknown_cause(outcome: ClassificationOutcome, field: str) -> str:
 
 
 def render(
-    accounts: Sequence[Account], outcomes: Iterable[ClassificationOutcome], out: TextIO
+    accounts: Sequence[Account],
+    outcomes: Iterable[ClassificationOutcome],
+    last_syncs: Mapping[str, str | None],
+    out: TextIO,
 ) -> None:
-    """Two tab-separated tables, one row per account, then one per account and field."""
+    """Two tab-separated tables, one row per account (with the minute of its last successful
+    sync, which the counts are as of), then one per account and field."""
     by_status: Counter[tuple[str, str]] = Counter()
     by_cause: Counter[tuple[str, str, str]] = Counter()
     names = {account.handle: account.name for account in accounts}
@@ -46,10 +53,11 @@ def render(
         by_status[outcome.account, outcome.status] += 1
         for field in outcome.unknown:
             by_cause[outcome.account, field, unknown_cause(outcome, field)] += 1
-    print("\t".join(("account", "source", *STATUSES)), file=out)
+    print("\t".join(("account", "source", "last_sync", *STATUSES)), file=out)
     for account in accounts:
         counts = (by_status[account.handle, status] for status in STATUSES)
-        print("\t".join((account.name, account.kind, *map(str, counts))), file=out)
+        synced = last_sync_cell(last_syncs.get(account.handle))
+        print("\t".join((account.name, account.kind, synced, *map(str, counts))), file=out)
     print(file=out)
     print("\t".join(("account", "source", "field", *CAUSES)), file=out)
     for account in accounts:

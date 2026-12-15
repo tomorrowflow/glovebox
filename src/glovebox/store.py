@@ -210,9 +210,11 @@ class AnsweredCounts:
     for the operator's statistics. `unknown_not_delivered` is the items that are `unknown` because
     the source says nothing of the operator's messages, `unknown_gap` those because a span in which
     they may be missing ends after the item; `outgoing` and `gaps` are the messages and spans
-    stored."""
+    stored. `last_sync` is the minute of the account's last successful read, which the counts
+    are as of, or None if it never had one."""
 
     account: str
+    last_sync: str | None = None
     yes: int = 0
     no: int = 0
     unknown_not_delivered: int = 0
@@ -689,8 +691,8 @@ class Store:
         """Why stored items read `answered` as they do, per account, for the operator's
         statistics: the served value of every item (`ANSWERED`, which the tools use) and, for an
         `unknown`, whether the source delivers the operator's messages at all. Counts only; no
-        tool serves it. The three reads share one transaction, so that a refresh that commits
-        between them cannot pair the causes of one read with the coverage of another."""
+        tool serves it. The reads share one transaction, so that a refresh that commits between
+        them cannot pair the causes of one read with the coverage, or the sync time, of another."""
         with self._reader() as database:
             database.execute("begin")
             items = database.execute(
@@ -708,15 +710,24 @@ class Store:
                     "select account_handle, count(*) from outgoing_gaps group by account_handle"
                 ).fetchall()
             )
+            synced = dict(
+                database.execute(
+                    "select account_handle, last_sync from sync_state"
+                    f" where last_sync != '{NEVER_SYNCED}'"
+                ).fetchall()
+            )
         by_value: Counter[tuple[str, str]] = Counter()
         for account, value, delivered in items:
             if value == "unknown":
                 value = "gap" if delivered else "not_delivered"
             by_value[account, value] += 1
-        accounts = {account for account, _, _ in items} | outgoing.keys() | gaps.keys()
+        accounts = (
+            {account for account, _, _ in items} | outgoing.keys() | gaps.keys() | synced.keys()
+        )
         return [
             AnsweredCounts(
                 account,
+                synced.get(account),
                 yes=by_value[account, "yes"],
                 no=by_value[account, "no"],
                 unknown_not_delivered=by_value[account, "not_delivered"],

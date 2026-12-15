@@ -34,6 +34,7 @@ FIELDS = (
     "proposed_times",
 )
 ACCOUNT_LABEL = "Work mail"
+SYNCED = "2026-01-10T12:00Z"  # the pinned `NOW` of `tests/conftest.py`, to the minute
 
 
 def tables(output: str) -> dict[str, list[dict[str, str]]]:
@@ -121,6 +122,11 @@ async def test_it_counts_every_status_per_account_and_every_cause_per_field(
         ("idle", "fixture_mail"): (0, 0, 0, 0, 0),
         ("work", "fixture_mail"): (1, 1, 1, 1, 1),
     }
+    assert {key: row["last_sync"] for key, row in statuses.items()} == {
+        ("chat", "fixture_messenger"): SYNCED,
+        ("idle", "fixture_mail"): "never",
+        ("work", "fixture_mail"): SYNCED,
+    }
     causes = {(row["account"], row["field"]): counts(row, CAUSES) for row in shown["causes"]}
     assert {account for account, _ in causes} == {"chat", "idle", "work"}
     assert {field for _, field in causes} == set(FIELDS)
@@ -168,7 +174,10 @@ async def test_it_prints_counts_and_account_names_and_nothing_else(
     names = {
         "account",
         "source",
+        "last_sync",
+        "never",
         "field",
+        SYNCED,
         "work",
         "chat",
         "idle",
@@ -178,7 +187,8 @@ async def test_it_prints_counts_and_account_names_and_nothing_else(
     assert words <= names | set(STATUSES) | set(CAUSES) | set(FIELDS) | set(
         re.findall(r"[0-9]+", output)
     )
-    for forbidden in (*handles, ACCOUNT_LABEL, "2026", "bob@example.test", "+15550103", "marker"):
+    assert set(re.findall(r"2026-[0-9T:Z-]+", output)) == {SYNCED}
+    for forbidden in (*handles, ACCOUNT_LABEL, "bob@example.test", "+15550103", "marker"):
         assert forbidden not in output
 
 
