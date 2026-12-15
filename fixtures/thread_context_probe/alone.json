@@ -1,5 +1,5 @@
 {
-  "note": "Fictional probe for GLB-1.87 (docs/prd/thread-context.md): eight messenger replies whose meaning depends on an earlier message of their thread, each as the classifier sees it today, alone. The labels are what a person who read the thread would give, so this file measures what single-message classification costs; with_context.json holds the same messages with the earlier ones in front. Every message is invented. Never put real, pseudonymised or production-copied data here (ADR 0007).",
+  "note": "Fictional probe for GLB-1.87 (docs/prd/thread-context.md): eight messenger replies whose meaning depends on an earlier message of their thread, each as the classifier sees it today, alone. The labels are what a person who read the thread would give, so this file measures what single-message classification costs (the deadline of 03 is labelled explicit because the thread names its date, though this text does not); with_context.json holds the same messages with the earlier ones in front. Every message is invented. Never put real, pseudonymised or production-copied data here (ADR 0007).",
   "reference_time": "2026-01-15T12:00Z",
   "topics": [
     {"id": "billing", "name": "Invoices and payments", "description": "Money owed, paid or refunded: invoices, receipts, payment reminders, charges."},
@@ -14,8 +14,8 @@
       "id": "thread-de-01",
       "style": "messenger",
       "language": "de",
-      "text": "Super, so gegen 13 Uhr?",
-      "labels": {"topic": "meetings", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-28"]},
+      "text": "Prima, dann um 14 Uhr?",
+      "labels": {"topic": "meetings", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-27"]},
       "deadline_kind": "absent"
     },
     {
@@ -39,7 +39,7 @@
       "style": "messenger",
       "language": "en",
       "text": "Yes! 19:30?",
-      "labels": {"topic": "personal", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-17"]},
+      "labels": {"topic": "personal", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-24"]},
       "deadline_kind": "absent"
     },
     {

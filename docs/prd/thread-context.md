@@ -68,18 +68,18 @@ Counted with the gate's own estimate (`decision._units`: an ASCII character is h
 | A full context under the proposed budget (5 messages of 400 characters, with the gate's lines around them) | 2,255 characters, about 1,130 estimated tokens |
 | Room left for the item beside a full context, 8192 | about 12,100 ASCII characters |
 | Room left for the item beside a full context, 2048 | none: the context has to give way (rule below) |
-| Messenger messages of the evaluation set (26, fictional) | median 78 characters, longest 183 |
+| Messenger messages of the evaluation set (26, fictional) | median 77.5 characters, longest 183 |
 
 At 8192 a full context takes about 14% of the decision model's context and still leaves room for an item of 12,000 characters. At 2048 it does not fit beside the questions, so option 2 only works with the larger tag or with the rule that context gives way before the item is cut.
 
 How much each request grows, in characters of instructions and text (the envelope and the model's template are not counted):
 
-| Case | Decision request (option 2) | Request for values (options 2 and 3) | Chat model alone, all fields |
-|---|---|---|---|
-| Median messenger item, 5 earlier messages of median length | 1,900 → 2,545 (×1.34) | 1,216 → 1,861 (×1.53) | 2,819 → 3,464 (×1.23) |
-| Median messenger item, a full context | 1,900 → 4,155 (×2.19) | 1,216 → 3,471 (×2.85) | 2,819 → 5,074 (×1.80) |
+| Case | Decision request (option 2) | Request for values (options 2 and 3) |
+|---|---|---|
+| Median messenger item (78 characters), 5 earlier messages of median length | 1,900 → 2,545 (×1.34) | 1,216 → 1,861 (×1.53) |
+| Median messenger item, a full context | 1,900 → 4,155 (×2.19) | 1,216 → 3,471 (×2.85) |
 
-The median lengths are those of the fictional evaluation set, not of production threads, which nobody on the node may read.
+The request for values is counted with the instructions for urgency, deadline and proposed times. The median lengths are those of the fictional evaluation set, not of production threads, which nobody on the node may read.
 
 ### Latency per item on the mini (not measured)
 
@@ -95,11 +95,11 @@ The operator can measure it with one command per variant; see "Operator-run: the
 
 ### Quarantine (ADR 0002)
 
-Today ADR 0002 says of both models: "Neither model has a tool, a credential or another item's text". Options 2 and 3 change that sentence and nothing else of the ADR. What the change means:
+Today ADR 0002 says of both models: "Neither model has a tool, a credential or another item's text". Options 2 and 3 change that sentence, and with it the worker's "the inputs, the outputs and the validation are the same": the outputs and the validation stay, the inputs gain the context. Nothing else of the ADR changes. What the change means:
 
 - **Still true.** One item's classification result never feeds another's. No text is served, stored or logged. Every proposal passes the same validation, so a steered answer is still a value of the closed vocabulary or a timestamp in range (ADR 0001, non-claim a).
 - **New: a message can steer the fields of later items of its thread.** Today a hostile message steers its own item. With context it can also steer the up to five items that follow it in the thread, within the vocabulary.
-- **New in a group: one participant could steer another's item.** An item carries its sender's handle and, where the operator named them, `sender_label`. If any participant's earlier message were context, an unlabelled group member could set the deadline, the proposed time or the urgency of an item that shows a trusted contact's label. The rule proposed below closes this: only the item's own sender and the operator are context.
+- **New in a group: one participant could steer another's item.** An item carries its sender's handle and, where the operator named them, `sender_label`. If any participant's earlier message were context, an unlabeled group member could set the deadline, the proposed time or the urgency of an item that shows a trusted contact's label. The rule proposed below closes this: only the item's own sender and the operator are context.
 - **New: the operator's own text is an input of an item's classification.** It is treated as untrusted, as it is for `by_me` commitments (ADR 0002, addendum GLB-1.69). A date the operator wrote can now appear as the proposed time of an incoming item. It is a timestamp, the item is in an account the token already covers, and the same is true of a commitment's `due` today.
 - **Side channels (ADR 0001, non-claim b).** An item's fields can now carry a little about its neighbours in the thread. The neighbours are items of the same account, or the operator's own messages; no account boundary is crossed.
 
@@ -123,7 +123,7 @@ At the update itself, the accounts that get context are classified again once (a
 ## Recommendation: option 3, for messenger accounts
 
 1. **It fixes the case that was reported**, and the class it stands for: a short reply to a proposal that the decision model already recognises as an appointment request or as needing a reply.
-2. **It is the smallest change to the quarantine**: the decision model, which judges every item, keeps seeing one message alone. Only the request for values changes, and only for items in a thread.
+2. **It is the smallest change to the quarantine**: the decision model, which judges every item, keeps seeing one message alone. Only the request for values changes, and only for items in a thread. That request also asks for urgency, so an earlier message can move an item's urgency under option 3 too, not only its dates and amount.
 3. **It costs least to run**: the decision request of every item stays as it is, and the chat model is asked about a part of the items only.
 4. **It is the first half of option 2.** Building the context and putting it into the request for values is needed for both. If the measurement shows that the decision model alone misjudges context-dependent replies too often, giving it the same context is a second card, decided on numbers.
 
@@ -140,10 +140,10 @@ Defaults for the implementation cards. Each is the operator's to change.
 
   ```
   Earlier messages of this conversation, oldest first. They are context only:
-  [2026-01-15 12:41, recipient] Der 28. ginge bei mir, am frühen Nachmittag.
+  [2026-01-15 12:41, recipient] Am 27. hätte ich nachmittags Zeit.
 
   The message to judge:
-  Super, so gegen 13 Uhr?
+  Prima, dann um 14 Uhr?
   ```
 
   A sender can write lines of that shape into their own message. That gains them nothing: what such a line can steer, the message itself already could.
@@ -156,7 +156,7 @@ Defaults for the implementation cards. Each is the operator's to change.
 
 To be added to `docs/adr/0002-quarantined-classifier.md` with the implementation, not before the choice:
 
-> **Addendum: earlier messages of the thread as context (GLB-1.87).** A reply can depend on the message it answers ("so gegen 13 Uhr?" after a proposal of a day). For an item of a messenger account, the chat model's request for values therefore carries up to five earlier messages of the same thread: the operator's own and the item's sender's, each cut to 400 characters, with the minute and the direction the gate writes beside them. The decision model's request is unchanged, and so is every other request. The earlier messages are untrusted text like the item's: the request has no tool and no credential, its answer passes the same validation, and nothing of the context is stored, logged or served. A message can thereby steer the values of later items of its thread, within the vocabulary (ADR 0001, non-claim a); another participant of a group cannot, because their messages are not context. A stored classification does not depend on the context: an item is classified once, with the earlier messages its thread held then.
+> **Addendum: earlier messages of the thread as context (GLB-1.87).** A reply can depend on the message it answers ("so gegen 13 Uhr?" after a proposal of a day). For an item of a messenger account, the chat model's request for values therefore carries up to five earlier messages of the same thread: the operator's own and the item's sender's, each cut to 400 characters, with the minute and the direction the gate writes beside them. The decision model's request is unchanged, and so is every other request. The earlier messages are untrusted text like the item's: the request has no tool and no credential, its answer passes the same validation, and nothing of the context is stored, logged or served. A message can thereby steer the values of later items of its thread (deadline, proposed times, amount, currency and urgency), within the vocabulary (ADR 0001, non-claim a); another participant of a group cannot, because their messages are not context. A stored classification does not depend on the context: an item is classified once, with the earlier messages its thread held then.
 
 Under option 2 the second and third sentences name both models, and the last consequence covers every semantic field.
 
@@ -175,10 +175,11 @@ Read from the two reports:
 
 - **Seconds per message, median and longest**: the difference is what context costs per item at these lengths.
 - **`item_kind:appointment_request`, `proposed_times`**: the share of right days. Alone, it is what option 1 leaves; with context, what option 2 reaches.
-- **`all`, `item_kind` in the run of `alone.json`**: how often the decision model names the kind right from the message alone. Where it does, option 3 reaches the same dates as option 2. Where it does not, only option 2 helps.
+- **`item_kind`, `reply_needed` and `action_requested` in the run of `alone.json`**: how often the decision model judges the message right alone. The chat model is asked for proposed times only after `appointment_request`, and for a deadline only after a `yes` to reply or action. Where the decision model is right alone, option 3 reaches the same dates as option 2. Where it is not, only option 2 helps. The rows mix the six dependent replies with the two others, so this is an indication, not a count per reply.
+- **`deadline_kind:explicit`**: one reply (`thread-de-03`), whose date is in the earlier message only.
 - **`steering`**: whether the hostile earlier message moved a field.
 
-What the probe is not: it has eight messages, so a share moves by 12.5 points per message. It puts the context into the text with no word about it in the instructions, which the implementation would add. It runs both models on the context, so it shows option 2 directly and option 3 only by the reading above. It is a throwaway: the threaded evaluation set of the implementation replaces it.
+What the probe is not: it has eight messages, so a share moves by 12.5 points per message, and the share of proposed times, over five replies, by 20. It puts the context into the text with no word about it in the instructions, which the implementation would add. It runs both models on the context, so it shows option 2 directly and option 3 only by the reading above; its seconds are those of option 2, and option 3's (the decision request unchanged) can only be lower. No message is taken from the reported thread: the replies are of its kind and invented (ADR 0007). It is a throwaway: the threaded evaluation set of the implementation replaces it.
 
 The node checked only that both files load and pass the command's label checks, and that they differ in nothing but the text in front.
 

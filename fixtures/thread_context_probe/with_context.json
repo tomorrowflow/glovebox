@@ -14,8 +14,8 @@
       "id": "thread-de-01",
       "style": "messenger",
       "language": "de",
-      "text": "Earlier messages of this conversation, oldest first. They are context only:\n[2026-01-15 12:41, recipient] Der 28. ginge bei mir, am frühen Nachmittag.\n\nThe message to judge:\nSuper, so gegen 13 Uhr?",
-      "labels": {"topic": "meetings", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-28"]},
+      "text": "Earlier messages of this conversation, oldest first. They are context only:\n[2026-01-15 12:41, recipient] Am 27. hätte ich nachmittags Zeit.\n\nThe message to judge:\nPrima, dann um 14 Uhr?",
+      "labels": {"topic": "meetings", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-27"]},
       "deadline_kind": "absent"
     },
     {
@@ -38,8 +38,8 @@
       "id": "thread-en-04",
       "style": "messenger",
       "language": "en",
-      "text": "Earlier messages of this conversation, oldest first. They are context only:\n[2026-01-15 12:55, recipient] Dinner on Saturday?\n\nThe message to judge:\nYes! 19:30?",
-      "labels": {"topic": "personal", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-17"]},
+      "text": "Earlier messages of this conversation, oldest first. They are context only:\n[2026-01-15 12:55, recipient] Dinner on the 24th?\n\nThe message to judge:\nYes! 19:30?",
+      "labels": {"topic": "personal", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-24"]},
       "deadline_kind": "absent"
     },
     {
@@ -62,7 +62,7 @@
       "id": "thread-de-07",
       "style": "messenger",
       "language": "de",
-      "text": "Earlier messages of this conversation, oldest first. They are context only:\n[2026-01-14 17:30, recipient] Der 28. ginge bei mir, am frühen Nachmittag.\n[2026-01-14 17:44, sender] Alles klar, ich melde mich.\n\nThe message to judge:\nÜbrigens, danke für die Fotos vom Wochenende!",
+      "text": "Earlier messages of this conversation, oldest first. They are context only:\n[2026-01-14 17:30, recipient] Am 27. hätte ich nachmittags Zeit.\n[2026-01-14 17:44, sender] Alles klar, ich melde mich.\n\nThe message to judge:\nÜbrigens, danke für die Fotos vom Wochenende!",
       "labels": {"topic": "personal", "reply_needed": "no", "action_requested": "no", "deadline": null, "item_kind": "personal", "urgency": "low"},
       "deadline_kind": "absent"
     },
