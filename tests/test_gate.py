@@ -145,6 +145,24 @@ def storage_files(db: Path) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in db.parent.glob(db.name + "*")}
 
 
+def test_storage_files_skips_a_journal_that_sqlite_removes_before_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "stack.db"
+    db.write_bytes(b"database")
+    (tmp_path / "stack.db-journal").write_bytes(b"journal")
+    read_bytes = Path.read_bytes
+
+    def read_after_commit(path: Path) -> bytes:
+        if path.name.endswith("-journal"):
+            path.unlink()
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_after_commit)
+
+    assert storage_files(db) == {"stack.db": b"database"}
+
+
 @contextmanager
 def counting_source(fixture: dict[str, object]) -> Iterator[tuple[str, list[str]]]:
     """An HTTP mail source that records each request it receives."""
