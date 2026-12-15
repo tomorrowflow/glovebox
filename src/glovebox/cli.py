@@ -264,13 +264,7 @@ def _stats(command: str, env: Mapping[str, str], db_path: Path, out: TextIO) -> 
     if command == "answered":
         answered_stats.render(accounts, store.answered_counts(), out)
     else:
-        # The sync times are read first: a refresh in between then shows a time that is not
-        # later than the counts it comes with.
-        synced = {
-            sync["account_handle"]: sync["last_sync"]
-            for sync in store.account_sync([account.handle for account in accounts])
-        }
-        classification_stats.render(accounts, store.classification_outcomes(), synced, out)
+        classification_stats.render(accounts, store.classification_snapshot(), out)
     return 0
 
 
