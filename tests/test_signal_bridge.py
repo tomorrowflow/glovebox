@@ -1293,7 +1293,7 @@ def test_the_bridge_counts_what_signal_cli_tells_it_by_kind_and_stats_prints_cou
 
     newest = _minute_of(NOW)
     assert [line for line in printed if line.startswith("heard")] == [
-        f"heard, messages from others: 1, newest {newest}",
+        f"heard, messages, edits and deletions from others: 1, newest {newest}",
         f"heard, the operator's messages kept: 1, newest {newest}",
         f"heard, the operator's messages not kept: 3, newest {newest}",
         f"heard, other syncs from the operator's devices: 1, newest {newest}",
@@ -1311,9 +1311,8 @@ def test_what_the_bridge_heard_is_counted_for_the_window_only(tmp_path: Path) ->
 
     printed = signal_bridge.history_summary(path, NOW)
 
-    assert (
-        f"heard, messages from others: 1, newest {_minute_of(NOW - timedelta(days=2))}" in printed
-    )
+    newest = _minute_of(NOW - timedelta(days=2))
+    assert f"heard, messages, edits and deletions from others: 1, newest {newest}" in printed
 
 
 def test_a_history_from_before_the_bridge_counted_what_it_heard_says_so(tmp_path: Path) -> None:

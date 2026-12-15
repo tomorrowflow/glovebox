@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from glovebox.answered_stats import COLUMNS
 from tests.client import LIST_TOOL, agent_client
 from tests.conftest import GateStarter, operator
 from tests.test_answered import (
@@ -29,8 +30,6 @@ from tests.test_queries import call
 from tests.test_signal import CAROL, DAVE, SIGNAL
 from tests.test_signal_bridge import add_account, running_bridge
 from tests.test_signal_bridge import message as signal_message
-
-COLUMNS = ("yes", "no", "unknown_not_delivered", "unknown_gap", "outgoing", "gaps")
 
 
 def answered_rows(output: str) -> dict[str, dict[str, str]]:

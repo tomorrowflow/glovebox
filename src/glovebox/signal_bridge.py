@@ -98,7 +98,7 @@ COMPACT_SEPARATORS: Final = (",", ":")
 # phone's own sent messages reach this device at all is told by `sent` and `sent_dropped` against
 # `sync_other` and `other`, which show that it hears anything.
 HEARD: Final = {
-    "received": "messages from others",
+    "received": "messages, edits and deletions from others",
     "sent": "the operator's messages kept",
     "sent_dropped": "the operator's messages not kept",
     "sync_other": "other syncs from the operator's devices",
@@ -481,9 +481,9 @@ def history_summary(path: Path, now: datetime) -> list[str]:
             f"sent messages kept: {window_of('sent', 'sent')}",
             f"lost messages: {window_of('missed', 'at')}",
         ]
-        counted = db.execute("select 1 from sqlite_master where name = 'heard'").fetchone()
+        has_counts = db.execute("select 1 from sqlite_master where name = 'heard'").fetchone()
         heard = dict.fromkeys(HEARD, (0, 0))
-        if counted:
+        if has_counts:
             heard.update(
                 (kind, (count, last))
                 for kind, count, last in db.execute(
@@ -497,7 +497,7 @@ def history_summary(path: Path, now: datetime) -> list[str]:
         f"coverage spans: {len(spans)}, listening {listening} minutes"
         f" of the window's {WINDOW // timedelta(minutes=1)}"
     )
-    if counted:
+    if has_counts:
         lines.extend(
             f"heard, {HEARD[kind]}: {count}" + (f", newest {_minute(last)}" if count else "")
             for kind, (count, last) in heard.items()
