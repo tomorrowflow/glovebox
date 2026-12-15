@@ -394,8 +394,8 @@ def _moment(
     `reference`, a time of day alone (`13:00`) names its next occurrence after the receipt."""
     if not isinstance(value, str):
         return None
-    if reference is not None and TIME_OF_DAY_SHAPE.fullmatch(value):
-        parsed = _next_occurrence(value, reference)
+    if reference is not None and (clock := TIME_OF_DAY_SHAPE.fullmatch(value)):
+        parsed = _next_occurrence(time(int(clock[1]), int(clock[2])), reference)
     elif DEADLINE_SHAPE.fullmatch(value):
         try:
             parsed = datetime.fromisoformat(value).astimezone(UTC).replace(second=0, microsecond=0)
@@ -408,18 +408,17 @@ def _moment(
     return minute(parsed)
 
 
-def _next_occurrence(time_of_day: str, reference: Reference) -> datetime:
+def _next_occurrence(clock: time, reference: Reference) -> datetime:
     """The first moment after the receipt at which the clock of the reference's zone shows
-    `time_of_day` (`HH:MM`), in UTC. A day on which the clocks skip that time has none, and the
-    next day's is taken."""
-    clock = time(int(time_of_day[:2]), int(time_of_day[3:]))
+    `clock`, in UTC. A day on which the clocks skip that time has none, and the next day's is
+    taken; on a day it is shown twice (the clocks going back) both count."""
     day = reference.received.astimezone(reference.zone).date()
     while True:
         local = datetime.combine(day, clock, reference.zone)
-        moment = local.astimezone(UTC)
-        exists = moment.astimezone(reference.zone).time() == clock
-        if exists and moment > reference.received:
-            return moment
+        moments = sorted(local.replace(fold=fold).astimezone(UTC) for fold in (0, 1))
+        for moment in moments:
+            if moment.astimezone(reference.zone).time() == clock and moment > reference.received:
+                return moment
         day += timedelta(days=1)
 
 

@@ -79,7 +79,7 @@ def classify(
     [
         "Das wäre dann so gegen 13 Uhr?",
         "Wir treffen uns um 13.",
-        "Does 1 pm work?",
+        "Does it work at 1 pm?",
         "How about around 1 pm?",
     ],
 )
@@ -133,6 +133,17 @@ def test_a_time_that_does_not_exist_on_the_day_resolves_to_the_next_that_does(
     result = classify(tmp_path, chat_says(proposed_times=["02:30"]), received=received)
 
     assert result.proposed_times == ("2027-03-29T00:30Z",)
+
+
+def test_a_time_shown_twice_on_the_day_the_clocks_go_back_is_the_first_one_after_receipt(
+    tmp_path: Path,
+) -> None:
+    """02:30 is shown at 00:30 UTC (CEST) and at 01:30 UTC (CET) on 2026-10-25 in Berlin."""
+    received = datetime(2026, 10, 25, 0, 45, tzinfo=UTC)  # 02:45 CEST
+
+    result = classify(tmp_path, chat_says(proposed_times=["02:30"]), received=received)
+
+    assert result.proposed_times == ("2026-10-25T01:30Z",)
 
 
 @pytest.mark.parametrize(
