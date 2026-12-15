@@ -497,8 +497,6 @@ def history_summary(path: Path, now: datetime) -> list[str]:
         f"coverage spans: {len(spans)}, listening {listening} minutes"
         f" of the window's {WINDOW // timedelta(minutes=1)}"
     )
-    # Whether the operator's own messages reach this device at all: `sent` and `sent not kept`
-    # against what else it hears.
     if counted:
         lines.extend(
             f"heard, {HEARD[kind]}: {count}" + (f", newest {_minute(last)}" if count else "")
