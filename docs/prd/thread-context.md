@@ -179,9 +179,10 @@ Read from the two reports:
 - **Seconds per message, median and longest**: the difference is what context costs per item at these lengths under option 2.
 - **`item_kind:appointment_request`, `proposed_times`**: the share of right days. Alone, it is what option 1 leaves; with context, what option 2 reaches.
 - **`item_kind`, `reply_needed` and `action_requested` in the run of `alone.json`**: indirect evidence for option 3, and nothing more. Under option 3 the decision model sees the message alone, and the chat model is asked for proposed times only after `appointment_request` and for a deadline after a `yes` to reply or to action. The rows show how far the standalone answers agree with the labels, one field at a time. They are not a count or a rate of the requests option 3 would make:
-  - Each row is a total for one field. A deadline is asked for when either answer is `yes`, and separate totals for reply and action do not show which answers fell on the same message.
-  - A row counts agreement with the label, not the answer given. A message can disagree with its label on one field and still be asked about. The `action_label` rows split the action answers by label, and are per field all the same.
-  - The rows mix the six dependent replies with the two others.
+  - Each row is a total for one field over a group of messages. Either `yes` is enough for the deadline, and separate totals for reply and action do not show which answers fell on the same message.
+  - A row counts agreement with the label and the `unknown` answers, not the answer given. A message can disagree with its label on one field and still be asked about. The `action_label` rows split the action answers by label, so the number of `yes` answers to action can be worked out from them; the reply answers have no such split, and the overlap of the two stays out of sight.
+  - Most groups mix the six dependent replies with the two others.
+  - A group of one message is the exception, and it is one message: with these eight, `language:fr` and `steering` hold one each, and `action_label:yes` holds `thread-de-03` alone. Such a row can settle what would be asked about that message. It is still no rate.
 
   Low agreement on these fields is a reason to doubt that option 3 reaches the replies it aims at; high agreement does not show that it does. Neither says anything about the date the chat model would write. The report has no row for the combined decision, and none is proposed for this probe.
 - **`deadline_kind:explicit`**: one reply (`thread-de-03`), whose date is in the earlier message only.
