@@ -12,6 +12,7 @@ anything about a real model's quality.
 """
 
 import json
+import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -172,14 +173,26 @@ def test_one_time_that_cannot_be_read_makes_the_whole_list_unknown(tmp_path: Pat
 @pytest.mark.parametrize(
     "body", ["Morgen gegen 13 Uhr?", "Can we say tomorrow around 1 pm?", "Dienstag um 13 Uhr."]
 )
-def test_a_full_date_time_is_not_moved_by_the_time_of_day_rule(tmp_path: Path, body: str) -> None:
-    """The model counts the named day from the reference time and answers a full date-time."""
-    chat = chat_says(proposed_times=["2026-12-15T13:00:00+01:00"])
+def test_a_named_day_stays_that_day_where_the_same_time_with_no_day_is_today(
+    tmp_path: Path, body: str
+) -> None:
+    """Received at 10:00 in Berlin on Monday, 13:00 is still to come today. The model counts
+    the named day from the reference time and answers a full date-time for tomorrow, which stays
+    tomorrow. The control, the same time of day with no day, is today's."""
+    received = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+    text = f"Subject s\n\n{body}"
 
-    result = classify(tmp_path, chat, text=f"Subject s\n\n{body}")
+    named = classify(
+        tmp_path,
+        chat_says(proposed_times=["2026-12-15T13:00:00+01:00"]),
+        text=text,
+        received=received,
+    )
+    undated = classify(tmp_path, chat_says(proposed_times=["13:00"]), text=text, received=received)
 
-    assert result.proposed_times == ("2026-12-15T12:00Z",)
-    assert result.status == "classified"
+    assert named.proposed_times == ("2026-12-15T12:00Z",)
+    assert named.status == "classified"
+    assert undated.proposed_times == ("2026-12-14T12:00Z",)
 
 
 def test_dated_and_undated_times_are_sorted_together(tmp_path: Path) -> None:
@@ -190,7 +203,9 @@ def test_dated_and_undated_times_are_sorted_together(tmp_path: Path) -> None:
     assert result.proposed_times == ("2026-12-15T12:00Z", "2026-12-16T09:00Z")
 
 
-def test_the_prompt_asks_for_a_time_of_day_as_hh_mm(tmp_path: Path) -> None:
+def test_the_prompt_asks_for_hh_mm_with_no_day_and_a_full_date_time_for_a_named_day(
+    tmp_path: Path,
+) -> None:
     state = seed_state(tmp_path / "state", "{}", "{}")
     with deciding(APPOINTMENT) as decision, standin("inference-local", state) as local:
         backend = HybridClassifier(
@@ -203,7 +218,11 @@ def test_the_prompt_asks_for_a_time_of_day_as_hh_mm(tmp_path: Path) -> None:
 
     [request] = local.seen
     system = str(request.json["messages"][0]["content"])
-    assert "HH:MM" in system
+    [wanted] = re.findall(r'^- "proposed_times": (.*?)(?=^- "|\Z)', system, re.M | re.S)
+    wanted = " ".join(wanted.split())
+    assert "HH:MM" in wanted
+    assert "no day at all" in wanted
+    assert 'says "tomorrow" or "Friday" names a day: give the full date-time' in wanted
 
 
 # --- a near appointment request is urgent ----------------------------------------------------
