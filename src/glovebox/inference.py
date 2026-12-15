@@ -57,8 +57,9 @@ the amount due as a plain number with at most two decimals (for example 120.50),
 CURRENCY_DEFINITION = """\
 "EUR", "CHF", "USD" or "GBP", or "unknown" if it is none of these or not stated."""
 PROPOSED_TIMES_DEFINITION = """\
-a list of at most 3 proposed start times, each as ISO 8601 with a UTC offset, an empty \
-list if none is named, or "unknown" if you cannot tell."""
+a list of at most 3 proposed start times, each as ISO 8601 with a UTC offset, or as HH:MM \
+(24-hour, for example 13:00) if the message names a time of day and no day, an empty list \
+if none is named, or "unknown" if you cannot tell."""
 COMMITMENT_DEFINITION = """\
 "yes" if the writer promises to do something or to deliver something, "no" if not, \
 "unknown" if you cannot tell."""
