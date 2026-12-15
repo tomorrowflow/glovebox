@@ -1272,6 +1272,158 @@ def _minute_of(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:00Z")
 
 
+def test_the_bridge_counts_what_signal_cli_tells_it_by_kind_and_stats_prints_counts_only(
+    tmp_path: Path,
+) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    bridge = Bridge(ACCOUNT, tmp_path / "data" / "signal-cli", History(path), Clock())
+    syncs: list[dict[str, object]] = [
+        sync({"destinationNumber": DAVE}, sent=2, message="sent secret"),
+        sync({"destinationNumber": DAVE}, sent=3, reaction={"emoji": "x"}),
+        sync({"destinationNumber": DAVE}, sent=4, message=None),
+        sync({}, sent=5),  # claims to be a message of the operator and cannot be placed
+        envelope(ACCOUNT, 6, syncMessage={"readMessages": [{"sender": DAVE, "timestamp": 1}]}),
+        envelope(DAVE, 7, receiptMessage={"type": "DELIVERY"}),
+        envelope(DAVE, 8, typingMessage={"action": "STARTED"}),
+    ]
+
+    for params in [message(DAVE, 1, "received secret"), *syncs]:
+        bridge.ingest(notification(params))
+    printed = signal_bridge.history_summary(path, NOW)
+
+    newest = _minute_of(NOW)
+    assert [line for line in printed if line.startswith("heard")] == [
+        f"heard, messages, edits and deletions from others: 1, newest {newest}",
+        f"heard, the operator's messages kept: 1, newest {newest}",
+        f"heard, the operator's messages not kept: 3, newest {newest}",
+        "heard, the operator's messages heard but not stored: 0",
+        f"heard, other syncs from the operator's devices: 1, newest {newest}",
+        f"heard, anything else: 2, newest {newest}",
+        "heard, notifications that could not be counted: 0",
+    ]
+    assert not any(word in "\n".join(printed) for word in ("secret", "+1555", "dm:"))
+
+
+def heard_counts(printed: list[str]) -> dict[str, str]:
+    """The `heard` lines of a summary, as the number after each label."""
+    return {
+        line.partition(": ")[0].removeprefix("heard, "): line.partition(": ")[2].split(",")[0]
+        for line in printed
+        if line.startswith("heard, ")
+    }
+
+
+def test_a_sent_sync_that_could_not_be_stored_is_counted_apart_and_ingestion_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    history = History(path)
+    bridge = Bridge(ACCOUNT, tmp_path / "data" / "signal-cli", history, Clock())
+    failures = failing_once(history, monkeypatch)
+
+    bridge.ingest(notification(sync({"destinationNumber": DAVE}, sent=1, message="lost words")))
+    bridge.ingest(notification(message(DAVE, 2, "kept words")))
+    printed = signal_bridge.history_summary(path, NOW)
+
+    assert failures == ["locked"]
+    assert stored_texts(path) == ["kept words"]  # the next notification was read and kept
+    counts = heard_counts(printed)
+    # The sync arrived, so the phone does reach the bridge; it is told apart from one that never
+    # came, and the summary says that the counts cannot show where the messages stop.
+    assert counts["the operator's messages heard but not stored"] == "1"
+    assert counts["the operator's messages kept"] == "0"
+    assert counts["messages, edits and deletions from others"] == "1"
+    # The check is inconclusive up to the last of them, and only up to it.
+    assert f"heard: incomplete up to {_minute_of(NOW)}" in "\n".join(printed)
+
+
+def test_a_sent_sync_that_could_not_be_read_is_counted_as_arrived_and_not_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    bridge = Bridge(ACCOUNT, tmp_path / "data" / "signal-cli", History(path), Clock())
+    real_parse = signal_bridge.parse_envelope
+    failures: list[str] = []
+
+    def parse(params: object) -> Event | None:
+        if not failures:
+            failures.append("shape")
+            raise ValueError("a shape nobody foresaw")
+        return real_parse(params)
+
+    monkeypatch.setattr(signal_bridge, "parse_envelope", parse)
+
+    bridge.ingest(notification(sync({"destinationNumber": DAVE}, sent=1, message="lost words")))
+    bridge.ingest(notification(message(DAVE, 2, "kept words")))
+    counts = heard_counts(signal_bridge.history_summary(path, NOW))
+
+    assert failures == ["shape"] and stored_texts(path) == ["kept words"]
+    assert counts["the operator's messages heard but not stored"] == "1"
+    assert counts["the operator's messages not kept"] == "0"
+
+
+def test_a_count_that_could_not_be_written_is_made_up_by_the_next_and_the_summary_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    history = History(path)
+    bridge = Bridge(ACCOUNT, tmp_path / "data" / "signal-cli", history, Clock())
+    real_note = history.note_heard
+    failures: list[str] = []
+
+    def note_heard(kind: str, now: datetime, count: int = 1) -> None:
+        if not failures:
+            failures.append("locked")
+            raise sqlite3.OperationalError("database is locked")
+        real_note(kind, now, count)
+
+    monkeypatch.setattr(history, "note_heard", note_heard)
+
+    written = millis(NOW)
+    bridge.ingest(
+        notification(sync({"destinationNumber": DAVE}, sent=written, message="kept words"))
+    )
+    bridge.ingest(notification(message(DAVE, 2, "also kept")))
+    printed = signal_bridge.history_summary(path, NOW)
+
+    assert failures == ["locked"]
+    # No message was lost for it: both were kept, though the first was not counted.
+    assert stored_texts(path) == ["also kept"]
+    assert [text for *_, text in history.recent_sent(NOW)] == ["kept words"]
+    counts = heard_counts(printed)
+    assert counts["notifications that could not be counted"] == "1"
+    assert counts["messages, edits and deletions from others"] == "1"
+    assert counts["the operator's messages kept"] == "0"  # the count that failed is not guessed
+    assert f"heard: incomplete up to {_minute_of(NOW)}" in "\n".join(printed)
+    # Where no later count makes it up, the bridge's stderr is the only trace, and holds no text.
+    assert capsys.readouterr().err == "signal bridge: could not count a notification\n"
+
+
+def test_what_the_bridge_heard_is_counted_for_the_window_only(tmp_path: Path) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    history = History(path)
+    history.note_heard("received", NOW - timedelta(days=31))
+    history.note_heard("received", NOW - timedelta(days=2))
+    history.prune(NOW)
+
+    printed = signal_bridge.history_summary(path, NOW)
+
+    newest = _minute_of(NOW - timedelta(days=2))
+    assert f"heard, messages, edits and deletions from others: 1, newest {newest}" in printed
+
+
+def test_a_history_from_before_the_bridge_counted_what_it_heard_says_so(tmp_path: Path) -> None:
+    path = private_directory(tmp_path / "data") / "history.db"
+    History(path)
+    with closing(sqlite3.connect(path)) as database, database:
+        database.execute("drop table heard")
+
+    printed = signal_bridge.history_summary(path, NOW)
+
+    assert "heard: not counted before the bridge was last restarted" in printed
+    assert not any(line.startswith("heard, ") for line in printed)
+
+
 @pytest.mark.parametrize(
     ("start", "end", "spans", "minutes"),
     [
