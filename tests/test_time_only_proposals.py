@@ -218,11 +218,11 @@ def test_the_prompt_asks_for_hh_mm_with_no_day_and_a_full_date_time_for_a_named_
 
     [request] = local.seen
     system = str(request.json["messages"][0]["content"])
-    [wanted] = re.findall(r'^- "proposed_times": (.*?)(?=^- "|\Z)', system, re.M | re.S)
-    wanted = " ".join(wanted.split())
-    assert "HH:MM" in wanted
-    assert "no day at all" in wanted
-    assert 'says "tomorrow" or "Friday" names a day: give the full date-time' in wanted
+    [asked] = re.findall(r'^- "proposed_times": (.*?)(?=^- "|\Z)', system, re.M | re.S)
+    definition = " ".join(asked.split())
+    assert "HH:MM" in definition
+    assert "no day at all" in definition
+    assert 'says "tomorrow" or "Friday" names a day: give the full date-time' in definition
 
 
 # --- a near appointment request is urgent ----------------------------------------------------
