@@ -12,7 +12,7 @@ of a backend; nothing here says anything about a model's quality.
 import json
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -36,19 +36,19 @@ APPOINTMENT = {
     "item_kind": "appointment_request",
     "proposed_times": ["2026-12-15T10:00:00+01:00", "2026-12-16T10:00:00+01:00"],
 }
-DEADLINE = {**GOOD, "deadline": "2026-12-15T09:00:00+01:00"}
+DEADLINE = {**GOOD, "deadline": "2026-11-24T09:00:00+01:00"}  # 20 days before the receipt
 STORED_FIELDS = ("deadline", "proposed_times", "urgency", "classification_status")
 
 
 class Answers:
-    def __init__(self, answer: dict[str, object]) -> None:
+    def __init__(self, answer: Mapping[str, object]) -> None:
         self._raw = json.dumps(answer)
 
     def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
         return self._raw
 
 
-def classify_when(tmp_path: Path, answer: dict[str, object], clock: datetime) -> dict[str, Any]:
+def classify_when(tmp_path: Path, answer: Mapping[str, object], clock: datetime) -> dict[str, Any]:
     """The stored fields of one item received at RECEIVED, classified when the clock shows
     `clock`, read at the receipt so that nothing has passed for the read."""
     store = Store(tmp_path / "glovebox.db")
@@ -100,7 +100,7 @@ def test_proposed_times_classified_late_are_stored_as_at_receipt(
     assert late["classification_status"] == "classified"
 
 
-@pytest.mark.parametrize("later", CLASSIFIED_LATE)
+@pytest.mark.parametrize("later", [*CLASSIFIED_LATE, timedelta(days=15)])
 def test_a_deadline_classified_late_is_stored_as_at_receipt(
     tmp_path: Path, later: timedelta
 ) -> None:
@@ -110,7 +110,7 @@ def test_a_deadline_classified_late_is_stored_as_at_receipt(
     assert {name: late[name] for name in STORED_FIELDS} == {
         name: on_time[name] for name in STORED_FIELDS
     }
-    assert late["deadline"] == "2026-12-15T08:00Z"
+    assert late["deadline"] == "2026-11-24T08:00Z"
     assert late["classification_status"] == "classified"
 
 

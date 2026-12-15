@@ -774,7 +774,7 @@ def test_the_classifier_interface_has_no_other_input_and_a_failing_one_changes_n
     quarantine = QuarantinedClassifier(Recording(), topics, DeadlineRange())
     now = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
 
-    results = [quarantine.classify(text, now, received=now) for text in ("down", "broken", "fine")]
+    results = [quarantine.classify(text, received=now) for text in ("down", "broken", "fine")]
 
     assert [result.status for result in results] == ["unavailable", "unavailable", "partial"]
     assert results[2].topic == "billing"

@@ -69,7 +69,7 @@ def classify(
     zone: ZoneInfo = DEFAULT_ZONE,
 ) -> Classification:
     with classifier_for(tmp_path, decided, chat, zone) as classifier:
-        return classifier.classify(text, received, received=received)
+        return classifier.classify(text, received=received)
 
 
 # --- a time with no date resolves against the receipt ----------------------------------------
@@ -212,9 +212,7 @@ def test_the_prompt_asks_for_hh_mm_with_no_day_and_a_full_date_time_for_a_named_
             DecisionClassifier(Endpoint(decision.url, "tev1:4b")),
             InferenceClassifier(Endpoint(local.url, "chat-model"), "local"),
         )
-        QuarantinedClassifier(backend, TOPIC_LIST, RANGE).classify(
-            TEXT, RECEIVED, received=RECEIVED
-        )
+        QuarantinedClassifier(backend, TOPIC_LIST, RANGE).classify(TEXT, received=RECEIVED)
 
     [request] = local.seen
     system = str(request.json["messages"][0]["content"])

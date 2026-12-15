@@ -186,15 +186,15 @@ INVALID = replace(_without_answer("invalid"), invalid_fields=CORE_FIELDS)
 
 @dataclass(frozen=True)
 class DeadlineRange:
-    """The inclusive range a deadline must fall in. An end that is not set is relative to
-    the moment of classification."""
+    """The inclusive range a deadline must fall in. A bound that is not set is relative to
+    the moment the item was received, or the message sent, never to the moment of classification."""
 
     start: datetime | None = None
     end: datetime | None = None
 
-    def bounds(self, now: datetime) -> tuple[datetime, datetime]:
-        start = self.start or now - timedelta(days=WINDOW_DAYS)
-        end = self.end or now + timedelta(days=DEFAULT_DEADLINE_DAYS_AHEAD)
+    def bounds(self, moment: datetime) -> tuple[datetime, datetime]:
+        start = self.start or moment - timedelta(days=WINDOW_DAYS)
+        end = self.end or moment + timedelta(days=DEFAULT_DEADLINE_DAYS_AHEAD)
         return start, end
 
 
@@ -223,8 +223,10 @@ class QuarantinedClassifier:
         no one needs to be asked to know it."""
         return self._backend is not None
 
-    def classify(self, text: str, now: datetime, *, received: datetime) -> Classification:
-        """The classification of one item received at `received`, made at `now`."""
+    def classify(self, text: str, *, received: datetime) -> Classification:
+        """The classification of one item received at `received`. The ranges of a deadline and
+        of proposed times are counted from the receipt, so the answer does not depend on when
+        this ran; what has passed by the time of a read is the read's to judge."""
         if self._backend is None:
             return UNAVAILABLE
         reference = Reference(received, self._zone)
@@ -243,14 +245,14 @@ class QuarantinedClassifier:
         return validate(
             raw,
             {topic.id for topic in self._topics},
-            *self._range.bounds(now),
-            look_ahead(now),
+            *self._range.bounds(received),
+            look_ahead(received),
             reference,
         )
 
-    def classify_outgoing(self, text: str, now: datetime, *, sent: datetime) -> Commitment:
-        """The commitment of one message of the operator, sent at `sent`, made at `now`. The
-        text is the operator's own, but the output is no more trusted than an item's."""
+    def classify_outgoing(self, text: str, *, sent: datetime) -> Commitment:
+        """The commitment of one message of the operator, sent at `sent`. The text is the
+        operator's own, but the output is no more trusted than an item's."""
         backend = self._backend
         if not isinstance(backend, CommitmentClassifier):
             return COMMITMENT_UNAVAILABLE
@@ -265,7 +267,7 @@ class QuarantinedClassifier:
         except Exception as error:
             logger.warning("classifier failed: %s", type(error).__name__)
             return COMMITMENT_UNAVAILABLE
-        return validate_commitment(raw, *self._range.bounds(now))
+        return validate_commitment(raw, *self._range.bounds(sent))
 
 
 def validate_commitment(raw: object, earliest: datetime, latest: datetime) -> Commitment:

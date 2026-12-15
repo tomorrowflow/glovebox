@@ -51,7 +51,7 @@ def asked_keys(chat: Standin) -> list[list[str]]:
 
 
 def read(classifier: QuarantinedClassifier, text: str = TEXT) -> Commitment:
-    return classifier.classify_outgoing(text, NOW, sent=SENT)
+    return classifier.classify_outgoing(text, sent=SENT)
 
 
 @contextmanager
