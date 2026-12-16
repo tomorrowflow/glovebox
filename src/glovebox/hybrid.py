@@ -110,9 +110,8 @@ def values_wanted(decided: dict[str, object]) -> tuple[str, ...]:
     """The values only a chat model can give, for what the decision model answered."""
     wanted: list[str] = []
     kind = decided.get(ITEM_KIND)
-    # Not tied to the two answers alone: a deadline in an item the decision model answered `no`
-    # to both (GLB-1.80 made `no` likelier for action_requested) is still one. Bulk mail is
-    # the one kind left out, so that most of a mailbox still costs no chat call.
+    # An item answered `no` to both can still carry a deadline. Bulk mail is the one kind left
+    # out, so that most of a mailbox costs no chat call.
     if kind != "newsletter" or "yes" in (decided.get(REPLY_NEEDED), decided.get(ACTION_REQUESTED)):
         wanted.append("deadline")
     if kind == "invoice":
