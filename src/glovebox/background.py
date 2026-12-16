@@ -6,7 +6,8 @@ thread in the gate process, classifies it: the newest waiting item of all accoun
 item at a time, each result committed as soon as it is made, so that a restart loses at most
 the item in flight. The text of an item is not kept (ADR 0004): the worker reads the account's
 source again, holds the text of the items that wait while it does, and drops each as it is
-done.
+done. For an item of a messenger account it holds, from the same read, the earlier messages of
+its thread (`thread_context.py`), and drops them with it.
 
 The operator's own messages wait the same way, as commitments, and are read only when no item
 waits: before every message the worker looks for waiting items again, so that an item a read
@@ -28,7 +29,13 @@ from glovebox.access import Access, Account
 from glovebox.classification import COMMITMENT_INVALID, Commitment, QuarantinedClassifier
 from glovebox.classifier_config import ClassifierConfig
 from glovebox.credentials import CredentialsError
-from glovebox.sources import CALENDAR_KINDS, SourceError, SourceIncomplete, SourceMailbox
+from glovebox.sources import (
+    CALENDAR_KINDS,
+    MESSENGER_KINDS,
+    SourceError,
+    SourceIncomplete,
+    SourceMailbox,
+)
 from glovebox.store import (
     PreparedItem,
     PreparedMailbox,
@@ -37,6 +44,7 @@ from glovebox.store import (
     WaitingItem,
     WaitingMessage,
 )
+from glovebox.thread_context import EarlierMessage, earlier_messages
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +65,16 @@ class _Next:
     config_digest: str
     classifier: QuarantinedClassifier
     waiting: WaitingItem
+
+
+@dataclass(frozen=True)
+class _Held:
+    """A waiting item with its text as the source holds it now, and the earlier messages of its
+    thread picked from the same read where its classifier takes them. Both are held until the
+    item is done and then dropped together; neither is stored."""
+
+    prepared: PreparedItem
+    earlier: tuple[EarlierMessage, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -159,7 +177,7 @@ class BackgroundClassifier:
         taken in its turn. True if something could not be answered or read and is worth another
         try later."""
         accounts = [a for a in self._access.accounts() if a.kind not in CALENDAR_KINDS]
-        texts: dict[str, dict[str, PreparedItem]] = {}  # by account handle, then item handle
+        texts: dict[str, dict[str, _Held]] = {}  # by account handle, then item handle
         tried: set[tuple[str, str]] = set()  # item handle and text digest asked about
         # The same for the messages of the operator: by account handle, then message digest.
         messages: dict[str, dict[str, PreparedMessage]] = {}
@@ -240,26 +258,29 @@ class BackgroundClassifier:
         return newest
 
     def _classify(
-        self, chosen: _Next, texts: dict[str, dict[str, PreparedItem]], unreadable: set[str]
+        self, chosen: _Next, texts: dict[str, dict[str, _Held]], unreadable: set[str]
     ) -> bool:
         """Classify one item and store the result. True if the classifier could not answer or
         the source could not be read."""
         account, waiting = chosen.account, chosen.waiting
         held = texts.get(account.handle, {}).get(waiting.item_handle)
-        if held is None or held.content_digest != waiting.content_digest:
+        if held is None or held.prepared.content_digest != waiting.content_digest:
             # Not read yet, or a read has stored another text since: read the source again.
-            snapshot = self._snapshot(account, chosen.config_digest)
+            snapshot = self._snapshot(account, chosen.config_digest, chosen.classifier)
             if snapshot is None:
                 unreadable.add(account.handle)
                 return True
             texts[account.handle] = snapshot
             held = snapshot.get(waiting.item_handle)
-            if held is None or held.content_digest != waiting.content_digest:
+            if held is None or held.prepared.content_digest != waiting.content_digest:
                 return False  # gone from the source, or changed again since the read
         del texts[account.handle][waiting.item_handle]
         now = self._clock()
-        classification = chosen.classifier.classify(held.item.text, received=held.item.received)
-        self._store.store_classification(held, chosen.config_digest, classification)
+        item = held.prepared.item
+        classification = chosen.classifier.classify(
+            item.text, received=item.received, earlier=held.earlier
+        )
+        self._store.store_classification(held.prepared, chosen.config_digest, classification)
         if classification.refused:
             key = (waiting.item_handle, waiting.content_digest, chosen.config_digest)
             self._refused_until[key] = now + self._refused_retry
@@ -355,14 +376,30 @@ class BackgroundClassifier:
             return False
         return result.status == "unavailable"
 
-    def _snapshot(self, account: Account, config_digest: str) -> dict[str, PreparedItem] | None:
+    def _snapshot(
+        self, account: Account, config_digest: str, classifier: QuarantinedClassifier
+    ) -> dict[str, _Held] | None:
         """The items of the account that wait, by handle, with their text as the source holds
-        it now; None if the source cannot be read."""
+        it now; None if the source cannot be read. An item of a messenger account whose
+        classifier takes context is held with the earlier messages of its thread, from the same
+        read (`thread_context.py`)."""
         prepared = self._prepared(account, self._fetch)
         if prepared is None:
             return None
         waiting = {w.item_handle for w in self._store.waiting_items(account.handle, config_digest)}
-        return {item.item_handle: item for item in prepared.items if item.item_handle in waiting}
+        wanted = [item for item in prepared.items if item.item_handle in waiting]
+        earlier = (
+            earlier_messages(
+                (item.item for item in wanted),
+                (item.item for item in prepared.items),
+                prepared.outgoing,
+            )
+            if account.kind in MESSENGER_KINDS and classifier.takes_context
+            else {}
+        )
+        return {
+            item.item_handle: _Held(item, earlier.get(item.item.upstream_id, ())) for item in wanted
+        }
 
     def _snapshot_messages(
         self, account: Account, commitment_digest: str

@@ -2,7 +2,8 @@
 
 The classifier is a plain function of three inputs: one item's text, the operator's topic
 list and a reference time (the moment the item was received and the operator's time zone,
-both made by the gate, so that a relative date in the text has something to count from). It
+both made by the gate, so that a relative date in the text has something to count from), and,
+for a backend that takes it, the earlier messages of the item's thread (`thread_context.py`). It
 has no tool, no credential and no other item's handle to use, and what it returns is
 untrusted text. This module is the only place that text is read: it is parsed,
 and each of the semantic fields is checked on its own against its closed vocabulary or
@@ -31,6 +32,7 @@ from glovebox.formats import (
     WINDOW_DAYS,
     minute,
 )
+from glovebox.thread_context import EarlierMessage
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +111,26 @@ class SentReference(Reference):
 class Classifier(Protocol):
     def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
         """The classifier's raw proposal for one item: text in, text out.
+
+        Raises ClassifierUnavailable when it cannot answer.
+        """
+        ...
+
+
+@runtime_checkable
+class ContextClassifier(Protocol):
+    """A backend that can read an item together with the earlier messages of its thread. Only
+    such a backend is ever given them: any other asks about the item alone."""
+
+    def classify_in_thread(
+        self,
+        text: str,
+        topics: Sequence[Topic],
+        reference: Reference,
+        earlier: Sequence[EarlierMessage],
+    ) -> str:
+        """The backend's raw proposal for one item, `earlier` being context only: the item is
+        the message to judge.
 
         Raises ClassifierUnavailable when it cannot answer.
         """
@@ -223,15 +245,29 @@ class QuarantinedClassifier:
         no one needs to be asked to know it."""
         return self._backend is not None
 
-    def classify(self, text: str, *, received: datetime) -> Classification:
+    @property
+    def takes_context(self) -> bool:
+        """Whether the backend reads the earlier messages of an item's thread. Where it does
+        not, no one need pick them."""
+        return isinstance(self._backend, ContextClassifier)
+
+    def classify(
+        self, text: str, *, received: datetime, earlier: Sequence[EarlierMessage] = ()
+    ) -> Classification:
         """The classification of one item received at `received`. The ranges of a deadline and
         of proposed times are counted from the receipt, so the answer does not depend on when
-        this ran; what has passed by the time of a read is the read's to judge."""
-        if self._backend is None:
+        this ran; what has passed by the time of a read is the read's to judge. `earlier` is
+        the context of the item's thread, handed to a backend that takes it and dropped for
+        any other."""
+        backend = self._backend
+        if backend is None:
             return UNAVAILABLE
         reference = Reference(received, self._zone)
         try:
-            raw = self._backend.classify(text, self._topics, reference)
+            if earlier and isinstance(backend, ContextClassifier):
+                raw = backend.classify_in_thread(text, self._topics, reference, earlier)
+            else:
+                raw = backend.classify(text, self._topics, reference)
         except ClassifierRefused:
             logger.warning("classifier refused the item")
             return REFUSED
