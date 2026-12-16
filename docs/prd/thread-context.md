@@ -1,6 +1,6 @@
 # Decision: earlier messages of the same thread as context for the classifier (GLB-1.87)
 
-**Status: open. The operator chooses one of the three options below; nothing here is built.** Written 2026-12-15. Vocabulary follows `CONTEXT.md`. This document lays out the options with their costs and recommends one. An ADR amendment and implementation cards follow the choice, not this document.
+**Status: decided 2026-12-16, option 3 with the rules proposed below; the first implementation card (GLB-1.89) built it, the evaluation cards of "After the choice" have not.** Written 2026-12-15. Vocabulary follows `CONTEXT.md`. This document lays out the options with their costs and recommended one; the text below is the paper as it stood at the choice, and `docs/inference.md` ("Earlier messages of the thread") describes what is built.
 
 ## The problem
 

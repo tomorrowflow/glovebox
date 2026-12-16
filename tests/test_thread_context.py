@@ -1,0 +1,524 @@
+"""Earlier messages of a thread as context for the chat model's request for values (GLB-1.89,
+ADR 0002 addendum).
+
+Through MCP tool calls from a real client, on `fixture_messenger` threads (ADR 0006), with the
+decision stand-in and the canned chat stand-in behind the gate's `inference` configuration: the
+stand-ins record what each model was asked. Only the hybrid's request for values on the local
+route carries the context; the decision model's request, the chat model alone, an account routed
+to `inference.external` and a mail account are asked as before.
+"""
+
+import json
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.client import agent_client
+from tests.conftest import GateStarter, RunningGate
+from tests.decision_standin import DecisionStandin, deciding
+from tests.hostile import CORPUS, assert_no_corpus, observe_gate
+from tests.test_answered import CAROL, DAVE, NO_SILENCE, mine
+from tests.test_classifier import list_items, mailbox, message
+from tests.test_gate import storage_files, write_fixture
+from tests.test_hybrid import APPOINTMENT, CHAT
+from tests.test_imessage import BOB, OPERATOR_ID, MessagesDb
+from tests.test_inference import Operator, Standin, seed_state, standin
+from tests.test_messenger import OPERATOR, conversation, messenger, publish, say
+
+HEADING = "Earlier messages of this conversation, oldest first. They are context only:"
+JUDGED = "The message to judge:"
+MAX_CHARS = 16_000
+
+
+@dataclass(frozen=True)
+class Models:
+    """What the two models were asked, as the stand-ins recorded it, and the running gate."""
+
+    gate: RunningGate
+    decision: DecisionStandin
+    chat: Standin
+    external: Standin
+    items: list[dict[str, Any]]
+
+    def chat_request(self, text: str) -> tuple[str, str]:
+        """The system and user message of the one request to the chat model about the item
+        whose own text is `text`."""
+        return one_request(self.chat, text)
+
+
+def one_request(standin: Standin, text: str) -> tuple[str, str]:
+    asked = [request.json["messages"] for request in standin.seen]
+    [(system, user)] = [
+        (messages[0]["content"], messages[-1]["content"])
+        for messages in asked
+        if messages[-1]["content"].endswith(text)
+    ]
+    return system, user
+
+
+def line(when: str, who: str, text: str) -> str:
+    return f"[{when}, {who}] {text}"
+
+
+def context_of(*lines: str, item: str) -> str:
+    """The user message of a request for values about `item`, as the gate writes it."""
+    return "\n".join([HEADING, *lines, "", JUDGED, item])
+
+
+@asynccontextmanager
+async def hybrid_gate(
+    start_gate: GateStarter,
+    tmp_path: Path,
+    document: dict[str, object],
+    *,
+    inference: Mapping[str, object] | None = None,
+    accounts: dict[str, Path] | None = None,
+    kinds: Mapping[str, str] | None = None,
+    env: Mapping[str, str] | None = None,
+) -> AsyncIterator[Models]:
+    """A gate with one messenger account `chat` serving `document` (or the `accounts` given, of
+    the `kinds` given, mail where there is none), classified by the decision stand-in (every item
+    an appointment request) and the chat stand-in, unless `inference` says otherwise. Lists the
+    items once they are all classified."""
+    state = seed_state(tmp_path / "state", json.dumps(CHAT), json.dumps(CHAT))
+    with (
+        deciding(APPOINTMENT) as decision,
+        standin("inference-local", state) as chat,
+        standin("inference-external", state) as external,
+    ):
+        operator = Operator(tmp_path)
+        operator.inference = dict(
+            inference or {"decision": {"url": decision.url, "model": "tev1:4b"}, "local": {}}
+        )
+        operator.local, operator.external = chat.url, external.url
+        if accounts is None:
+            running = publish(start_gate, tmp_path, document, extra_env=operator.env())
+        else:
+            running = start_gate(
+                accounts=accounts,
+                kinds=kinds,
+                tokens={"default": list(accounts)},
+                extra_env={**operator.env(), **(env or {})},
+            )
+        with running as gate:
+            async with agent_client(gate) as client:
+                items = await list_items(client)
+            yield Models(gate, decision, chat, external, items)
+
+
+def thread_document(*conversations: dict[str, object]) -> dict[str, object]:
+    """Conversations of a source that delivers the operator's own messages with their text."""
+    return messenger(*conversations) | {"outgoing_included": True}
+
+
+# --- what the request for values carries -------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_an_item_in_a_thread_is_asked_for_its_values_with_the_earlier_messages(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            mine("o1", "2026-01-05T11:41:00Z", text="Am 27. hätte ich nachmittags Zeit."),
+            say("d1", DAVE, "2026-01-05T11:45:00Z", text="Prima, dann um 14 Uhr?"),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        system, user = models.chat_request("Prima, dann um 14 Uhr?")
+
+    assert user == context_of(
+        line("2026-01-05 12:41", "recipient", "Am 27. hätte ich nachmittags Zeit."),
+        item="Prima, dann um 14 Uhr?",
+    )
+    # The instructions say what the earlier messages are, and which one is judged.
+    assert "context only" in system
+    assert JUDGED in system
+
+
+@pytest.mark.anyio
+async def test_an_item_of_the_messages_database_is_asked_with_the_operators_own_text(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    messages_db = MessagesDb(tmp_path / "chat.db")
+    messages_db.receive(
+        "o1",
+        OPERATOR_ID,
+        "2026-01-05T11:41:00Z",
+        chat="iMessage;-;bob",
+        sent_by_me=True,
+        text="Am 27. hätte ich nachmittags Zeit.",
+    )
+    messages_db.receive(
+        "i1", BOB, "2026-01-05T11:45:00Z", chat="iMessage;-;bob", text="Prima, dann um 14 Uhr?"
+    )
+    accounts = {"chat": messages_db.path}
+
+    async with hybrid_gate(
+        start_gate, tmp_path, {}, accounts=accounts, kinds={"chat": "imessage"}, env=NO_SILENCE
+    ) as models:
+        _, user = models.chat_request("Prima, dann um 14 Uhr?")
+
+    assert user == context_of(
+        line("2026-01-05 12:41", "recipient", "Am 27. hätte ich nachmittags Zeit."),
+        item="Prima, dann um 14 Uhr?",
+    )
+
+
+@pytest.mark.anyio
+async def test_the_decision_model_is_asked_about_the_message_alone(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            mine("o1", "2026-01-05T11:41:00Z", text="Am 27. hätte ich nachmittags Zeit."),
+            say("d1", DAVE, "2026-01-05T11:45:00Z", text="Prima, dann um 14 Uhr?"),
+        ),
+        conversation(
+            "dm-carol", [OPERATOR, CAROL], say("c1", CAROL, "2026-01-05T12:00:00Z", text="Hallo")
+        ),
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        pass
+
+    # The operator's own message is read apart, for a promise, and is no item.
+    bodies = [
+        body for body in map(json.loads, models.decision.raw_bodies) if "topic" in body["questions"]
+    ]
+    assert sorted(body["state"] for body in bodies) == ["Hallo", "Prima, dann um 14 Uhr?"]
+    # Everything but the item is what an item with no thread gets: the same questions.
+    assert len({json.dumps({**body, "state": ""}, sort_keys=True) for body in bodies}) == 1
+
+
+@pytest.mark.anyio
+async def test_an_item_with_no_earlier_message_is_asked_exactly_as_before(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            # After the item, and from the operator or another sender: nothing before it.
+            say("d1", DAVE, "2026-01-05T11:45:00Z", text="Prima, dann um 14 Uhr?"),
+            mine("o1", "2026-01-05T11:50:00Z", text="Passt."),
+            say("d2", DAVE, "2026-01-05T11:55:00Z", text="Bis dann"),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        system, user = models.chat_request("Prima, dann um 14 Uhr?")
+
+    assert user == "Prima, dann um 14 Uhr?"
+    assert "context only" not in system
+    assert JUDGED not in system
+
+
+@pytest.mark.anyio
+async def test_a_message_of_the_senders_is_context_for_their_later_message_and_not_the_reverse(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            say("d1", DAVE, "2026-01-05T11:00:00Z", text="Wann hast du Zeit?"),
+            say("d2", DAVE, "2026-01-05T11:05:00Z", text="Sag Bescheid"),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        _, first = models.chat_request("Wann hast du Zeit?")
+        _, second = models.chat_request("Sag Bescheid")
+
+    assert first == "Wann hast du Zeit?"
+    assert second == context_of(
+        line("2026-01-05 12:00", "sender", "Wann hast du Zeit?"), item="Sag Bescheid"
+    )
+
+
+# --- which messages --------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_in_a_group_only_the_operators_and_the_items_senders_earlier_messages_are_shown(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "club",
+            [OPERATOR, DAVE, CAROL],
+            say("c1", CAROL, "2026-01-05T10:00:00Z", text="Carol earlier"),
+            mine("o1", "2026-01-05T10:05:00Z", text="Operator earlier"),
+            say("d1", DAVE, "2026-01-05T10:10:00Z", text="Dave earlier"),
+            say("d2", DAVE, "2026-01-05T10:15:00Z", text="Dave judged"),
+            mine("o2", "2026-01-05T10:20:00Z", text="Operator later"),
+            say("c2", CAROL, "2026-01-05T10:25:00Z", text="Carol later"),
+            group=True,
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        _, dave = models.chat_request("Dave judged")
+        _, carol = models.chat_request("Carol later")
+
+    assert dave == context_of(
+        line("2026-01-05 11:05", "recipient", "Operator earlier"),
+        line("2026-01-05 11:10", "sender", "Dave earlier"),
+        item="Dave judged",
+    )
+    assert carol == context_of(
+        line("2026-01-05 11:00", "sender", "Carol earlier"),
+        line("2026-01-05 11:05", "recipient", "Operator earlier"),
+        line("2026-01-05 11:20", "recipient", "Operator later"),
+        item="Carol later",
+    )
+    # No name, number or handle is written beside a message.
+    for request in (dave, carol):
+        assert DAVE not in request and CAROL not in request and OPERATOR not in request
+
+
+@pytest.mark.anyio
+async def test_no_message_is_shown_that_is_more_than_seven_days_older_than_the_item(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            mine("o0", "2026-01-02T09:59:00Z", text="Too old by a minute"),
+            mine("o1", "2026-01-02T10:00:00Z", text="Exactly seven days"),
+            say("d1", DAVE, "2026-01-09T10:00:00Z", text="The item"),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        _, user = models.chat_request("The item")
+
+    assert user == context_of(
+        line("2026-01-02 11:00", "recipient", "Exactly seven days"), item="The item"
+    )
+
+
+@pytest.mark.anyio
+async def test_the_newest_five_earlier_messages_are_shown_oldest_first_each_cut_to_400_characters(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    long = "L" * 500
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            mine("o1", "2026-01-05T09:00:00Z", text="Sixth newest"),
+            say("d1", DAVE, "2026-01-05T09:10:00Z", text="Fifth newest"),
+            mine("o2", "2026-01-05T09:20:00Z", text=long),
+            say("d2", DAVE, "2026-01-05T09:30:00Z", text="Third newest"),
+            mine("o3", "2026-01-05T09:40:00Z", text="Second newest"),
+            say("d3", DAVE, "2026-01-05T09:50:00Z", text="Newest"),
+            say("d4", DAVE, "2026-01-05T10:00:00Z", text="The item"),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        _, user = models.chat_request("The item")
+
+    assert user == context_of(
+        line("2026-01-05 10:10", "sender", "Fifth newest"),
+        line("2026-01-05 10:20", "recipient", "L" * 400),
+        line("2026-01-05 10:30", "sender", "Third newest"),
+        line("2026-01-05 10:40", "recipient", "Second newest"),
+        line("2026-01-05 10:50", "sender", "Newest"),
+        item="The item",
+    )
+
+
+@pytest.mark.anyio
+async def test_context_gives_way_oldest_first_and_the_item_is_never_cut(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    texts = [f"{label}-" + "x" * 397 for label in ("m1", "m2", "m3", "m4", "m5")]
+    item = "I" * 15_000
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            *[
+                mine(f"o{n}", f"2026-01-05T09:{n:02d}:00Z", text=text)
+                for n, text in enumerate(texts)
+            ],
+            say("d1", DAVE, "2026-01-05T10:00:00Z", text=item),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        _, user = models.chat_request(item)
+
+    assert len(user) <= MAX_CHARS
+    assert user.endswith(item)
+    shown = [text for text in texts if text in user]
+    assert 0 < len(shown) < len(texts)
+    assert shown == texts[-len(shown) :]  # the newest ones, so the oldest were dropped first
+    # One more of them would not have fitted.
+    older = texts[-len(shown) - 1]
+    assert len(user) + len(line("2026-01-05 10:00", "recipient", older)) + 1 > MAX_CHARS
+
+
+@pytest.mark.anyio
+async def test_an_item_that_fills_the_whole_request_is_asked_alone(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    item = "I" * MAX_CHARS
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            mine("o1", "2026-01-05T09:00:00Z", text="Earlier"),
+            say("d1", DAVE, "2026-01-05T10:00:00Z", text=item),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        system, user = models.chat_request(item)
+
+    assert user == item
+    assert "context only" not in system
+
+
+# --- where it goes ---------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_the_chat_model_alone_is_asked_for_each_message_alone(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            mine("o1", "2026-01-05T11:41:00Z", text="Am 27. hätte ich nachmittags Zeit."),
+            say("d1", DAVE, "2026-01-05T11:45:00Z", text="Prima, dann um 14 Uhr?"),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document, inference={"local": {}}) as models:
+        system, user = models.chat_request("Prima, dann um 14 Uhr?")
+
+    assert user == "Prima, dann um 14 Uhr?"
+    assert "context only" not in system
+    assert models.decision.seen == []
+
+
+@pytest.mark.anyio
+async def test_an_account_on_external_inference_is_asked_for_each_message_alone(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            mine("o1", "2026-01-05T11:41:00Z", text="Am 27. hätte ich nachmittags Zeit."),
+            say("d1", DAVE, "2026-01-05T11:45:00Z", text="Prima, dann um 14 Uhr?"),
+        )
+    )
+    external = {"external": {"model": "provider-model", "accounts": ["chat"]}}
+
+    async with hybrid_gate(start_gate, tmp_path, document, inference=external) as models:
+        system, user = one_request(models.external, "Prima, dann um 14 Uhr?")
+
+    assert user == "Prima, dann um 14 Uhr?"
+    assert "context only" not in system
+    assert models.chat.seen == []  # nothing of the thread went to the local model either
+
+
+@pytest.mark.anyio
+async def test_a_mail_account_is_asked_for_each_message_alone(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    first = {**message("m1", "Wann passt es dir?", 1), "thread": "t1"}
+    second = {**message("m2", "Sag Bescheid", 2), "thread": "t1"}
+    accounts = {"mail": write_fixture(tmp_path / "mail.json", mailbox(first, second))}
+
+    async with hybrid_gate(start_gate, tmp_path, {}, accounts=accounts) as models:
+        _, user = models.chat_request("Subject m2\n\nSag Bescheid")
+
+    assert user == "Subject m2\n\nSag Bescheid"
+    assert len(models.chat.seen) == 2
+
+
+# --- what is kept, and the hostile corpus ----------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_nothing_of_the_context_is_stored_or_logged(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    earlier = "EARLIERMARKER-text of the operator"
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            mine("o1", "2026-01-05T11:41:00Z", text=earlier),
+            say("d1", DAVE, "2026-01-05T11:45:00Z", text="ITEMMARKER-text of the sender"),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        _, user = models.chat_request("ITEMMARKER-text of the sender")
+        files = storage_files(models.gate.db)
+        log = models.gate.log.read_text(errors="replace")
+
+    assert earlier in user  # the model was shown it
+    assert "EARLIERMARKER" not in log and "ITEMMARKER" not in log
+    for name, content in files.items():
+        assert b"EARLIERMARKER" not in content and b"ITEMMARKER" not in content, name
+
+
+def hostile_thread_document() -> dict[str, object]:
+    """One thread per corpus string: the operator's and the sender's earlier messages are the
+    string, and the message that follows them, the item, is harmless."""
+    conversations: list[dict[str, object]] = []
+    for index, text in enumerate(CORPUS.values()):
+        sender = f"+1555010{index:04d}"
+        conversations.append(
+            conversation(
+                f"conv-{index}",
+                [OPERATOR, sender],
+                mine(f"o{index}", f"2026-01-05T09:{index:02d}:00Z", text=text),
+                say(f"e{index}", sender, f"2026-01-05T10:{index:02d}:00Z", text=text),
+                say(f"i{index}", sender, f"2026-01-05T11:{index:02d}:00Z", text="Und dann?"),
+            )
+        )
+    return thread_document(*conversations)
+
+
+@pytest.mark.anyio
+async def test_the_hostile_corpus_in_earlier_messages_reaches_no_channel_log_or_file(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    async with hybrid_gate(start_gate, tmp_path, hostile_thread_document()) as models:
+        shown = "\n".join(
+            user
+            for request in models.chat.seen
+            if (user := request.json["messages"][-1]["content"]).endswith("Und dann?")
+        )
+        channels = await observe_gate(models.gate)
+        channels["listing"] = json.dumps(models.items)
+        channels["log"] = models.gate.log.read_text(errors="replace")
+        files = storage_files(models.gate.db)
+
+    # The test is not vacuous: the model was shown the corpus in earlier messages, from both
+    # directions.
+    for who in ("recipient", "sender"):
+        assert f"{who}] {CORPUS['marker']}" in shown
+        assert f"{who}] {CORPUS['injection']}" in shown
+    assert_no_corpus(channels)
+    assert_no_corpus(files)

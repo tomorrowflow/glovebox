@@ -7,6 +7,9 @@ a currency for an invoice, proposed times for an appointment request. Its urgenc
 decision model's, but only when it is `high`, `normal` or `low`: `unknown` or no answer leaves
 the decision model's.
 
+For an item of a messenger thread the chat model's request also carries the item's earlier
+messages (`thread_context.py`, ADR 0002 addendum GLB-1.89); the decision model's never does.
+
 Neither model has a tool. The decision model returns a listed option; the chat model's reply
 is read here only for the keys it was asked for, and every value it holds goes through the
 validation of `classification.py` like any other proposal, so this module returns a proposal
@@ -35,6 +38,7 @@ from glovebox.classification import (
 from glovebox.classifier_config import ClassifierConfig
 from glovebox.decision import COMMITMENT, ITEM_KIND, URGENCY, DecisionClassifier
 from glovebox.inference import InferenceClassifier
+from glovebox.thread_context import EarlierMessage
 
 # A value a valid proposal can hold is far shorter than this (a deadline is 35 characters, three
 # proposed times about 110). A longer one is dropped here, so that it cannot push the whole
@@ -51,6 +55,17 @@ class HybridClassifier:
         self._chat = chat
 
     def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
+        return self.classify_in_thread(text, topics, reference, ())
+
+    def classify_in_thread(
+        self,
+        text: str,
+        topics: Sequence[Topic],
+        reference: Reference,
+        earlier: Sequence[EarlierMessage],
+    ) -> str:
+        """`classify`, the chat model's request for values also carrying the earlier messages of
+        the item's thread. The decision model never does: it is asked about the item alone."""
         # Only the chat model is told the reference time: the decision model answers listed options.
         proposal: dict[str, object] = dict(self._decision.decide(text, topics))
         wanted = values_wanted(proposal)
@@ -58,7 +73,7 @@ class HybridClassifier:
             # Nobody here can write these out, so they are not stated.
             proposal.update(dict.fromkeys(wanted, UNKNOWN))
         else:
-            given = extract(self._chat, text, (URGENCY, *wanted), reference)
+            given = extract(self._chat, text, (URGENCY, *wanted), reference, earlier)
             if given.get(URGENCY) not in URGENCIES:
                 given.pop(URGENCY, None)  # no urgency from the chat model: the decision's stands
             proposal.update(given)
@@ -79,12 +94,16 @@ class HybridClassifier:
 
 
 def extract(
-    chat: InferenceClassifier, text: str, fields: Sequence[str], reference: Reference
+    chat: InferenceClassifier,
+    text: str,
+    fields: Sequence[str],
+    reference: Reference,
+    earlier: Sequence[EarlierMessage] = (),
 ) -> dict[str, object]:
     """The values of `fields` the chat model gave, and none if it failed or did not answer
     with an object."""
     try:
-        reply = json.loads(chat.extract(text, fields, reference))
+        reply = json.loads(chat.extract(text, fields, reference, earlier))
     except (ClassifierUnavailable, ValueError, RecursionError):
         return {}
     if not isinstance(reply, dict):

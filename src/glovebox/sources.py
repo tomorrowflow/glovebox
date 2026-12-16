@@ -64,6 +64,10 @@ SOURCE_KINDS: tuple[str, ...] = get_args(SourceKind)
 # The kinds whose account is a calendar, read by the calendar tools; every other kind is
 # mail or messenger items, read by the item tools.
 CALENDAR_KINDS: frozenset[str] = frozenset({"fixture_calendar", "o365_calendar", *CALDAV_KINDS})
+# The kinds whose items are chat messages, whose reads hand over the whole window with its text
+# and thread, so that the earlier messages of an item's thread are already in hand
+# (`glovebox.thread_context`).
+MESSENGER_KINDS: frozenset[str] = frozenset({"fixture_messenger", "imessage", "whatsapp", "signal"})
 READ_ONLY_ENFORCEMENT: dict[str, ReadOnlyEnforcement] = {
     **dict.fromkeys(SOURCE_KINDS, "gateway"),
     "o365_mail": "provider",
