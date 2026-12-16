@@ -742,15 +742,9 @@ def write_decision_config(tmp_path: Path, decision_url: str, chat_url: str | Non
     return path
 
 
-def test_the_hybrid_is_measured_as_configured_and_the_chat_model_is_asked_only_for_values(
+def test_the_hybrid_is_measured_as_configured_and_the_chat_model_is_asked_once_per_message(
     tmp_path: Path,
 ) -> None:
-    wanted = sum(
-        1
-        for item in SET.items
-        if "yes" in (item.labels["reply_needed"], item.labels["action_requested"])
-        or item.labels["item_kind"] != "newsletter"
-    )
     with deciding(decided_by_label) as decision, model(perfect_reply) as (url, asked):
         done = run("--config", write_decision_config(tmp_path, decision.url, url), "--json")
 
@@ -758,8 +752,7 @@ def test_the_hybrid_is_measured_as_configured_and_the_chat_model_is_asked_only_f
     report = json.loads(done.stdout)
     assert report["model"] == "tev1:4b + llama3.1:8b"
     assert len(decision.seen) == len(SET.items)
-    assert len(asked) == wanted
-    assert 0 < wanted < len(SET.items)
+    assert len(asked) == len(SET.items)
     rows = {(row["group"], row["field"]): row for row in report["rows"]}
     for field in DECIDED_FIELDS:
         assert rows["all", field]["agree"] == 1.0

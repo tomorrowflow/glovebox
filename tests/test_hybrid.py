@@ -79,17 +79,27 @@ def classify(classifier: QuarantinedClassifier, text: str = "Subject s\n\nbody")
     return classifier.classify(text, received=NOW)
 
 
-def test_an_item_with_nothing_to_extract_is_classified_by_the_decision_model_alone(
+def test_an_explicit_deadline_survives_a_newsletter_answered_no_to_reply_and_action(
     tmp_path: Path,
 ) -> None:
+    # GLB-1.92: the kind is a prediction, not evidence that the item has no deadline.
     with hybrid(tmp_path, BULK) as (classifier, decision, chat):
         result = classify(classifier)
 
     assert result == Classification(
-        "billing", "no", "no", None, "newsletter", "low", None, None, None, "classified"
+        "billing",
+        "no",
+        "no",
+        "2026-01-15T16:00Z",
+        "newsletter",
+        "high",
+        None,
+        None,
+        None,
+        "classified",
     )
     assert decision.states() == ["Subject s\n\nbody"]
-    assert chat.seen == []
+    assert asked_keys(chat) == [["urgency", "deadline"]]
 
 
 @pytest.mark.parametrize("field", ["reply_needed", "action_requested"])
@@ -118,16 +128,6 @@ def test_an_explicit_deadline_is_extracted_though_neither_a_reply_nor_an_action_
     assert (result.reply_needed, result.action_requested) == ("no", "no")
     assert result.deadline == "2026-01-15T16:00Z"
     assert result.status == "classified"
-
-
-def test_a_deadline_is_asked_of_bulk_mail_only_when_an_answer_or_a_request_is_wanted(
-    tmp_path: Path,
-) -> None:
-    with hybrid(tmp_path, {**BULK, "action_requested": "yes"}) as (classifier, _, chat):
-        result = classify(classifier)
-
-    assert asked_keys(chat) == [["urgency", "deadline"]]
-    assert result.deadline == "2026-01-15T16:00Z"
 
 
 def test_a_decision_with_no_answer_for_the_kind_still_asks_for_a_deadline(tmp_path: Path) -> None:
@@ -183,7 +183,11 @@ def test_the_chat_models_other_fields_are_never_read(tmp_path: Path) -> None:
 def test_urgency_comes_from_the_decision_model_where_the_chat_model_does_not_run(
     tmp_path: Path,
 ) -> None:
-    with hybrid(tmp_path, {**BULK, "urgency": "normal"}) as (classifier, _, chat):
+    with hybrid(tmp_path, {**QUIET, "urgency": "normal"}, with_chat=False) as (
+        classifier,
+        _,
+        chat,
+    ):
         result = classify(classifier)
 
     assert chat.seen == []
