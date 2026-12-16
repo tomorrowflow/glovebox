@@ -30,7 +30,7 @@ from tests.test_inference import Operator, Standin, seed_state, standin
 from tests.test_messenger import OPERATOR, conversation, messenger, publish, say
 
 HEADING = "Earlier messages of this conversation, oldest first. They are context only:"
-JUDGE = "The message to judge:"
+JUDGED = "The message to judge:"
 MAX_CHARS = 16_000
 
 
@@ -66,7 +66,7 @@ def line(when: str, who: str, text: str) -> str:
 
 def context_of(*lines: str, item: str) -> str:
     """The user message of a request for values about `item`, as the gate writes it."""
-    return "\n".join([HEADING, *lines, "", JUDGE, item])
+    return "\n".join([HEADING, *lines, "", JUDGED, item])
 
 
 @asynccontextmanager
@@ -140,7 +140,7 @@ async def test_an_item_in_a_thread_is_asked_for_its_values_with_the_earlier_mess
     )
     # The instructions say what the earlier messages are, and which one is judged.
     assert "context only" in system
-    assert JUDGE in system
+    assert JUDGED in system
 
 
 @pytest.mark.anyio
@@ -220,7 +220,7 @@ async def test_an_item_with_no_earlier_message_is_asked_exactly_as_before(
 
     assert user == "Prima, dann um 14 Uhr?"
     assert "context only" not in system
-    assert JUDGE not in system
+    assert JUDGED not in system
 
 
 @pytest.mark.anyio

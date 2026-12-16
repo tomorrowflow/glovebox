@@ -45,7 +45,7 @@ class EarlierMessage:
 class _Said:
     sender_key: str | None  # None for the operator
     when: datetime
-    text: str
+    text: str = field(repr=False)
 
 
 def earlier_messages(
