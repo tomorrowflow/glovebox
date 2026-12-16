@@ -867,7 +867,7 @@ class Store:
                 f" order by {SORT_ORDERS[order]} limit ? offset ?",
                 (*parameters, limit, offset),
             ).fetchall()
-        proposal_bounds = tuple(minute(moment) for moment in look_ahead(now))
+        not_before = minute(now)
         return [
             {
                 "item_handle": row[0],
@@ -889,7 +889,7 @@ class Store:
                 "urgency": row[13],
                 "amount": row[14],
                 "currency": row[15],
-                "proposed_times": _served_times(row[16], proposal_bounds),
+                "proposed_times": _served_times(row[16], not_before),
                 "classification_status": row[17],
                 "answered": row[20],
             }
@@ -1287,15 +1287,14 @@ def _decode_times(stored: str | None) -> Times | None:
     return UNKNOWN if times == UNKNOWN else tuple(times)
 
 
-def _served_times(stored: str | None, bounds: tuple[str, ...]) -> list[str] | str | None:
-    """Proposed times as served: only those inside `bounds`, the first and last minute of the
-    calendar look-ahead of the clock now, whenever the classification was made, so one that
-    has passed is never offered, across restarts and for a row that is not classified again."""
+def _served_times(stored: str | None, not_before: str) -> list[str] | str | None:
+    """Proposed times as served: only those no earlier than the minute of the clock now. They
+    are stored as proposed at receipt, whenever the classification was made, so one that has
+    passed is never offered, across restarts and for a row that is not classified again."""
     times = _decode_times(stored)
     if times is None or times == UNKNOWN:
         return times
-    start, end = bounds
-    return [time for time in times if start <= time <= end]
+    return [time for time in times if not_before <= time]
 
 
 def _meta_key(database: sqlite3.Connection, name: str) -> bytes:
