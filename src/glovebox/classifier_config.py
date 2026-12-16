@@ -50,7 +50,7 @@ VALIDATION_VERSION = 5
 # Bumped when the prompt or the request sent to a model changes, for the same reason.
 INFERENCE_VERSION = 6
 # The same for the decision model's questions and for the chat model's narrower request after it.
-DECISION_VERSION = 4
+DECISION_VERSION = 5
 # The same for the questions and the request that read a message of the operator for a promise.
 COMMITMENT_VERSION = 1
 

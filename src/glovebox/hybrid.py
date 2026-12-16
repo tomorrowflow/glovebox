@@ -2,11 +2,11 @@
 
 One owner per field (ADR 0002). The decision model (`decision.py`) answers topic, reply_needed,
 action_requested, item_kind and urgency for every item. The chat model (`inference.py`) is
-asked only where a value has to be written out: a deadline when the sender expects an answer
-or asks for something, an amount and a currency for an invoice, proposed times for an
-appointment request. Where it runs, its urgency replaces the decision model's, but only when
-it is `high`, `normal` or `low`: `unknown` or no answer leaves the decision model's. For every
-other item it is not called.
+asked only where a value has to be written out: a deadline for every item but bulk mail (which
+gets one only when the sender expects an answer or asks for something), an amount and a currency
+for an invoice, proposed times for an appointment request. Where it runs, its urgency replaces
+the decision model's, but only when it is `high`, `normal` or `low`: `unknown` or no answer
+leaves the decision model's. For every other item it is not called.
 
 Neither model has a tool. The decision model returns a listed option; the chat model's reply
 is read here only for the keys it was asked for, and every value it holds goes through the
@@ -109,9 +109,12 @@ def extract(
 def values_wanted(decided: dict[str, object]) -> tuple[str, ...]:
     """The values only a chat model can give, for what the decision model answered."""
     wanted: list[str] = []
-    if "yes" in (decided.get(REPLY_NEEDED), decided.get(ACTION_REQUESTED)):
-        wanted.append("deadline")
     kind = decided.get(ITEM_KIND)
+    # Not tied to the two answers alone: a deadline in an item the decision model answered `no`
+    # to both (GLB-1.80 made `no` likelier for action_requested) is still one. Bulk mail is
+    # the one kind left out, so that most of a mailbox still costs no chat call.
+    if kind != "newsletter" or "yes" in (decided.get(REPLY_NEEDED), decided.get(ACTION_REQUESTED)):
+        wanted.append("deadline")
     if kind == "invoice":
         wanted += ["amount", "currency"]
     elif kind == "appointment_request":

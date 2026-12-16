@@ -749,7 +749,7 @@ def test_the_hybrid_is_measured_as_configured_and_the_chat_model_is_asked_only_f
         1
         for item in SET.items
         if "yes" in (item.labels["reply_needed"], item.labels["action_requested"])
-        or item.labels["item_kind"] in ("invoice", "appointment_request")
+        or item.labels["item_kind"] != "newsletter"
     )
     with deciding(decided_by_label) as decision, model(perfect_reply) as (url, asked):
         done = run("--config", write_decision_config(tmp_path, decision.url, url), "--json")
