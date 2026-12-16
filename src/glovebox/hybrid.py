@@ -2,11 +2,10 @@
 
 One owner per field (ADR 0002). The decision model (`decision.py`) answers topic, reply_needed,
 action_requested, item_kind and urgency for every item. The chat model (`inference.py`) is
-asked only where a value has to be written out: a deadline when the sender expects an answer
-or asks for something, an amount and a currency for an invoice, proposed times for an
-appointment request. Where it runs, its urgency replaces the decision model's, but only when
-it is `high`, `normal` or `low`: `unknown` or no answer leaves the decision model's. For every
-other item it is not called.
+asked only for the values that have to be written out: a deadline for every item, an amount and
+a currency for an invoice, proposed times for an appointment request. Its urgency replaces the
+decision model's, but only when it is `high`, `normal` or `low`: `unknown` or no answer leaves
+the decision model's.
 
 For an item of a messenger thread the chat model's request also carries the item's earlier
 messages (`thread_context.py`, ADR 0002 addendum GLB-1.89); the decision model's never does.
@@ -37,14 +36,7 @@ from glovebox.classification import (
     Topic,
 )
 from glovebox.classifier_config import ClassifierConfig
-from glovebox.decision import (
-    ACTION_REQUESTED,
-    COMMITMENT,
-    ITEM_KIND,
-    REPLY_NEEDED,
-    URGENCY,
-    DecisionClassifier,
-)
+from glovebox.decision import COMMITMENT, ITEM_KIND, URGENCY, DecisionClassifier
 from glovebox.inference import InferenceClassifier
 from glovebox.thread_context import EarlierMessage
 
@@ -56,7 +48,7 @@ MAX_VALUE_CHARS = 256
 
 class HybridClassifier:
     """The `Classifier` that asks the decision model about every item and the chat model, if
-    there is one, for the values the decision calls for."""
+    there is one, for the values that have to be written out."""
 
     def __init__(self, decision: DecisionClassifier, chat: InferenceClassifier | None) -> None:
         self._decision = decision
@@ -77,12 +69,10 @@ class HybridClassifier:
         # Only the chat model is told the reference time: the decision model answers listed options.
         proposal: dict[str, object] = dict(self._decision.decide(text, topics))
         wanted = values_wanted(proposal)
-        if "deadline" not in wanted:
-            proposal["deadline"] = UNKNOWN  # nobody was asked for one: none is stated
         if self._chat is None:
-            # Nobody here can write these out, so they are not stated either.
+            # Nobody here can write these out, so they are not stated.
             proposal.update(dict.fromkeys(wanted, UNKNOWN))
-        elif wanted:
+        else:
             given = extract(self._chat, text, (URGENCY, *wanted), reference, earlier)
             if given.get(URGENCY) not in URGENCIES:
                 given.pop(URGENCY, None)  # no urgency from the chat model: the decision's stands
@@ -127,9 +117,9 @@ def extract(
 
 def values_wanted(decided: dict[str, object]) -> tuple[str, ...]:
     """The values only a chat model can give, for what the decision model answered."""
-    wanted: list[str] = []
-    if "yes" in (decided.get(REPLY_NEEDED), decided.get(ACTION_REQUESTED)):
-        wanted.append("deadline")
+    # Every item is asked for a deadline: no decision answer shows that an item has none, and an
+    # item answered `no` to both questions or called bulk mail can still carry one.
+    wanted = ["deadline"]
     kind = decided.get(ITEM_KIND)
     if kind == "invoice":
         wanted += ["amount", "currency"]

@@ -40,7 +40,8 @@ TEXT = "Subject s\n\nDas wäre dann so gegen 13 Uhr?"
 
 
 def chat_says(**values: object) -> dict[str, object]:
-    return {"urgency": "normal", **values}
+    # An appointment request is asked for a deadline too (GLB-1.92): the message names none.
+    return {"urgency": "normal", "deadline": "unknown", **values}
 
 
 @contextmanager
@@ -300,7 +301,7 @@ def test_an_urgency_the_chat_model_did_not_give_is_made_high_and_is_not_invalid(
 ) -> None:
     """The decision model's `low` stands where the chat model leaves urgency out; a near time
     raises it, and the field is valid."""
-    result = classify(tmp_path, {"proposed_times": ["13:00"]})
+    result = classify(tmp_path, {"deadline": "unknown", "proposed_times": ["13:00"]})
 
     assert result.urgency == "high"
     assert result.invalid_fields == ()
