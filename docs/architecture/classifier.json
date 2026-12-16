@@ -36,7 +36,7 @@
     {"id": "tool>worker", "file": "src/glovebox/refresh.py", "line": 83},
     {"id": "worker>quarantine", "file": "src/glovebox/background.py", "line": 168, "note": "Holds no lock while the model answers."},
     {"id": "worker>store", "file": "src/glovebox/background.py", "line": 169},
-    {"id": "quarantine>stub", "file": "src/glovebox/classification.py", "line": 147, "note": "The interface takes the text and the topic list and nothing else."},
+    {"id": "quarantine>stub", "file": "src/glovebox/classification.py", "line": 147, "note": "The interface takes the text, the topic list and the reference time; a messenger item's request for values also takes the earlier messages of its own thread, and nothing else."},
     {"id": "stub>quarantine", "file": "src/glovebox/classification.py", "line": 155},
     {"id": "tool>validator", "file": "src/glovebox/tool.py", "line": 375}
   ]

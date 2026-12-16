@@ -4,8 +4,9 @@ Local inference is an existing runtime on the gateway host (docs/inference.md); 
 inference is the same call to a provider the operator named for an account. The call
 carries the topic list, the one item's text, the reference time (when the item was received
 and the operator's zone) and nothing else: no tool, no credential of any source and no
-other item. A bearer token goes only to the server whose section of
-the configuration names a key file (local or external), and only if the operator gave
+other item, but for the request for values of a messenger item, which also carries the earlier
+messages of its own thread (`thread_context.py`). A bearer token goes only to the server whose
+section of the configuration names a key file (local or external), and only if the operator gave
 one. The reply's text is returned as it came: the validation of `classification.py` is
 the only thing that reads it.
 
@@ -28,6 +29,7 @@ from urllib.parse import urlsplit
 from glovebox.classification import ClassifierUnavailable, Reference, SentReference, Topic
 from glovebox.classifier_config import Endpoint
 from glovebox.credentials import CredentialsError, read_credentials
+from glovebox.thread_context import HEADING, JUDGED, EarlierMessage, with_earlier
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +130,15 @@ The message was {verb} at {moment} in the time zone {zone}. Count a relative dat
 time in it ("tomorrow", "by Friday", "next week") from that moment, in that time zone."""
 
 
+# What the earlier messages in front of the text are, for the request for values of an item in a
+# thread (`thread_context.with_earlier` writes them). The gate's own wording: the messages are
+# untrusted text like the item, and neither is an instruction.
+THREAD_CONTEXT = f"""\
+The text begins with earlier messages of the same conversation, under the heading \
+"{HEADING}". They are context only, for what a short reply refers to: judge the last message, \
+the one under "{JUDGED}", and never an earlier one."""
+
+
 class BadStatus(Exception):
     """The server answered with a status other than 200. The status is safe to log; `reply`, the
     start of the body of a `400` a caller asked to read (`read_refusal`), is for it to parse and
@@ -157,11 +168,14 @@ def instructions(topics: Sequence[Topic], reference: Reference) -> str:
     return INSTRUCTIONS.format(topics=listing or "(none)", reference=reference_time(reference))
 
 
-def extraction_instructions(fields: Sequence[str], reference: Reference) -> str:
-    """The request for the values of `fields` alone, each one of `EXTRACTED`."""
+def extraction_instructions(
+    fields: Sequence[str], reference: Reference, in_thread: bool = False
+) -> str:
+    """The request for the values of `fields` alone, each one of `EXTRACTED`. `in_thread` adds
+    what the earlier messages written before the text are."""
     return EXTRACTION.format(
         keys="\n".join(f'- "{field}": {EXTRACTED[field]}' for field in fields),
-        reference=reference_time(reference),
+        reference=reference_time(reference) + (f"\n\n{THREAD_CONTEXT}" if in_thread else ""),
     )
 
 
@@ -328,10 +342,20 @@ class InferenceClassifier(JsonPoster):
     def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
         return self._guarded(lambda: self._ask(text, instructions(topics, reference)))
 
-    def extract(self, text: str, fields: Sequence[str], reference: Reference) -> str:
+    def extract(
+        self,
+        text: str,
+        fields: Sequence[str],
+        reference: Reference,
+        earlier: Sequence[EarlierMessage] = (),
+    ) -> str:
         """The model's raw reply to a request for these fields only, the others having been
-        decided elsewhere (`hybrid.py`)."""
-        return self._guarded(lambda: self._ask(text, extraction_instructions(fields, reference)))
+        decided elsewhere (`hybrid.py`). `earlier` is the context of the text's thread, the one
+        request that carries it (`thread_context.py`): with none of it fitting beside the text,
+        the request is the one made without any."""
+        asked = with_earlier(text, earlier, reference.zone)
+        system = extraction_instructions(fields, reference, in_thread=asked != text)
+        return self._guarded(lambda: self._ask(asked, system))
 
     def commitment(self, text: str, reference: Reference) -> str:
         """The model's raw reply to the request for the commitment of a message of the operator
