@@ -18,7 +18,7 @@ import pytest
 
 from glovebox.classification import Classification, DeadlineRange, QuarantinedClassifier, Topic
 from glovebox.classifier_config import Endpoint
-from glovebox.decision import DecisionClassifier
+from glovebox.decision import DecisionClassifier, questions
 from glovebox.hybrid import HybridClassifier
 from glovebox.inference import InferenceClassifier
 from tests.decision_standin import DecisionStandin, deciding
@@ -99,11 +99,12 @@ def test_an_explicit_deadline_survives_a_newsletter_answered_no_to_reply_and_act
         "classified",
     )
     assert decision.states() == ["Subject s\n\nbody"]
+    assert [request["body"]["questions"] for request in decision.seen] == [questions(TOPIC_LIST)]
     assert asked_keys(chat) == [["urgency", "deadline"]]
 
 
 @pytest.mark.parametrize("field", ["reply_needed", "action_requested"])
-def test_a_deadline_is_asked_of_the_chat_model_when_an_answer_or_a_request_is_wanted(
+def test_a_deadline_is_still_asked_of_the_chat_model_after_a_yes_to_reply_or_action(
     tmp_path: Path, field: str
 ) -> None:
     with hybrid(tmp_path, {**QUIET, field: "yes"}) as (classifier, _, chat):
@@ -183,14 +184,9 @@ def test_the_chat_models_other_fields_are_never_read(tmp_path: Path) -> None:
 def test_urgency_comes_from_the_decision_model_where_the_chat_model_does_not_run(
     tmp_path: Path,
 ) -> None:
-    with hybrid(tmp_path, {**QUIET, "urgency": "normal"}, with_chat=False) as (
-        classifier,
-        _,
-        chat,
-    ):
+    with hybrid(tmp_path, {**QUIET, "urgency": "normal"}, with_chat=False) as (classifier, _, _):
         result = classify(classifier)
 
-    assert chat.seen == []
     assert result.urgency == "normal"
 
 

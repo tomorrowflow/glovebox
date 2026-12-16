@@ -44,7 +44,7 @@ MAX_VALUE_CHARS = 256
 
 class HybridClassifier:
     """The `Classifier` that asks the decision model about every item and the chat model, if
-    there is one, for the values the decision calls for."""
+    there is one, for the values that have to be written out."""
 
     def __init__(self, decision: DecisionClassifier, chat: InferenceClassifier | None) -> None:
         self._decision = decision

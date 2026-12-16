@@ -51,7 +51,7 @@ The decision model and the chat model both get the earlier messages of the threa
 The decision model's request stays as it is: one message, alone. Only the hybrid's request for values (`InferenceClassifier.extract`) carries the context.
 
 - **Aims at:** the reported case. The decision model named "… so gegen 13 Uhr?" an appointment request from the message alone (the 48-hour rule fired, and it applies to that kind only), so the chat model was asked, and under option 3 it would be asked as today, now with the operator's message in front of it. That it then writes the 28th is expected and not measured: no run of option 3 exists (see "Operator-run: the probe on the mini").
-- **Does not fix:** a reply the decision model alone does not recognise for what it is. For that item the chat model is not asked for the value (no proposed times without `appointment_request`, no deadline without a `yes` to reply or action), and context changes nothing about a question that is not put.
+- **Does not fix:** a reply the decision model alone does not recognise for what it is. For that item the chat model is not asked for the value (no proposed times without `appointment_request`, no amount without `invoice`), and context changes nothing about a question that is not put.
 - **Cost:** only the items the chat model is asked about grow. The quarantine widens for the values only (deadline, proposed times, amount and currency, and the chat model's urgency). The decision model's request, its pinned digests (`tests/decision_request_digests.json`) and its measured numbers stay as they are.
 
 ## Costs
@@ -127,7 +127,7 @@ At the update itself, the accounts that get context are classified again once (a
 
 1. **It aims at the case that was reported**, and the class it stands for: a short reply to a proposal that the decision model already recognises as an appointment request or as needing a reply. There the chat model is asked today and lacks only the earlier message. Whether it then writes the right day is not measured.
 2. **It is the smallest change to the quarantine**: the decision model, which judges every item, keeps seeing one message alone. Only the request for values changes, and only for items in a thread. That request also asks for urgency, so an earlier message can move an item's urgency under option 3 too, not only its dates and amount.
-3. **It costs least to run**: the decision request of every item stays as it is, and the chat model is asked about a part of the items only.
+3. **It costs least to run**: the decision request of every item stays as it is, and the chat model is asked, for every item, only for the values that have to be written out.
 4. **It is the first half of option 2.** Building the context and putting it into the request for values is needed for both. If the threaded evaluation of the built option 3 shows that the decision model alone misjudges context-dependent replies too often, giving it the same context is a second card, decided on numbers.
 
 Option 1 is not recommended: since GLB-1.85 the gate serves a guessed day as a proposed time, and an agent that plans by it plans wrong. Option 2 is not recommended as the first step: no case has been reported in which the decision model's fields were wrong for want of context, and it widens the quarantine for every field of every messenger item.
