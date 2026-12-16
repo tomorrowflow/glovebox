@@ -205,14 +205,25 @@ class ClassificationOutcome:
 
 
 @dataclass(frozen=True)
+class ClassificationSnapshot:
+    """Every stored item's outcome and, by account handle, the minute of each account's last
+    successful sync (none for an account that never synced), as of one moment."""
+
+    outcomes: list[ClassificationOutcome]
+    last_syncs: dict[str, str]
+
+
+@dataclass(frozen=True)
 class AnsweredCounts:
     """How one account's stored items read for `answered`, and what stands behind it, as counts
     for the operator's statistics. `unknown_not_delivered` is the items that are `unknown` because
     the source says nothing of the operator's messages, `unknown_gap` those because a span in which
     they may be missing ends after the item; `outgoing` and `gaps` are the messages and spans
-    stored."""
+    stored. `last_sync` is the minute of the account's last successful read, which the counts
+    are as of, or None if it never had one."""
 
     account: str
+    last_sync: str | None = None
     yes: int = 0
     no: int = 0
     unknown_not_delivered: int = 0
@@ -663,34 +674,41 @@ class Store:
                 ),
             )
 
-    def classification_outcomes(self) -> list[ClassificationOutcome]:
+    def classification_snapshot(self) -> ClassificationSnapshot:
         """What the classifier made of every stored item, for the operator's statistics: the
-        item's account, its status and which of its semantic fields are `unknown`. Nothing of
-        the item itself, and no tool serves it."""
+        item's account, its status and which of its semantic fields are `unknown`, with the
+        accounts' last successful syncs that they are as of. Nothing of the item itself, and no
+        tool serves it. Both are read in one transaction, so that a refresh that commits between
+        the reads cannot pair its items with the sync time before it, or the reverse."""
         with self._reader() as database:
+            database.execute("begin")
             rows = database.execute(
                 f"select account_handle, {SEMANTIC_COLUMNS}, invalid_fields from items"
             ).fetchall()
-        return [
-            ClassificationOutcome(
-                account=row[0],
-                status=row[10],
-                unknown=frozenset(
-                    name
-                    for name, value in zip(SEMANTIC_FIELDS, row[1:10], strict=True)
-                    if (value is None if name == "deadline" else value in UNKNOWN_VALUES)
-                ),
-                invalid=_decode_invalid(row[11]),
-            )
-            for row in rows
-        ]
+            synced = _last_syncs(database)
+        return ClassificationSnapshot(
+            [
+                ClassificationOutcome(
+                    account=row[0],
+                    status=row[10],
+                    unknown=frozenset(
+                        name
+                        for name, value in zip(SEMANTIC_FIELDS, row[1:10], strict=True)
+                        if (value is None if name == "deadline" else value in UNKNOWN_VALUES)
+                    ),
+                    invalid=_decode_invalid(row[11]),
+                )
+                for row in rows
+            ],
+            synced,
+        )
 
     def answered_counts(self) -> list[AnsweredCounts]:
         """Why stored items read `answered` as they do, per account, for the operator's
         statistics: the served value of every item (`ANSWERED`, which the tools use) and, for an
         `unknown`, whether the source delivers the operator's messages at all. Counts only; no
-        tool serves it. The three reads share one transaction, so that a refresh that commits
-        between them cannot pair the causes of one read with the coverage of another."""
+        tool serves it. The reads share one transaction, so that a refresh that commits between
+        them cannot pair the causes of one read with the coverage, or the sync time, of another."""
         with self._reader() as database:
             database.execute("begin")
             items = database.execute(
@@ -708,15 +726,19 @@ class Store:
                     "select account_handle, count(*) from outgoing_gaps group by account_handle"
                 ).fetchall()
             )
+            synced = _last_syncs(database)
         by_value: Counter[tuple[str, str]] = Counter()
         for account, value, delivered in items:
             if value == "unknown":
                 value = "gap" if delivered else "not_delivered"
             by_value[account, value] += 1
-        accounts = {account for account, _, _ in items} | outgoing.keys() | gaps.keys()
+        accounts = (
+            {account for account, _, _ in items} | outgoing.keys() | gaps.keys() | synced.keys()
+        )
         return [
             AnsweredCounts(
                 account,
+                synced.get(account),
                 yes=by_value[account, "yes"],
                 no=by_value[account, "no"],
                 unknown_not_delivered=by_value[account, "not_delivered"],
@@ -1273,6 +1295,18 @@ def _encode_invalid(fields: tuple[str, ...] | None) -> str | None:
 
 def _decode_invalid(stored: str | None) -> tuple[str, ...] | None:
     return None if stored is None else tuple(filter(None, stored.split(",")))
+
+
+def _last_syncs(database: sqlite3.Connection) -> dict[str, str]:
+    """The minute of each account's last successful sync; an account that never synced is left
+    out."""
+    return {
+        account: last_sync
+        for account, last_sync in database.execute(
+            "select account_handle, last_sync from sync_state"
+        ).fetchall()
+        if last_sync != NEVER_SYNCED
+    }
 
 
 def _encode_times(times: Times | None) -> str | None:

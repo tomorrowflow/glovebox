@@ -33,7 +33,7 @@ The gate reads the operator's outgoing messages as metadata and uses them only t
 
 ### Measurement first
 
-- **`glovebox classification stats`** is an operator command on the gate host. It prints counts only: per account and source, the items by classification status (`classified`, `partial`, `invalid`, `unavailable`, `pending`), and for each semantic field how many are `unknown` and from which cause (not yet classified, failed, chat model answered `unknown`, value failed validation). It prints no handle, label, text or timestamp finer than a day.
+- **`glovebox classification stats`** is an operator command on the gate host. It prints counts only: per account and source, the items by classification status (`classified`, `partial`, `invalid`, `unavailable`, `pending`), and for each semantic field how many are `unknown` and from which cause (not yet classified, failed, chat model answered `unknown`, value failed validation). It prints no handle, label, text or item time; the one time is each account's last successful sync, to the minute, which the counts are as of (GLB-1.84).
 - **A quality run** with `scripts/classification_eval.py` on the model host fills the results tables of `docs/classification-quality.md` for the hybrid as production runs it. This is an operator check (the node cannot reach the model).
 - Which fix the `unknown` values need is decided after the stats are in, as a short follow-up. It is not part of this addendum.
 

@@ -9,6 +9,8 @@ operator does. It prints counts and the operator's own account names, nothing el
 import json
 import re
 import sqlite3
+import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -24,7 +26,7 @@ from glovebox.classification import PENDING
 from glovebox.sources import SourceGap, SourceItem, SourceMailbox, SourceOutgoing
 from glovebox.store import AnsweredCounts, Store
 from tests.client import LIST_TOOL, agent_client
-from tests.conftest import GateStarter, operator
+from tests.conftest import GateStarter, clean_environment, operator
 from tests.test_answered import (
     MESSENGER,
     answered_by_received,
@@ -41,11 +43,13 @@ from tests.test_signal import CAROL, DAVE, SIGNAL
 from tests.test_signal_bridge import add_account, running_bridge
 from tests.test_signal_bridge import message as signal_message
 
+SYNCED = "2026-01-10T12:00Z"  # the pinned `NOW` of `tests/conftest.py`, to the minute
+
 
 def answered_rows(output: str) -> dict[str, dict[str, str]]:
     """The command's table as rows by account name."""
     header, *rows = [line.split("\t") for line in output.strip().splitlines()]
-    assert header == ["account", "source", *COLUMNS]
+    assert header == ["account", "source", "last_sync", *COLUMNS]
     return {row[0]: dict(zip(header, row, strict=True)) for row in rows}
 
 
@@ -148,6 +152,88 @@ async def test_a_source_that_delivers_no_outgoing_messages_is_told_from_one_with
         "idle": (0, 0, 0, 0, 0, 0),
         "silent": (0, 0, 2, 0, 0, 0),
     }
+    assert {name: row["last_sync"] for name, row in rows.items()} == {
+        "full": SYNCED,
+        "idle": "never",
+        "silent": SYNCED,
+    }
+
+
+@pytest.mark.anyio
+async def test_a_source_that_fails_after_a_sync_keeps_the_time_of_that_sync(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    source = write_fixture(
+        tmp_path / "chat.json",
+        messenger(conversation("dm", [OPERATOR, DAVE], say("d1", DAVE, "2026-01-05T09:00:00Z"))),
+    )
+    accounts, kinds, tokens = {"chat": source}, {"chat": MESSENGER}, {"default": ["chat"]}
+    with start_gate(accounts=accounts, kinds=kinds, tokens=tokens) as gate:
+        async with agent_client(gate) as client:
+            await client.call_tool(LIST_TOOL, {})
+    source.unlink()
+    with start_gate(
+        accounts=accounts, kinds=kinds, tokens=tokens, now="2026-01-10T14:00:00Z"
+    ) as gate:
+        async with agent_client(gate) as client:
+            failed = await client.call_tool(LIST_TOOL, {})
+        stats = operator(gate.db, "answered", "stats")
+
+    assert failed.is_error
+    row = answered_rows(stats.stdout)["chat"]
+    assert (row["last_sync"], counts(row)) == (SYNCED, (0, 0, 1, 0, 0, 0))
+
+
+@pytest.mark.parametrize("command", ["answered", "classification"])
+def test_a_command_with_no_database_to_read_says_so_in_one_line_and_fails(
+    command: str, tmp_path: Path
+) -> None:
+    environment = clean_environment(tmp_path / "glovebox.db")
+    del environment["GLOVEBOX_DB"]
+    stats = run_stats(command, environment, tmp_path)
+
+    assert (stats.returncode, stats.stdout) == (1, "")
+    assert "GLOVEBOX_DB is not set" in stats.stderr and len(stats.stderr.splitlines()) == 1
+    assert list(tmp_path.iterdir()) == [], "it must not create the default database"
+
+
+@pytest.mark.parametrize("command", ["answered", "classification"])
+def test_a_command_whose_database_file_is_missing_says_so_in_one_line_and_fails(
+    command: str, tmp_path: Path
+) -> None:
+    missing = tmp_path / "typo.db"
+    stats = run_stats(command, clean_environment(missing), tmp_path)
+
+    assert (stats.returncode, stats.stdout) == (1, "")
+    assert str(missing) in stats.stderr and len(stats.stderr.splitlines()) == 1
+    assert list(tmp_path.iterdir()) == [], "it must not create the database"
+
+
+@pytest.mark.parametrize("command", ["answered", "classification"])
+def test_a_database_with_no_accounts_says_so_in_one_line_and_fails(
+    command: str, tmp_path: Path
+) -> None:
+    empty = tmp_path / "glovebox.db"
+    Access(empty)
+    stats = run_stats(command, clean_environment(empty), tmp_path)
+
+    assert (stats.returncode, stats.stdout) == (1, "")
+    assert "no accounts" in stats.stderr and len(stats.stderr.splitlines()) == 1
+
+
+def run_stats(
+    command: str, environment: dict[str, str], cwd: Path
+) -> subprocess.CompletedProcess[str]:
+    """`glovebox COMMAND stats` with exactly this environment, from `cwd`."""
+    return subprocess.run(
+        [sys.executable, "-m", "glovebox", command, "stats"],
+        env=environment,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
 
 
 @pytest.mark.anyio
@@ -179,10 +265,11 @@ async def test_it_prints_counts_and_account_names_and_nothing_else(
 
     assert stats.returncode == 0 and stats.stderr == ""
     words = set(re.findall(r"[A-Za-z0-9_@.+:-]+", stats.stdout))
-    assert words <= {"account", "source", "chat", MESSENGER, *COLUMNS} | set(
+    assert words <= {"account", "source", "last_sync", "chat", MESSENGER, SYNCED, *COLUMNS} | set(
         re.findall(r"[0-9]+", stats.stdout)
     )
-    for forbidden in (*handles, "2026", DAVE):
+    assert set(re.findall(r"2026-[0-9T:Z-]+", stats.stdout)) == {SYNCED}
+    for forbidden in (*handles, DAVE):
         assert forbidden not in stats.stdout
 
 
@@ -248,6 +335,6 @@ def test_the_counts_of_one_report_come_from_one_snapshot_whatever_a_refresh_does
     refresh.join(timeout=60)
 
     assert not refresh.is_alive()
-    assert counts == AnsweredCounts(account.handle, unknown_gap=1, gaps=1)
+    assert counts == AnsweredCounts(account.handle, SYNCED, unknown_gap=1, gaps=1)
     monkeypatch.undo()
-    assert store.answered_counts() == [AnsweredCounts(account.handle, yes=1, outgoing=1)]
+    assert store.answered_counts() == [AnsweredCounts(account.handle, SYNCED, yes=1, outgoing=1)]

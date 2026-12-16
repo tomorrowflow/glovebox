@@ -8,17 +8,28 @@ and the operator's own account names, nothing else.
 
 import re
 import sqlite3
-from contextlib import AbstractContextManager, closing
+import threading
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, closing, contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import anyio
 import pytest
 
+from glovebox import db
+from glovebox.access import Access
+from glovebox.classification import PENDING
+from glovebox.sources import SourceItem, SourceMailbox
+from glovebox.store import ClassificationSnapshot, Store
 from tests.client import agent_client
 from tests.conftest import GateStarter, RunningGate, operator
+from tests.test_answered import MESSENGER
+from tests.test_answered_stats import RefreshAfterFirstRead
 from tests.test_classifier import APPOINTMENT, GOOD, INVOICE, PRICELESS, Setup, mailbox, message
 from tests.test_gate import write_fixture
 from tests.test_messenger import OPERATOR, conversation, messenger, say
+from tests.test_signal import DAVE
 
 STATUSES = ("classified", "partial", "invalid", "unavailable", "pending")
 CAUSES = ("pending", "failed", "chat_unknown", "validation_failure", "unrecorded")
@@ -34,6 +45,7 @@ FIELDS = (
     "proposed_times",
 )
 ACCOUNT_LABEL = "Work mail"
+SYNCED = "2026-01-10T12:00Z"  # the pinned `NOW` of `tests/conftest.py`, to the minute
 
 
 def tables(output: str) -> dict[str, list[dict[str, str]]]:
@@ -121,7 +133,17 @@ async def test_it_counts_every_status_per_account_and_every_cause_per_field(
         ("idle", "fixture_mail"): (0, 0, 0, 0, 0),
         ("work", "fixture_mail"): (1, 1, 1, 1, 1),
     }
+    assert {key: row["last_sync"] for key, row in statuses.items()} == {
+        ("chat", "fixture_messenger"): SYNCED,
+        ("idle", "fixture_mail"): "never",
+        ("work", "fixture_mail"): SYNCED,
+    }
     causes = {(row["account"], row["field"]): counts(row, CAUSES) for row in shown["causes"]}
+    assert {(row["account"], row["last_sync"]) for row in shown["causes"]} == {
+        ("chat", SYNCED),
+        ("idle", "never"),
+        ("work", SYNCED),
+    }
     assert {account for account, _ in causes} == {"chat", "idle", "work"}
     assert {field for _, field in causes} == set(FIELDS)
     # pending, failed, chat_unknown, validation_failure, unrecorded
@@ -168,7 +190,10 @@ async def test_it_prints_counts_and_account_names_and_nothing_else(
     names = {
         "account",
         "source",
+        "last_sync",
+        "never",
         "field",
+        SYNCED,
         "work",
         "chat",
         "idle",
@@ -178,7 +203,8 @@ async def test_it_prints_counts_and_account_names_and_nothing_else(
     assert words <= names | set(STATUSES) | set(CAUSES) | set(FIELDS) | set(
         re.findall(r"[0-9]+", output)
     )
-    for forbidden in (*handles, ACCOUNT_LABEL, "2026", "bob@example.test", "+15550103", "marker"):
+    assert set(re.findall(r"2026-[0-9T:Z-]+", output)) == {SYNCED}
+    for forbidden in (*handles, ACCOUNT_LABEL, "bob@example.test", "+15550103", "marker"):
         assert forbidden not in output
 
 
@@ -204,3 +230,36 @@ async def test_a_classification_stored_before_causes_were_recorded_is_counted_as
     assert causes["work", "urgency"] == (1, 1, 1, 0, 2)
     assert causes["work", "proposed_times"] == (0, 0, 0, 0, 1)
     assert causes["work", "topic"] == (1, 1, 0, 0, 1)
+
+
+def test_the_outcomes_and_sync_times_of_one_report_come_from_one_snapshot_whatever_a_refresh_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+    access, store = Access(tmp_path / "glovebox.db"), Store(tmp_path / "glovebox.db")
+    account = access.add_account("chat", MESSENGER, str(tmp_path / "chat.json"))
+    item = SourceItem("dm\0i1", DAVE, "dm", now - timedelta(days=1), "unknown", False, DAVE)
+
+    def read() -> None:
+        prepared = store.prepare_mailbox(account.handle, SourceMailbox(account.handle, [item]), now)
+        store.commit_mailbox(MESSENGER, prepared, "digest", now, PENDING)
+
+    # Before the refresh nothing is stored and the account has never synced; after it, one item
+    # is stored and the sync time is the read's. Neither may be paired with the other's state.
+    refresh = threading.Thread(target=read)
+
+    @contextmanager
+    def reader(path: Path) -> Iterator[RefreshAfterFirstRead]:
+        with closing(sqlite3.connect(path)) as database:
+            yield RefreshAfterFirstRead(database, refresh)
+
+    monkeypatch.setattr(db, "reader", reader)
+    during = store.classification_snapshot()
+    refresh.join(timeout=60)
+
+    assert not refresh.is_alive()
+    assert during == ClassificationSnapshot([], {})
+    monkeypatch.undo()
+    after = store.classification_snapshot()
+    assert [outcome.status for outcome in after.outcomes] == ["pending"]
+    assert after.last_syncs == {account.handle: SYNCED}
