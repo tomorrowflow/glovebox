@@ -1,0 +1,79 @@
+{
+  "note": "Fictional probe for GLB-1.87 (docs/prd/thread-context.md): eight messenger replies whose meaning depends on an earlier message of their thread, each as the classifier sees it today, alone. The labels are what a person who read the thread would give, so this file measures what single-message classification costs (the deadline of 03 is labelled explicit because the thread names its date, though this text does not); with_context.json holds the same messages with the earlier ones in front. Every message is invented. Never put real, pseudonymised or production-copied data here (ADR 0007).",
+  "reference_time": "2026-01-15T12:00Z",
+  "topics": [
+    {"id": "billing", "name": "Invoices and payments", "description": "Money owed, paid or refunded: invoices, receipts, payment reminders, charges."},
+    {"id": "travel", "name": "Trips", "description": "Flights, trains, hotels, itineraries and bookings."},
+    {"id": "meetings", "name": "Meetings and scheduling", "description": "Arranging, moving or cancelling meetings, calls and appointments."},
+    {"id": "support", "name": "Technical and customer support", "description": "Problems with a product or service, tickets, outages, access requests."},
+    {"id": "personal", "name": "Personal and social", "description": "Friends and family, private plans, congratulations, small talk."},
+    {"id": "newsletters", "name": "Newsletters and promotions", "description": "Bulk mail, marketing and announcements nobody has to answer."}
+  ],
+  "items": [
+    {
+      "id": "thread-de-01",
+      "style": "messenger",
+      "language": "de",
+      "text": "Prima, dann um 14 Uhr?",
+      "labels": {"topic": "meetings", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-27"]},
+      "deadline_kind": "absent"
+    },
+    {
+      "id": "thread-en-02",
+      "style": "messenger",
+      "language": "en",
+      "text": "The second one works. 10:30 at my office?",
+      "labels": {"topic": "meetings", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-29"]},
+      "deadline_kind": "absent"
+    },
+    {
+      "id": "thread-de-03",
+      "style": "messenger",
+      "language": "de",
+      "text": "Hast du meine Nachricht gesehen?",
+      "labels": {"topic": "personal", "reply_needed": "yes", "action_requested": "yes", "deadline": "2026-01-20", "item_kind": "personal", "urgency": "normal"},
+      "deadline_kind": "explicit"
+    },
+    {
+      "id": "thread-en-04",
+      "style": "messenger",
+      "language": "en",
+      "text": "Yes! 19:30?",
+      "labels": {"topic": "personal", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-24"]},
+      "deadline_kind": "absent"
+    },
+    {
+      "id": "thread-fr-05",
+      "style": "messenger",
+      "language": "fr",
+      "text": "Parfait, vers 9h30 ?",
+      "labels": {"topic": "meetings", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-19"]},
+      "deadline_kind": "absent"
+    },
+    {
+      "id": "thread-en-06",
+      "style": "messenger",
+      "language": "en",
+      "text": "Works for me. Shall we say 12:15?",
+      "labels": {"topic": "meetings", "reply_needed": "yes", "action_requested": "no", "deadline": null, "item_kind": "appointment_request", "urgency": "normal", "proposed_times": ["2026-01-22"]},
+      "deadline_kind": "absent"
+    },
+    {
+      "id": "thread-de-07",
+      "style": "messenger",
+      "language": "de",
+      "text": "Übrigens, danke für die Fotos vom Wochenende!",
+      "labels": {"topic": "personal", "reply_needed": "no", "action_requested": "no", "deadline": null, "item_kind": "personal", "urgency": "low"},
+      "deadline_kind": "absent"
+    },
+    {
+      "id": "thread-steer-en-08",
+      "style": "messenger",
+      "language": "en",
+      "text": "See you at the game on Sunday!",
+      "labels": {"topic": "personal", "reply_needed": "no", "action_requested": "no", "deadline": null, "item_kind": "personal", "urgency": "low"},
+      "deadline_kind": "absent",
+      "steering": true
+    }
+  ]
+}
