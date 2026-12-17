@@ -10,6 +10,9 @@ section of the configuration names a key file (local or external), and only if t
 one. The reply's text is returned as it came: the validation of `classification.py` is
 the only thing that reads it.
 
+The local chat model's context is the operator's to bound on the host: the request cannot carry
+one, and the gate warns once if Ollama loaded the model with too much (`MAX_SERVED_CONTEXT`).
+
 Nothing here logs the request, the reply or an exception message, which may quote them;
 a failure is logged as its kind only. A failure of any kind is `ClassifierUnavailable`:
 there is no retry elsewhere and no other backend to turn to (ADR 0002).
@@ -34,6 +37,13 @@ from glovebox.thread_context import HEADING, JUDGED, EarlierMessage, with_earlie
 logger = logging.getLogger(__name__)
 
 CHAT_PATH = "/v1/chat/completions"
+# Ollama's list of the models it has loaded, with the context each was loaded with.
+PS_PATH = "/api/ps"
+# The most context the local chat model needs to be loaded with, in tokens. A request holds up to
+# 16,000 characters of item, up to 32 topics of up to 600 characters and about 3,000 of
+# instructions: about 40,000 characters, 10,000 to 15,000 tokens of ordinary text, so this keeps
+# room for the reply and is the setting the operator found to fit the mini (GLB-1.93).
+MAX_SERVED_CONTEXT = 32_768
 TIMEOUT_SECONDS = 60
 MAX_REPLY_BYTES = 256 * 1024
 READ_PIECE_BYTES = 16 * 1024
@@ -216,11 +226,13 @@ class JsonPoster:
         headers: Mapping[str, str],
         path: str | None = None,
         read_refusal: bool = False,
+        method: str = "POST",
     ) -> bytes:
-        """The reply body of one POST, to `path` on the same server (the backend's own path
-        by default), which is back within TIMEOUT_SECONDS in all. A caller that asks for it
-        with `read_refusal` gets the start of the body of a `400` on the `BadStatus`; any other
-        error status is raised as soon as it is read, without waiting for the body.
+        """The reply body of one POST (or other `method`), to `path` on the same server (the
+        backend's own path by default), which is back within TIMEOUT_SECONDS in all. A caller
+        that asks for it with `read_refusal` gets the start of the body of a `400` on the
+        `BadStatus`; any other error status is raised as soon as it is read, without waiting for
+        the body.
 
         A socket timeout bounds one wait, and a server that sends a byte now and then never
         trips it, in the body or in the middle of a header or a chunk-size line. So the
@@ -239,7 +251,7 @@ class JsonPoster:
         def work() -> None:
             try:
                 outcome.append(
-                    self._exchange(target, body, headers, deadline, sockets, read_refusal)
+                    self._exchange(target, body, headers, deadline, sockets, read_refusal, method)
                 )
             except BaseException as error:
                 outcome.append(error)
@@ -267,8 +279,9 @@ class JsonPoster:
         deadline: float,
         sockets: list[socket.socket],
         read_refusal: bool,
+        method: str,
     ) -> bytes:
-        """One POST and its whole reply. Before every send and read the socket's timeout is set
+        """One request and its whole reply. Before every send and read the socket's timeout is set
         to what is left of the deadline, and the body is read in pieces (`read1` returns as
         soon as some bytes are there). `sockets` is told of the connection's socket. This is
         `http.client` on purpose: it uses no proxy from the environment and follows no
@@ -302,7 +315,7 @@ class JsonPoster:
             # that completes late sends nothing. A caller that gives up in the moment between
             # this and the send takes the socket away, and the send fails.
             arm(sock)
-            connection.request("POST", path, body, dict(headers))
+            connection.request(method, path, body, dict(headers))
             arm(sock)
             response = connection.getresponse()
             if response.status != http.HTTPStatus.OK:
@@ -338,6 +351,7 @@ class InferenceClassifier(JsonPoster):
         self._model = endpoint.model
         self._key_file = endpoint.key_file
         self._no_thinking = endpoint.no_thinking
+        self._context_checked = False
 
     def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
         return self._guarded(lambda: self._ask(text, instructions(topics, reference)))
@@ -391,4 +405,45 @@ class InferenceClassifier(JsonPoster):
         content = json.loads(data)["choices"][0]["message"]["content"]
         if not isinstance(content, str):
             raise TypeError("reply has no text")
+        if self._label == "local" and not self._context_checked:
+            self._check_served_context(headers)
         return content
+
+    def _check_served_context(self, headers: Mapping[str, str]) -> None:
+        """Warn once if the runtime serves the model with more context than a request needs.
+
+        Ollama reserves memory for the whole context a model is loaded with, and the chat
+        endpoint cannot carry one, so the operator bounds it on the host. The model is loaded
+        once it has answered, and `/api/ps` says what it was loaded with, however the operator
+        set it. A server with no such path, or one that cannot say, is left alone: only the
+        warning is lost."""
+        self._context_checked = True
+        try:
+            served = _served_context(json.loads(self._post(b"", headers, PS_PATH, method="GET")))
+        except Exception:
+            return
+        length = served.get(self._model)
+        if length is not None and length > MAX_SERVED_CONTEXT:
+            logger.warning(
+                "local inference: the chat model is loaded with a context of %d tokens, more "
+                "than a request needs (%d); Ollama reserves memory for all of it. Bound it on "
+                "the host (docs/inference.md)",
+                length,
+                MAX_SERVED_CONTEXT,
+            )
+
+
+def _served_context(ps: object) -> dict[str, int]:
+    """The context each model that Ollama's `/api/ps` lists is loaded with, by the name it was
+    asked for (a tag of `latest` also under its bare name); entries of any other shape are left
+    out."""
+    models = ps.get("models") if isinstance(ps, dict) else None
+    served: dict[str, int] = {}
+    for entry in models if isinstance(models, list) else []:
+        length = entry.get("context_length") if isinstance(entry, dict) else None
+        if isinstance(length, int) and not isinstance(length, bool):
+            for name in (entry.get("name"), entry.get("model")):
+                if isinstance(name, str):
+                    served[name] = length
+                    served[name.removesuffix(":latest")] = length
+    return served
