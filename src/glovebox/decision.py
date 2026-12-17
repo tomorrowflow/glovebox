@@ -12,7 +12,7 @@ and description come from the operator's configuration. Same rules as the chat c
 `inference.py`, whose transport it uses: the operator's address on this host, no proxy, no
 redirect, one deadline for each call (the question about the model's context, `/api/show`, has
 its own), and nothing logged but the backend's name and a status or an exception type, and for a
-`400` the words of its body that the gate lists (`_redacted`). A failure of any kind is
+`400` a category the gate names (`_category`), never a word of the body. A failure of any kind is
 `ClassifierUnavailable`; one that asking again cannot change, a client error that does not say to
 try later or a text too long even when cut, is `ClassifierRefused`.
 """
@@ -57,25 +57,16 @@ MIN_ITEM_TOKENS = 300
 # How much of each topic's description the questions keep, tried in this order until the
 # questions leave room for the item. A topic's ID and name are never dropped.
 DESCRIPTION_CAPS = (None, 200, 100, 40, 0)
-# What of a `400` body is logged (`_redacted`): a word of this list, which is the gate's own
-# vocabulary for what a server says of a request that cannot be served (Ollama's "prompt 0 has
-# 11050 tokens; expected 1–8192 (input is never truncated)", a JSON that does not parse, a model
-# or a field that is not there), and a number only after a word of `COUNT_WORDS`. Nothing else,
-# however short, since the body may quote the item.
-LOGGED_WORDS = frozenset(
-    "a an and answer answers any at bad be body cannot character choice choices context criteria"
-    " decision does empty eof error exceed exceeded exceeds expected failed field found go has have"
-    " in input instructions invalid is json length less limit long max maximum missing model most"
-    " must never no not of one option options or parse prompt question questions request"
-    " required same size state support supported than the this to token tokens too truncated type"
-    " unexpected unknown unmarshal unsupported value window with".split()
+# What a `400` that recovery cannot mend is logged as (`_category`): the first category whose
+# pattern the body's `error` text matches, in this order. The logged text is the category's, a
+# constant of the gate's, so that nothing a body echoes of the item reaches the log.
+CATEGORIES = (
+    (re.compile(r"tokens|context|too long|exceed|length"), "context length"),
+    (re.compile(r"json|parse|unmarshal|invalid character|unexpected"), "request not readable"),
+    (re.compile(r"not found|no such model|unknown model"), "model not found"),
+    (re.compile(r"required|missing|empty|must"), "field missing or empty"),
+    (re.compile(r"unsupported|not support|does not support"), "not supported"),
 )
-COUNT_WORDS = frozenset(
-    "prompt has expected exceeds exceeded limit length max maximum size".split()
-)
-LOGGED_NUMBER = re.compile(r"\d{1,9}([–-]\d{1,9})?")
-MAX_LOGGED_WORDS = 24
-ELISION = "…"
 
 TOPIC: Final = "topic"
 REPLY_NEEDED: Final = "reply_needed"
@@ -272,25 +263,25 @@ class DecisionClassifier(JsonPoster):
             ratio = _too_long_ratio(refusal)
             if ratio is None:
                 raise self._refuse_if_permanent(refusal) from None
+            too_long = refusal
         # The count is the whole prompt's and the questions are not cut: the ratio is taken of
         # the prompt's characters, and what the questions use of them is not the item's.
         fixed = len(json.dumps(asked, ensure_ascii=False))
         shorter = state[: max(0, int((len(state) + fixed) * ratio * REFIT_MARGIN) - fixed)]
         if not shorter:
-            raise ClassifierRefused from None
+            raise self._refuse_if_permanent(too_long) from None
         try:
             return self._post(self._body(shorter, asked), JSON_HEADERS, read_refusal=True)
         except BadStatus as refusal:
-            if _too_long_ratio(refusal) is None:
-                raise self._refuse_if_permanent(refusal) from None
-            raise ClassifierRefused from None
+            raise self._refuse_if_permanent(refusal) from None
 
     def _refuse_if_permanent(self, refusal: BadStatus) -> BadStatus | ClassifierRefused:
-        """What a status that is no length refusal comes to. A client error other than a timeout
-        or a rate limit is one the same request gets again (GLB-1.94): it is logged here, with
-        the start of its body redacted, and is `ClassifierRefused`, which the worker never asks
-        about again for this text and configuration. Any other status is returned as it is, for
-        `_guarded` to log and for the next pass to ask again."""
+        """What a status that recovery cannot mend comes to. A client error other than a timeout
+        or a rate limit is one the same request gets again (GLB-1.94): it is logged here, as one
+        line of the status and a category of the gate's own (`_category`), and is
+        `ClassifierRefused`, which the worker never asks about again for this text and
+        configuration. Any other status is returned as it is, for `_guarded` to log and for the
+        next pass to ask again."""
         if not refusal.permanent:
             return refusal
         logger.warning("%s inference failed: %s", self._label, _describe(refusal))
@@ -317,23 +308,20 @@ def _too_long_ratio(refusal: BadStatus) -> float | None:
 
 
 def _describe(refusal: BadStatus) -> str:
-    """The status of a client error for the log, and for a `400`, whose body the transport
-    reads, what it says with every word the gate does not know left out (`_redacted`)."""
+    """The status of a client error for the log and, for a `400`, whose body the transport
+    reads, a category of what it says (`_category`)."""
     status = f"HTTP {refusal.status}"
     if refusal.status != http.HTTPStatus.BAD_REQUEST:
         return status
-    return f"{status}: {_redacted(refusal.reply)}"
+    return f"{status}: {_category(refusal.reply)}"
 
 
-def _redacted(reply: bytes) -> str:
-    """The `error` of a `400` body reduced to the words of `LOGGED_WORDS` and the numbers that
-    follow a word of `COUNT_WORDS`, the first `MAX_LOGGED_WORDS` of its words, every other word
-    and any longer rest as one `…`. A reply that is not an object with a text `error` says only
-    that it is not recognized.
-
-    The message may quote the request, and so the item's text, or a model's reply. A word the
-    gate did not list is never logged, and a number only where a length message puts one, so
-    quoted text shows at most the gate's own words (ADR 0002)."""
+def _category(reply: bytes) -> str:
+    """Which of the gate's own `CATEGORIES` the `error` of a `400` body falls under, and so one
+    constant of this module and never a word or a number of the body: it may quote the request,
+    and so the item's text or a secret in it, and the server's own wording is not the gate's to
+    log (ADR 0002). A reply that is not an object with a text `error` is `body not recognized`,
+    an empty one `no body`, a message that fits no category `error not recognized`."""
     if not reply:
         return "no body"
     try:
@@ -342,20 +330,10 @@ def _redacted(reply: bytes) -> str:
         message = None
     if not isinstance(message, str):
         return "body not recognized"
-    tokens = message.split()
-    out: list[str] = []
-    previous = ""
-    for token in tokens[:MAX_LOGGED_WORDS]:
-        word = token.strip(".,;:()")
-        counted = previous in COUNT_WORDS and LOGGED_NUMBER.fullmatch(word)
-        shown = word if word.lower() in LOGGED_WORDS or counted else ELISION
-        previous = word.lower()
-        # A run of words left out is one mark.
-        if shown != ELISION or not out or out[-1] != ELISION:
-            out.append(shown)
-    if len(tokens) > MAX_LOGGED_WORDS and out[-1] != ELISION:
-        out.append(ELISION)
-    return " ".join(out)
+    for pattern, category in CATEGORIES:
+        if pattern.search(message.lower()):
+            return category
+    return "error not recognized"
 
 
 def _option_of(answer: object) -> str | None:
