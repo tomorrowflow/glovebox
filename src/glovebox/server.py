@@ -136,7 +136,7 @@ def serve_with_background_classifier(
     @asynccontextmanager
     async def lifespan(scope: Starlette) -> AsyncIterator[Any]:
         if context_check is not None:
-            threading.Thread(target=context_check.run, daemon=True).start()
+            threading.Thread(target=context_check.run, name="context-check", daemon=True).start()
         tool.start_background()
         try:
             async with serving(scope) as state:

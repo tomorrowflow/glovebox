@@ -46,6 +46,8 @@ PS_PATH = "/api/ps"
 # instructions: about 40,000 characters, 10,000 to 15,000 tokens of ordinary text, so this keeps
 # room for the reply and is the setting the operator found to fit the mini (GLB-1.93).
 MAX_SERVED_CONTEXT = 32_768
+# How soon the context check asks again after an answer that settled nothing.
+RECHECK_SECONDS = 30
 TIMEOUT_SECONDS = 60
 MAX_REPLY_BYTES = 256 * 1024
 READ_PIECE_BYTES = 16 * 1024
@@ -366,10 +368,11 @@ class ContextCheck(JsonPoster):
     was loaded with, however the operator set it, whether or not the model answers: the gate runs
     the check at start (`server.py`) and the chat client after each of its replies, until an
     answer settles it. A model that is not listed yet (not loaded, or unloaded again by the
-    memory failure this explains) is not taken for bounded and is asked about again; so is a
-    server that did not answer. One that is not Ollama (no such path, or an answer that is not
-    its list) settles it with no warning. Only the warning is lost then: nothing here fails a
-    classification, and nothing is logged but the warning.
+    memory failure this explains) is not taken for bounded and is asked about again, at most
+    once in `RECHECK_SECONDS`; so is a server that did not answer. One that is not Ollama (no
+    such path, or an answer that is not its list) settles it with no warning. Only the warning
+    is lost then: nothing here fails a classification, and nothing is logged but the warning
+    (and, once, the line of a key file that cannot be used).
     """
 
     def __init__(self, endpoint: Endpoint) -> None:
@@ -380,14 +383,18 @@ class ContextCheck(JsonPoster):
         self._key_file = endpoint.key_file
         self._running = threading.Lock()
         self._settled = False
+        self._asked_at: float | None = None
 
     def run(self) -> None:
-        """Ask now, unless an answer settled the check or another caller is asking: the gate's
-        start and the background classifier do not wait for each other."""
+        """Ask now, unless an answer settled the check, it was asked a moment ago, or another
+        caller is asking: the gate's start and the background classifier do not wait for each
+        other."""
         if self._settled or not self._running.acquire(blocking=False):
             return
         try:
-            self._settled = self._ask()
+            if self._asked_at is None or time.monotonic() - self._asked_at >= RECHECK_SECONDS:
+                self._settled = self._ask()
+                self._asked_at = time.monotonic()
         finally:
             self._running.release()
 
@@ -399,11 +406,16 @@ class ContextCheck(JsonPoster):
             )
         except BadStatus as refused:
             return refused.status == http.HTTPStatus.NOT_FOUND
-        except ValueError:
+        except ClassifierUnavailable:
+            return True  # the key file cannot be used: logged, and the chat call fails the same
+        except (json.JSONDecodeError, UnicodeDecodeError):
             return True  # an answer that is not JSON: not Ollama
         except Exception:
-            return False  # no answer, or a key file that cannot be used (logged already)
-        models = reply.get("models") if isinstance(reply, dict) else None
+            return False  # no answer
+        if not isinstance(reply, dict) or "models" not in reply:
+            return True
+        # An Ollama with nothing loaded may say so with `null` as well as `[]`.
+        models = [] if reply["models"] is None else reply["models"]
         if not isinstance(models, list):
             return True
         length = _served_context(models).get(self._model)

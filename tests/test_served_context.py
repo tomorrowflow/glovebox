@@ -25,8 +25,10 @@ from glovebox import inference
 from glovebox.classification import ClassifierUnavailable
 from glovebox.classifier_config import Endpoint
 from glovebox.inference import MAX_SERVED_CONTEXT, ContextCheck, InferenceClassifier
+from tests.client import agent_client
 from tests.conftest import GateStarter
 from tests.hostile import assert_no_corpus
+from tests.test_classifier import list_items, list_now, served
 from tests.test_inference import (
     BILLING,
     REFERENCE,
@@ -36,6 +38,7 @@ from tests.test_inference import (
     completion,
     hostile_text,
     serving,
+    two_accounts,
 )
 
 MODEL = "inkling-2-mini"
@@ -98,6 +101,27 @@ def ollama(
 
     with serving(Handler) as url:
         yield Ollama(url, requests)
+
+
+class Completing(BaseHTTPRequestHandler):
+    """A server that answers every chat completion with `BILLING`; a test says what `GET` does."""
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        content = completion(BILLING)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def asked_at_every_chance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check asks again as soon as it is run, unless a test sets the interval itself."""
+    monkeypatch.setattr(inference, "RECHECK_SECONDS", 0)
 
 
 def endpoint(url: str, key_file: Path | None = None) -> Endpoint:
@@ -238,6 +262,11 @@ UNREADABLE: dict[str, dict[str, Any]] = {
         "ps": [],
         "ps_body": json.dumps({"models": [{"name": MODEL, "context_length": "big"}]}).encode(),
     },
+    "nothing loaded, said as null": {"ps": [], "ps_body": b'{"models": null}'},
+    "a list over the size the gate reads": {
+        "ps": [],
+        "ps_body": b'{"models": [], "pad": "' + b"x" * inference.MAX_REPLY_BYTES + b'"}',
+    },
 }
 
 
@@ -252,31 +281,55 @@ def test_an_answer_that_does_not_say_what_the_model_has_leaves_the_classificatio
 
     assert reply == BILLING
     assert warnings_of(caplog) == []
+    assert server.asked_for_context() == 2  # an answer that says nothing of the model settles none
+
+
+def test_a_check_that_settled_nothing_is_not_asked_again_within_the_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(inference, "RECHECK_SECONDS", 3600)
+    with ollama([]) as server:
+        backend, check = chat(server.url)
+        check.run()
+        for _ in range(3):
+            backend.classify("t", TOPIC_LIST, REFERENCE)
+
+    assert server.asked_for_context() == 1
+
+
+def test_a_key_file_that_cannot_be_used_is_logged_once_and_settles_the_check(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    key_file = tmp_path / "key"
+    key_file.write_text("sk-local-secret\n")
+    key_file.chmod(0o644)  # open to others: the gate does not use it
+    with ollama([loaded(MODEL, UNBOUNDED)]) as server:
+        check = ContextCheck(endpoint(server.url, key_file))
+        for _ in range(3):
+            check.run()
+
+    assert [m for m in warnings_of(caplog) if "key file" in m] != []
+    assert len(warnings_of(caplog)) == 1
+    assert server.requests == []
 
 
 def test_a_context_check_that_times_out_leaves_the_classification_alone(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class Hangs(BaseHTTPRequestHandler):
+    asked = threading.Event()
+
+    class Hangs(Completing):
         def do_GET(self) -> None:
+            asked.set()
             self.connection.recv(1)  # says nothing until the test is over
 
-        def do_POST(self) -> None:
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            content = completion(BILLING)
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(content)))
-            self.end_headers()
-            self.wfile.write(content)
-
-        def log_message(self, format: str, *args: object) -> None:
-            pass
-
-    monkeypatch.setattr(inference, "TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(inference, "TIMEOUT_SECONDS", 1)
     with serving(Hangs) as url:
-        backend, _ = chat(url)
+        backend, check = chat(url)
+        check.run()  # gives up at the deadline, and settles nothing
         assert backend.classify("t", TOPIC_LIST, REFERENCE) == BILLING
 
+    assert asked.is_set()
     assert warnings_of(caplog) == []
 
 
@@ -284,24 +337,13 @@ def test_a_classification_does_not_wait_for_a_check_that_is_running() -> None:
     release = threading.Event()
     asked = threading.Event()
 
-    class Slow(BaseHTTPRequestHandler):
+    class Slow(Completing):
         def do_GET(self) -> None:
             asked.set()
             release.wait(10)
             self.send_response(404)
             self.send_header("Content-Length", "0")
             self.end_headers()
-
-        def do_POST(self) -> None:
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            content = completion(BILLING)
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(content)))
-            self.end_headers()
-            self.wfile.write(content)
-
-        def log_message(self, format: str, *args: object) -> None:
-            pass
 
     with serving(Slow) as url:
         backend, check = chat(url)
@@ -364,32 +406,50 @@ def log_has(gate_log: Path, text: str, seconds: float = 10) -> bool:
     return False
 
 
-def test_the_gate_warns_at_start_about_a_model_that_is_loaded_over_the_bound_with_chat_refused(
+@pytest.mark.anyio
+async def test_the_gate_warns_at_start_about_a_model_loaded_over_the_bound_with_every_chat_refused(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
     with ollama([loaded(MODEL, UNBOUNDED)], chat_status=500) as server:
         operator = Operator(tmp_path)
         operator.local = server.url
         operator.inference = {"local": {"model": MODEL}}
-        with start_gate(extra_env=operator.env()) as gate:
+        accounts = two_accounts(tmp_path)
+        with start_gate(
+            accounts=accounts, tokens={"home": ["home"]}, extra_env=operator.env()
+        ) as gate:
+            # A read leaves the item pending, the background classifier asks the model for it
+            # and is refused: no reply of the chat model ever comes to run the check.
+            async with agent_client(gate, gate.tokens["home"]) as client:
+                await list_now(client)
+            assert log_has(gate.log, "local inference failed: HTTP 500"), gate.log.read_text()
             assert log_has(gate.log, WARNING), gate.log.read_text()
 
     assert str(UNBOUNDED) in gate.log.read_text()
-    assert "/v1/chat/completions" not in server.paths()  # no item was waiting: the check alone
+    assert "/v1/chat/completions" in server.paths()
+    assert server.asked_for_context() == 1
 
 
-def test_the_gate_does_not_wait_for_a_server_that_never_answers_the_context_question(
+@pytest.mark.anyio
+async def test_a_server_that_never_answers_the_context_question_holds_up_neither_start_nor_reads(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
-    class Silent(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            self.connection.recv(1)
+    asked = threading.Event()
 
-        def log_message(self, format: str, *args: object) -> None:
-            pass
+    class Silent(Completing):
+        def do_GET(self) -> None:
+            asked.set()
+            self.connection.recv(1)
 
     with serving(Silent) as url:
         operator = Operator(tmp_path)
         operator.local = url
-        with start_gate(extra_env=operator.env()) as gate:
-            assert gate.url  # the service came up and answers while the question is open
+        accounts = two_accounts(tmp_path)
+        with start_gate(
+            accounts=accounts, tokens={"home": ["home"]}, extra_env=operator.env()
+        ) as gate:
+            async with agent_client(gate, gate.tokens["home"]) as client:
+                [item] = await list_items(client)
+            assert asked.wait(10)
+
+    assert served(item)["status"] == "classified"
