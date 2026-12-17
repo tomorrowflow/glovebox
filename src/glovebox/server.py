@@ -9,6 +9,7 @@ by accident.
 """
 
 import os
+import threading
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from importlib.metadata import version
@@ -26,7 +27,7 @@ from glovebox.classifier_config import ClassifierConfig, load_classifier_config
 from glovebox.config import ConfigError, Settings
 from glovebox.credentials import CredentialsError, read_credentials
 from glovebox.hybrid import local_classifier
-from glovebox.inference import InferenceClassifier
+from glovebox.inference import ContextCheck, InferenceClassifier
 from glovebox.store import Store
 from glovebox.stub import StubClassifier
 from glovebox.tool import ReadTool
@@ -48,13 +49,21 @@ def check_key_files(config: ClassifierConfig) -> None:
                 raise ConfigError(f"inference.{section}.api_key_file: {error}") from None
 
 
+def context_check_of(config: ClassifierConfig) -> ContextCheck | None:
+    """The check of the context the local chat model is loaded with, for a gate that has one."""
+    if config.backend == "local" and config.local is not None:
+        return ContextCheck(config.local)
+    return None
+
+
 def build_classifiers(
-    settings: Settings, config: ClassifierConfig
+    settings: Settings, config: ClassifierConfig, context_check: ContextCheck | None = None
 ) -> Callable[[str], QuarantinedClassifier]:
     """The quarantined classifier to use for an account, by the account's name.
 
     Each account has exactly one backend: its route in the configuration. There is no
-    other classifier to turn to when it fails.
+    other classifier to turn to when it fails. The local chat model runs `context_check`
+    after each reply.
     """
     classifiers: dict[str | None, QuarantinedClassifier] = {}
 
@@ -63,7 +72,7 @@ def build_classifiers(
         if route == "stub":
             backend = StubClassifier.from_files(settings.stub_script, settings.stub_probe)
         elif route == "local":
-            backend = local_classifier(config)
+            backend = local_classifier(config, context_check)
         elif route == "external" and config.external is not None:
             backend = InferenceClassifier(config.external, route)
         return QuarantinedClassifier(backend, config.topics, config.deadline_range, config.timezone)
@@ -116,12 +125,18 @@ def transport_security(allowed_hosts: Sequence[str]) -> TransportSecuritySetting
     )
 
 
-def serve_with_background_classifier(app: Starlette, tool: ReadTool) -> None:
-    """Run the background classifier for as long as the app serves, inside its lifespan."""
+def serve_with_background_classifier(
+    app: Starlette, tool: ReadTool, context_check: ContextCheck | None = None
+) -> None:
+    """Run the background classifier for as long as the app serves, inside its lifespan, and
+    start the check of the local chat model's context beside it, in a thread of its own so that
+    neither it nor a server that does not answer it holds up a read or the start."""
     serving = app.router.lifespan_context
 
     @asynccontextmanager
     async def lifespan(scope: Starlette) -> AsyncIterator[Any]:
+        if context_check is not None:
+            threading.Thread(target=context_check.run, name="context-check", daemon=True).start()
         tool.start_background()
         try:
             async with serving(scope) as state:
@@ -140,11 +155,12 @@ def create_app(settings: Settings | None = None) -> Starlette:
         settings.standin_inference_local, settings.standin_inference_external
     )
     access = Access(settings.db_path)
+    context_check = context_check_of(config)
     tool = ReadTool(
         Store(settings.db_path),
         access,
         settings.clock(),
-        build_classifiers(settings, config),
+        build_classifiers(settings, config, context_check),
         config,
         settings.imessage_max_silence,
         settings.mailbox_read_deadline,
@@ -153,6 +169,6 @@ def create_app(settings: Settings | None = None) -> Starlette:
     app = create_server(tool).streamable_http_app(
         transport_security=transport_security(settings.allowed_hosts)
     )
-    serve_with_background_classifier(app, tool)
+    serve_with_background_classifier(app, tool, context_check)
     app.add_middleware(AgentTokenMiddleware, access=access)
     return app

@@ -37,7 +37,7 @@ from glovebox.classification import (
 )
 from glovebox.classifier_config import ClassifierConfig
 from glovebox.decision import COMMITMENT, ITEM_KIND, URGENCY, DecisionClassifier
-from glovebox.inference import InferenceClassifier
+from glovebox.inference import ContextCheck, InferenceClassifier
 from glovebox.thread_context import EarlierMessage
 
 # A value a valid proposal can hold is far shorter than this (a deadline is 35 characters, three
@@ -128,10 +128,17 @@ def values_wanted(decided: dict[str, object]) -> tuple[str, ...]:
     return tuple(wanted)
 
 
-def local_classifier(config: ClassifierConfig) -> HybridClassifier | InferenceClassifier:
+def local_classifier(
+    config: ClassifierConfig, context_check: ContextCheck | None = None
+) -> HybridClassifier | InferenceClassifier:
     """The classifier of the `local` route: the decision model and the chat model the
-    configuration names, either alone, or both together."""
-    chat = InferenceClassifier(config.local, "local") if config.local is not None else None
+    configuration names, either alone, or both together. The chat model runs `context_check`
+    (`inference.ContextCheck`) after each reply."""
+    chat = (
+        InferenceClassifier(config.local, "local", context_check)
+        if config.local is not None
+        else None
+    )
     if config.decision is None:
         if chat is None:
             raise ValueError("the local route needs a chat model or a decision model")
