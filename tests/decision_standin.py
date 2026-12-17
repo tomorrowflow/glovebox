@@ -36,6 +36,8 @@ def reply(answers: Mapping[str, object], model: str = "tev1:4b") -> bytes:
 
 
 Answers = Mapping[str, object] | Callable[[str], Mapping[str, object]]
+# What to refuse a request with, as its status and body, for the `state` it carries; None answers it.
+Refusal = Callable[[str], tuple[int, bytes] | None]
 
 
 SHOW_PATH = "/api/show"
@@ -61,7 +63,8 @@ class DecisionStandin(ThreadingHTTPServer):
     It has a context of `context` tokens, which `POST /api/show` reports as the tag's `num_ctx`
     (what a call to it is recorded in `shown`) and which a prompt may not exceed: a longer one is
     refused with `400` and Ollama's message, and is not truncated. `context=None` is a tag with
-    no `num_ctx` parameter, and no prompt is refused then.
+    no `num_ctx` parameter, and no prompt is refused then. `refuse` makes it answer a request with
+    an error of a test's choosing instead (it is still recorded).
     """
 
     def __init__(
@@ -69,6 +72,7 @@ class DecisionStandin(ThreadingHTTPServer):
         answers: Answers,
         context: int | None = 8192,
         chars_per_token: float = CHARS_PER_TOKEN,
+        refuse: Refusal | None = None,
     ) -> None:
         self.seen: list[dict[str, Any]] = []
         self.shown: list[dict[str, Any]] = []
@@ -91,6 +95,9 @@ class DecisionStandin(ThreadingHTTPServer):
                 seen.append({"path": self.path, "body": document})
                 raw_bodies.append(request)
                 headers_seen.append(dict(self.headers.items()))
+                if refuse is not None and (refusal := refuse(document["state"])) is not None:
+                    self._send(*refusal)
+                    return
                 tokens = prompt_tokens(document["state"], document["questions"], chars_per_token)
                 if context is not None and tokens > context:
                     message = (
@@ -124,9 +131,12 @@ class DecisionStandin(ThreadingHTTPServer):
 
 @contextmanager
 def deciding(
-    answers: Answers, context: int | None = 8192, chars_per_token: float = CHARS_PER_TOKEN
+    answers: Answers,
+    context: int | None = 8192,
+    chars_per_token: float = CHARS_PER_TOKEN,
+    refuse: Refusal | None = None,
 ) -> Iterator[DecisionStandin]:
-    server = DecisionStandin(answers, context, chars_per_token)
+    server = DecisionStandin(answers, context, chars_per_token, refuse)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield server

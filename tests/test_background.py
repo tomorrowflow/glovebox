@@ -27,9 +27,9 @@ from glovebox.classification import (
     Reference,
     Topic,
 )
-from glovebox.classifier_config import parse_classifier_config
+from glovebox.classifier_config import ClassifierConfig, parse_classifier_config
 from glovebox.query import Filters
-from glovebox.sources import SourceItem, SourceMailbox
+from glovebox.sources import SourceItem, SourceMailbox, SourceOutgoing
 from glovebox.store import Store
 from tests.client import COUNT_TOOL, agent_client, until_classified
 from tests.conftest import GateStarter
@@ -237,114 +237,124 @@ def test_items_the_classifier_could_not_answer_are_asked_again_after_the_retry_w
 
 
 class Oversized:
-    """A backend that refuses the item "huge" as too long for its model, however often it is
-    asked, and cannot answer for "down", and counts how often each was asked."""
+    """A backend that refuses the text "huge" for good, however often it is asked, and cannot
+    answer for "down", and counts how often each was asked, about an item and about a message
+    of the operator alike."""
 
     def __init__(self) -> None:
         self.calls = {"huge": 0, "down": 0}
 
     def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
+        return self._ask(text)
+
+    def commitment(self, text: str, reference: Reference) -> str:
+        return self._ask(text)
+
+    def _ask(self, text: str) -> str:
         self.calls[text] += 1
         raise ClassifierRefused if text == "huge" else ClassifierUnavailable
 
 
-def test_an_item_the_model_refused_as_too_long_is_not_asked_again_every_retry_wait(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+RECEIVED = datetime(2026, 1, 5, 9, tzinfo=UTC)
+# What the source holds: a text the model refuses for good and one it merely cannot answer, whose
+# retries show that passes are running; as incoming items, or as messages of the operator.
+HELD = {
+    "item": SourceMailbox(
+        "alice",
+        [
+            SourceItem("m1", "bob", "t1", RECEIVED, "unread", False, text="huge"),
+            SourceItem("m2", "bob", "t2", RECEIVED, "unread", False, text="down"),
+        ],
+    ),
+    "message": SourceMailbox(
+        "alice",
+        [],
+        outgoing=[
+            SourceOutgoing("t1", RECEIVED, text="huge"),
+            SourceOutgoing("t2", RECEIVED, text="down"),
+        ],
+    ),
+}
+
+
+def wait_for(condition: Callable[[], bool], what: str) -> None:
+    deadline = time.monotonic() + 15
+    while not condition():
+        assert time.monotonic() < deadline, f"never: {what}"
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("held", HELD)
+def test_what_the_model_refused_is_not_asked_again_by_any_pass_restart_or_day_but_by_a_new_profile(
+    held: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """In process, to shorten the retry wait and to move the clock. The item the model cannot
-    take is beside one it merely cannot answer, whose retries show that passes are running."""
+    """In process, to shorten the retry wait and to move the clock. Each worker is one start of
+    the service: it keeps nothing of the one before but the database."""
     moment = [datetime(2026, 1, 10, 12, tzinfo=UTC)]
+    source = HELD[held]
     store = Store(tmp_path / "glovebox.db")
     access = Access(tmp_path / "glovebox.db")
     account = access.add_account("fixture", "fixture_mail", "unused")
-    config = parse_classifier_config({"topics": TOPICS, "inference": {"backend": "stub"}})
     backend = Oversized()
-    classifier = QuarantinedClassifier(backend, config.topics, config.deadline_range)
-    received = datetime(2026, 1, 5, 9, tzinfo=UTC)
-    source = SourceMailbox(
-        "alice",
-        [
-            SourceItem("m1", "bob", "t1", received, "unread", False, text="huge"),
-            SourceItem("m2", "bob", "t2", received, "unread", False, text="down"),
-        ],
-    )
+
+    def started(profile: str) -> tuple[BackgroundClassifier, ClassifierConfig]:
+        config = parse_classifier_config(
+            {"topics": TOPICS, "inference": {"backend": "stub", "profile": profile}}
+        )
+        classifier = QuarantinedClassifier(backend, config.topics, config.deadline_range)
+        worker = BackgroundClassifier(
+            store,
+            access,
+            lambda: moment[0],
+            lambda _name: classifier,
+            config,
+            lambda _account, _now: source,
+            threading.Lock(),
+            retry=timedelta(seconds=0.02),
+        )
+        return worker, config
+
+    worker, config = started("stub-1")
     prepared = store.prepare_mailbox(account.handle, source, moment[0])
-    store.commit_mailbox("fixture_mail", prepared, config.digest("fixture"), moment[0], PENDING)
-    worker = BackgroundClassifier(
-        store,
-        access,
-        lambda: moment[0],
-        lambda _name: classifier,
-        config,
-        lambda _account, _now: source,
-        threading.Lock(),
-        retry=timedelta(seconds=0.02),
-        refused_retry=timedelta(days=1),
+    store.commit_mailbox(
+        "fixture_mail",
+        prepared,
+        config.digest("fixture"),
+        moment[0],
+        PENDING,
+        commitment_digest=config.commitment_digest("fixture"),
     )
-
-    def wait_for(condition: Callable[[], bool], what: str) -> None:
-        deadline = time.monotonic() + 15
-        while not condition():
-            assert time.monotonic() < deadline, f"never: {what}"
-            time.sleep(0.01)
-
     caplog.set_level(logging.WARNING)
     worker.start()
     try:
-        wait_for(lambda: backend.calls["down"] >= 5, "five passes that ask about the other item")
+        wait_for(lambda: backend.calls["down"] >= 5, "five passes that ask about the other text")
         worker.wake()  # a read left items waiting
         wait_for(lambda: backend.calls["down"] >= 8, "more passes")
         assert backend.calls["huge"] == 1
-        # Stored as any item the classifier could not answer, and logged once, with no text.
-        statuses = {
-            row["classification_status"]
-            for row in store.list_items(
-                [account.handle], moment[0], Filters(), "received_asc", 9, 0
-            )
-        }
-        assert statuses == {"unavailable"}
-        assert [r.getMessage() for r in caplog.records].count("classifier refused the item") == 1
-
-        moment[0] += timedelta(days=1, minutes=1)  # the backoff is over
-        wait_for(lambda: backend.calls["huge"] == 2, "the item is asked about once more")
+        # Logged once, with no text.
+        refusals = [r.getMessage() for r in caplog.records if "refused" in r.getMessage()]
+        assert len(refusals) == 1 and "huge" not in refusals[0]
     finally:
         worker.stop()
 
-
-def test_when_only_refused_items_remain_the_worker_wakes_for_them_when_the_backoff_is_over(
-    tmp_path: Path,
-) -> None:
-    """Nothing else keeps the passes running: a worker that idled until the next read would
-    never ask about the item again. In process, on the real clock, with a short backoff."""
-    now = datetime.now(UTC)
-    store = Store(tmp_path / "glovebox.db")
-    access = Access(tmp_path / "glovebox.db")
-    account = access.add_account("fixture", "fixture_mail", "unused")
-    config = parse_classifier_config({"topics": TOPICS, "inference": {"backend": "stub"}})
-    backend = Oversized()
-    classifier = QuarantinedClassifier(backend, config.topics, config.deadline_range)
-    item = SourceItem("m1", "bob", "t1", now - timedelta(days=1), "unread", False, text="huge")
-    source = SourceMailbox("alice", [item])
-    prepared = store.prepare_mailbox(account.handle, source, now)
-    store.commit_mailbox("fixture_mail", prepared, config.digest("fixture"), now, PENDING)
-    worker = BackgroundClassifier(
-        store,
-        access,
-        lambda: datetime.now(UTC),
-        lambda _name: classifier,
-        config,
-        lambda _account, _now: source,
-        threading.Lock(),
-        retry=timedelta(minutes=10),
-        refused_retry=timedelta(seconds=0.3),
-    )
-
+    # The service starts again a day later: the same text under the same configuration is left.
+    moment[0] += timedelta(days=1, minutes=1)
+    asked = backend.calls["down"]
+    worker, _ = started("stub-1")
     worker.start()
     try:
-        deadline = time.monotonic() + 15
-        while backend.calls["huge"] < 2:
-            assert time.monotonic() < deadline, "the refused item was never asked about again"
-            time.sleep(0.02)
+        wait_for(lambda: backend.calls["down"] >= asked + 5, "passes of the restarted service")
+        assert backend.calls["huge"] == 1
+    finally:
+        worker.stop()
+
+    # A new profile is a new configuration: the text is asked about once more.
+    worker, _ = started("stub-2")
+    worker.start()
+    try:
+        wait_for(
+            lambda: backend.calls["huge"] == 2, "the text is asked about under the new profile"
+        )
     finally:
         worker.stop()
 
