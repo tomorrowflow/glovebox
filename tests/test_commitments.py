@@ -410,6 +410,7 @@ async def test_the_text_of_an_outgoing_message_rests_in_no_file_and_no_log(
         "due",
         "status",
         "config_digest",
+        "refused",
     ]
     observed = {name: text.encode() for name, text in channels.items()}
     observed.update({"log": gate.log.read_bytes(), **files})

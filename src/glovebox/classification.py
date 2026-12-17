@@ -86,8 +86,9 @@ class ClassifierUnavailable(Exception):
 
 class ClassifierRefused(ClassifierUnavailable):
     """The classifier will not take this item's text, and asking again with the same text and
-    configuration changes nothing: it is too long for the model even after it was cut to the
-    length the model measured."""
+    configuration changes nothing: the model answered a client error that does not say to try
+    later (it is too long for the model even after it was cut to the length the model measured,
+    or the request is refused some other way)."""
 
 
 DEFAULT_ZONE: Final = ZoneInfo("Europe/Berlin")
@@ -173,8 +174,8 @@ class Classification:
 
     `amount` and `currency` exist only for an `invoice` and `proposed_times` only for an
     `appointment_request`; for any other item they are None, which is served as absent.
-    `refused` marks an `unavailable` item the classifier will never take as it is (not stored:
-    the worker keeps it back for a while instead of asking again every minute).
+    `refused` marks an `unavailable` item the classifier will never take as it is: it is stored
+    with the item, and the worker does not ask about it again for that text and configuration.
     `invalid_fields` names the fields whose proposal failed validation, which is why they are
     `unknown`: a field the model answered `unknown` is valid and is not among them. None is a
     classification stored before that was recorded.

@@ -203,6 +203,58 @@ async def test_a_changed_decision_model_makes_the_stored_classification_stale_an
 
 
 @pytest.mark.anyio
+async def test_an_item_the_decision_model_rejects_for_good_is_asked_about_once_per_configuration(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    """GLB-1.94: a `400` that says nothing about the length is permanent. The item is stored
+    `unavailable`, not asked again by a later pass or after a restart, and eligible again only
+    when the configuration changes (`profile` here). An item Ollama refuses as too long is still
+    cut and classified, and one it answers is untouched."""
+    rejected = "REJECTEDBODY"
+    dense = "https://t.example/c?u=Zm9v&x=" * 500  # one token a character: over the 8192 once sent
+    fixture = write_fixture(
+        tmp_path / "mail.json",
+        mailbox(message("m1", rejected, 1), message("m2", BODY, 2), message("m3", dense, 3)),
+    )
+
+    def refuse(state: str) -> tuple[int, bytes] | None:
+        message_of_ollama = f"cannot parse state: {state[:60]} in questions[0]"
+        return (
+            (400, json.dumps({"error": message_of_ollama}).encode()) if rejected in state else None
+        )
+
+    async def run(operator: Operator) -> tuple[list[str], str]:
+        with start_gate("g.db", mail_fixture=fixture, extra_env=operator.env()) as gate:
+            async with agent_client(gate) as client:
+                items = await list_items(client)
+        return [served(item)["status"] for item in items], gate.log.read_text()
+
+    with deciding(QUIET, context=8192, chars_per_token=1.0, refuse=refuse) as decision:
+
+        def asked_about_rejected() -> int:
+            return sum(rejected in state for state in decision.states())
+
+        operator = Operator(tmp_path)
+        operator.inference = {"decision": decision_section(decision.url), "profile": "p1"}
+        statuses, log = await run(operator)
+        assert statuses == ["unavailable", "classified", "classified"]
+        assert asked_about_rejected() == 1
+        [line] = [line for line in log.splitlines() if "HTTP 400" in line]
+        assert line.endswith("decision inference failed: HTTP 400: request not readable")
+        assert rejected not in log and BODY not in log
+        assert_no_corpus({"log": log})
+
+        statuses, _ = await run(operator)  # the gate starts again
+        assert statuses == ["unavailable", "classified", "classified"]
+        assert asked_about_rejected() == 1
+
+        operator.inference["profile"] = "p2"
+        statuses, _ = await run(operator)
+        assert statuses == ["unavailable", "classified", "classified"]
+        assert asked_about_rejected() == 2
+
+
+@pytest.mark.anyio
 async def test_injected_text_reaches_the_decision_model_as_state_only(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:

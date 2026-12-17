@@ -78,7 +78,8 @@ create table if not exists items (
     content_digest text not null,
     config_digest text not null,
     contact_digest text not null,
-    invalid_fields text
+    invalid_fields text,
+    refused integer not null default 0
 );
 create index if not exists items_by_received on items (received desc, item_handle);
 create table if not exists outgoing (
@@ -102,6 +103,7 @@ create table if not exists commitments (
     due text,
     status text not null,
     config_digest text not null,
+    refused integer not null default 0,
     primary key (account_handle, message_digest)
 ) without rowid;
 create index if not exists commitments_by_sent on commitments (sent desc);
@@ -150,6 +152,13 @@ def prepare(path: Path) -> None:
         # unknown (`glovebox classification stats` counts those apart).
         if "invalid_fields" not in {row[1] for row in database.execute("pragma table_info(items)")}:
             database.execute("alter table items add column invalid_fields text")
+        # A database from before a refusal for good was stored (GLB-1.94): none of the items and
+        # commitments it holds is marked, so every one is asked about as before.
+        for table in ("items", "commitments"):
+            if "refused" not in {row[1] for row in database.execute(f"pragma table_info({table})")}:
+                database.execute(
+                    f"alter table {table} add column refused integer not null default 0"
+                )
         # A database from before sync counts: add the column the schema now has.
         columns = {row[1] for row in database.execute("pragma table_info(sync_state)")}
         if "skipped" not in columns:

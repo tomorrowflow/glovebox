@@ -225,14 +225,27 @@ def test_the_questions_are_part_of_the_measured_prompt_and_the_retry_leaves_room
     assert len(json.dumps(sent_questions(server))) > 2500
 
 
-def test_questions_that_alone_take_more_than_the_measured_room_leave_the_item_refused() -> None:
+def logged_refusals(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The diagnostic lines of the decision backend about a call that was refused."""
+    return [r.getMessage() for r in caplog.records if "inference failed: HTTP" in r.getMessage()]
+
+
+LENGTH_LINE = "decision inference failed: HTTP 400: context length"
+
+
+def test_questions_that_alone_take_more_than_the_measured_room_leave_the_item_refused(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
     message = "prompt 0 has 100000 tokens; expected 1–100 (input is never truncated)"
     with scripted(400, json.dumps({"error": message}).encode()) as server:
         with pytest.raises(ClassifierRefused):
-            decision(server.url).decide(DENSE_ITEM, TOPIC_LIST)
+            decision(server.url).decide("SECRETITEM " + DENSE_ITEM, TOPIC_LIST)
 
     # Not a cut from the end of the item, and no second call without room for it.
     assert server.hits == ["POST", "POST"]
+    assert logged_refusals(caplog) == [LENGTH_LINE]
+    assert "SECRETITEM" not in caplog.text and "100000" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -242,7 +255,7 @@ def test_questions_that_alone_take_more_than_the_measured_room_leave_the_item_re
         "prompt has 11050 tokens; expected 1-8192 (input is never truncated)",
     ],
 )
-def test_an_item_that_still_does_not_fit_is_refused_after_one_more_try_and_not_logged_here(
+def test_an_item_that_still_does_not_fit_is_refused_after_one_more_try_with_one_fixed_line(
     message: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
@@ -252,32 +265,179 @@ def test_an_item_that_still_does_not_fit_is_refused_after_one_more_try_and_not_l
 
     # The question about the context, the call, and the one more try with a shorter state.
     assert server.hits == ["POST", "POST", "POST"]
-    # No "HTTP 400" line per try: the one line about the refusal is the caller's. (The stand-in
+    # One line for the refusal, not one per try, and none of the message's numbers. (The stand-in
     # refuses the question about the context too, which is logged as it always is.)
-    assert "HTTP" not in caplog.text
+    assert logged_refusals(caplog) == [LENGTH_LINE]
+    assert "11050" not in caplog.text and "8192" not in caplog.text
     assert_no_corpus({"log": caplog.text, "exception": repr(raised.value)})
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        json.dumps({"error": "the model failed"}).encode(),
-        json.dumps({"error": "prompt 0 has 100 tokens; expected 1–8192"}).encode(),
-        b"not json",
-        b"",
-    ],
-)
-def test_a_400_that_is_not_about_the_length_is_unavailable_and_not_sent_again(
-    body: bytes, caplog: pytest.LogCaptureFixture
+def test_a_refit_that_ollama_answers_with_a_server_error_is_not_refused_for_good(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The cut is sent once more, and a failure worth asking again stays one."""
+    caplog.set_level(logging.DEBUG)
+    with deciding(
+        ANSWERS,
+        context=8192,
+        chars_per_token=DENSE,
+        refuse=lambda state: (500, b"") if len(state) < 14_000 else None,
+    ) as server:
+        with pytest.raises(ClassifierUnavailable) as raised:
+            decision(server.url).decide(DENSE_ITEM, TOPIC_LIST)
+
+    assert not isinstance(raised.value, ClassifierRefused)
+    assert len(server.seen) == 2
+    assert "decision inference failed: HTTP 500" in caplog.text
+
+
+def test_a_refit_that_ollama_refuses_some_other_way_is_refused_for_good_with_one_fixed_line(
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.DEBUG)
+    echo = error_body("invalid character in state SECRETITEM 7731905524")
+    with deciding(
+        ANSWERS,
+        context=8192,
+        chars_per_token=DENSE,
+        refuse=lambda state: (400, echo) if len(state) < 14_000 else None,
+    ) as server:
+        with pytest.raises(ClassifierRefused):
+            decision(server.url).decide("SECRETITEM " + DENSE_ITEM, TOPIC_LIST)
+
+    assert len(server.seen) == 2
+    assert logged_refusals(caplog) == ["decision inference failed: HTTP 400: request not readable"]
+    assert "SECRETITEM" not in caplog.text and "7731905524" not in caplog.text
+
+
+def error_body(message: str) -> bytes:
+    return json.dumps({"error": message}).encode()
+
+
+@pytest.mark.parametrize(
+    ("body", "category"),
+    [
+        (error_body("prompt 0 has 100 tokens; expected 1–8192"), "context length"),
+        (error_body("the input exceeds the context window"), "context length"),
+        (
+            error_body("invalid character 'x' looking for beginning of value"),
+            "request not readable",
+        ),
+        (error_body("json: cannot unmarshal string into Go value"), "request not readable"),
+        (error_body("model 'tev1' not found"), "model not found"),
+        (error_body("state is required"), "field missing or empty"),
+        (error_body("questions must not be empty"), "field missing or empty"),
+        (error_body("this model does not support decisions"), "not supported"),
+        (error_body("the model failed"), "error not recognized"),
+        (b"not json", "body not recognized"),
+        (json.dumps({"detail": "x"}).encode(), "body not recognized"),
+        (json.dumps({"error": ["a"]}).encode(), "body not recognized"),
+        (b"", "no body"),
+    ],
+)
+def test_a_400_that_is_not_recoverable_is_refused_for_good_with_one_fixed_line(
+    body: bytes, category: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Asking again changes nothing: the same text under the same model gets the same refusal
+    (ADR 0002). One line names a category the gate wrote itself, and the call is not repeated."""
+    caplog.set_level(logging.DEBUG)
     with scripted(400, body) as server:
+        with pytest.raises(ClassifierRefused):
+            decision(server.url).decide("t", TOPIC_LIST)
+
+    assert server.hits == ["POST", "POST"]  # the context, then the decision: no second try
+    assert logged_refusals(caplog) == [f"decision inference failed: HTTP 400: {category}"]
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        # Words of the gate's own vocabulary around a synthetic secret: nothing of it may reach
+        # the log, whichever category it makes.
+        "invalid character in state: the code is 482913 and the key is sk-test-7731905524",
+        "model not found, the input has 7731905524 tokens expected 1-482913 near 'SECRETITEM'",
+        "state is required: SECRETITEM said the password is 7731905524",
+        "prompt 0 has 7731905524 tokens; expected 1–482913 (SECRETITEM is never truncated)",
+    ],
+)
+def test_what_a_400_echoes_of_the_request_never_reaches_the_log(
+    echo: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    with scripted(400, error_body(echo)) as server:
+        with pytest.raises(ClassifierRefused) as raised:
+            decision(server.url).decide("SECRETITEM 7731905524", TOPIC_LIST)
+
+    [line] = logged_refusals(caplog)
+    assert line in {
+        f"decision inference failed: HTTP 400: {category}"
+        for category in (
+            "context length",
+            "request not readable",
+            "model not found",
+            "field missing or empty",
+        )
+    }
+    for secret in ("7731905524", "482913", "sk-test", "SECRETITEM", "password"):
+        assert secret not in caplog.text and secret not in repr(raised.value)
+
+
+def test_a_400_that_quotes_the_whole_request_is_not_recognized_and_not_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The transport keeps the start of a body, and a start that is not JSON is the fallback."""
+    caplog.set_level(logging.DEBUG)
+    echoed = json.dumps({"error": "bad request: " + hostile_text() * 20})
+    with scripted(400, echoed.encode()) as server:
+        with pytest.raises(ClassifierRefused) as raised:
+            decision(server.url).decide("SECRETITEM " + hostile_text(), TOPIC_LIST)
+
+    assert logged_refusals(caplog) == ["decision inference failed: HTTP 400: body not recognized"]
+    assert_no_corpus({"log": caplog.text, "exception": repr(raised.value)})
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 405, 413, 422, 451])
+def test_any_other_client_error_is_refused_for_good_too(
+    status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    with scripted(status, error_body("SECRETITEM " + hostile_text())) as server:
+        with pytest.raises(ClassifierRefused):
+            decision(server.url).decide("t", TOPIC_LIST)
+
+    assert server.hits == ["POST", "POST"]
+    assert f"HTTP {status}" in caplog.text
+    assert_no_corpus({"log": caplog.text})
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504])
+def test_a_timeout_a_rate_limit_and_a_server_error_stay_worth_asking_again(
+    status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    with scripted(status, error_body("busy")) as server:
         with pytest.raises(ClassifierUnavailable) as raised:
             decision(server.url).decide("t", TOPIC_LIST)
 
     assert not isinstance(raised.value, ClassifierRefused)
+    assert f"decision inference failed: HTTP {status}" in caplog.text
+
+
+def test_a_call_that_times_out_stays_worth_asking_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(inference, "TIMEOUT_SECONDS", 0.2)
+    with scripted(body=json.dumps({"answers": {}}).encode(), delay=1.0) as server:
+        with pytest.raises(ClassifierUnavailable) as raised:
+            decision(server.url).decide("t", TOPIC_LIST)
+
+    assert not isinstance(raised.value, ClassifierRefused)
+
+
+def test_the_commitment_question_is_refused_for_good_the_same_way() -> None:
+    with scripted(400, error_body("the model failed")) as server:
+        with pytest.raises(ClassifierRefused):
+            decision(server.url).decide_commitment("I will send it tomorrow.")
+
     assert server.hits == ["POST", "POST"]
-    assert "HTTP 400" in caplog.text
 
 
 @pytest.mark.parametrize("context", [2048, 8192])

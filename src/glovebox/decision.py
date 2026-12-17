@@ -11,8 +11,10 @@ The questions, the options and their descriptions are the gate's own text; only 
 and description come from the operator's configuration. Same rules as the chat call of
 `inference.py`, whose transport it uses: the operator's address on this host, no proxy, no
 redirect, one deadline for each call (the question about the model's context, `/api/show`, has
-its own), and nothing logged but the backend's name and a status or an exception type. A failure
-of any kind is `ClassifierUnavailable`.
+its own), and nothing logged but the backend's name and a status or an exception type, and for a
+`400` a category the gate names (`_category`), never a word of the body. A failure of any kind is
+`ClassifierUnavailable`; one that asking again cannot change, a client error that does not say to
+try later or a text too long even when cut, is `ClassifierRefused`.
 """
 
 import http
@@ -55,6 +57,19 @@ MIN_ITEM_TOKENS = 300
 # How much of each topic's description the questions keep, tried in this order until the
 # questions leave room for the item. A topic's ID and name are never dropped.
 DESCRIPTION_CAPS = (None, 200, 100, 40, 0)
+# What a `400` that recovery cannot mend is logged as (`_category`): the first category whose
+# pattern the body's `error` text matches, in this order. The logged text is the category's, a
+# constant of the gate's, so that nothing a body echoes of the item reaches the log.
+CATEGORIES = (
+    (re.compile(r"tokens|context|too long|exceed|length", re.I), "context length"),
+    (
+        re.compile(r"json|parse|unmarshal|invalid character|unexpected", re.I),
+        "request not readable",
+    ),
+    (re.compile(r"not found|no such model|unknown model", re.I), "model not found"),
+    (re.compile(r"required|missing|empty|must", re.I), "field missing or empty"),
+    (re.compile(r"unsupported|not support|does not support", re.I), "not supported"),
+)
 
 TOPIC: Final = "topic"
 REPLY_NEEDED: Final = "reply_needed"
@@ -187,7 +202,8 @@ class DecisionClassifier(JsonPoster):
         fails, when the topics' bare names leave no room for even the item's first character, or
         when none of the answers is a listed option (an empty reply included), so the result is
         never empty. An item Ollama refuses as too long is sent once more, cut by the ratio it
-        measured; ClassifierRefused when that is refused too.
+        measured; ClassifierRefused when that is refused too, and for any other client error but
+        a timeout or a rate limit (408, 429), which are `ClassifierUnavailable` like a 5xx.
         """
         return self._guarded(lambda: self._ask(text, lambda cap: questions(topics, cap)))
 
@@ -242,25 +258,37 @@ class DecisionClassifier(JsonPoster):
         """The reply to the question about `state`, which is sent a second time, cut by the
         ratio Ollama measured, when Ollama refuses it as too long (the estimate is wrong for
         text that takes a token or less a character: links, base64, tracking URLs).
-        ClassifierRefused when the shorter one is refused as well."""
+        ClassifierRefused when the shorter one is refused as well, or when Ollama refuses it
+        for good in any other way (`_refuse_if_permanent`)."""
         try:
             return self._post(self._body(state, asked), JSON_HEADERS, read_refusal=True)
         except BadStatus as refusal:
             ratio = _too_long_ratio(refusal)
             if ratio is None:
-                raise
+                raise self._refuse_if_permanent(refusal) from None
+            first_refusal = refusal
         # The count is the whole prompt's and the questions are not cut: the ratio is taken of
         # the prompt's characters, and what the questions use of them is not the item's.
         fixed = len(json.dumps(asked, ensure_ascii=False))
         shorter = state[: max(0, int((len(state) + fixed) * ratio * REFIT_MARGIN) - fixed)]
         if not shorter:
-            raise ClassifierRefused from None
+            raise self._refuse_if_permanent(first_refusal) from None
         try:
             return self._post(self._body(shorter, asked), JSON_HEADERS, read_refusal=True)
         except BadStatus as refusal:
-            if _too_long_ratio(refusal) is None:
-                raise
-            raise ClassifierRefused from None
+            raise self._refuse_if_permanent(refusal) from None
+
+    def _refuse_if_permanent(self, refusal: BadStatus) -> BadStatus | ClassifierRefused:
+        """What a status that recovery cannot mend comes to. A client error other than a timeout
+        or a rate limit is one the same request gets again (GLB-1.94): it is logged here, as one
+        line of the status and a category of the gate's own (`_category`), and is
+        `ClassifierRefused`, which the worker never asks about again for this text and
+        configuration. Any other status is returned as it is, for `_guarded` to log and for the
+        next pass to ask again."""
+        if not refusal.permanent:
+            return refusal
+        logger.warning("%s inference failed: %s", self._label, _describe(refusal))
+        return ClassifierRefused()
 
     def _body(self, state: str, asked: dict[str, Any]) -> bytes:
         return json.dumps({"model": self._model, "state": state, "questions": asked}).encode()
@@ -272,14 +300,47 @@ def _too_long_ratio(refusal: BadStatus) -> float | None:
     too long."""
     if refusal.status != http.HTTPStatus.BAD_REQUEST:
         return None
-    try:
-        found = TOO_LONG.search(json.loads(refusal.reply)["error"])
-    except (ValueError, KeyError, TypeError):
-        return None
+    message = _error_text(refusal.reply)
+    found = None if message is None else TOO_LONG.search(message)
     if found is None:
         return None
     has, expected = int(found.group(1)), int(found.group(2))
     return expected / has if has > expected > 0 else None
+
+
+def _error_text(reply: bytes) -> str | None:
+    """The `error` of a JSON error body, or None for a body that is not an object with one."""
+    try:
+        message = json.loads(reply)["error"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return message if isinstance(message, str) else None
+
+
+def _describe(refusal: BadStatus) -> str:
+    """The status of a client error for the log and, for a `400`, whose body the transport
+    reads, a category of what it says (`_category`)."""
+    status = f"HTTP {refusal.status}"
+    if refusal.status != http.HTTPStatus.BAD_REQUEST:
+        return status
+    return f"{status}: {_category(refusal.reply)}"
+
+
+def _category(reply: bytes) -> str:
+    """Which of the gate's own `CATEGORIES` the `error` of a `400` body falls under, and so one
+    constant of this module and never a word or a number of the body: it may quote the request,
+    and so the item's text or a secret in it, and the server's own wording is not the gate's to
+    log (ADR 0002). A reply that is not an object with a text `error` is `body not recognized`,
+    an empty one `no body`, a message that fits no category `error not recognized`."""
+    if not reply:
+        return "no body"
+    message = _error_text(reply)
+    if message is None:
+        return "body not recognized"
+    for pattern, category in CATEGORIES:
+        if pattern.search(message):
+            return category
+    return "error not recognized"
 
 
 def _option_of(answer: object) -> str | None:
