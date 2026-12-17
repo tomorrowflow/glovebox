@@ -334,7 +334,7 @@ def _redacted(reply: bytes) -> str:
     try:
         message = json.loads(reply)["error"]
     except (ValueError, KeyError, TypeError):
-        return "body not recognized"
+        message = None
     if not isinstance(message, str):
         return "body not recognized"
     tokens = message.split()

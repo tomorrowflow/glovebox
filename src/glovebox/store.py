@@ -93,10 +93,8 @@ EVENT_COLUMNS = (
 )
 EVENTS_WITH_LABELS = "events left join accounts on accounts.handle = events.account_handle"
 STATUSES = get_args(ClassificationStatus)
-# What a stored item or commitment is that has no answer yet, or none that lasts: not asked about,
-# or the classifier could not answer, in the column that holds its status. One the classifier
-# refused for good (`refused`, GLB-1.94) is neither, until its configuration changes (the digest
-# is compared apart).
+# A stored item or commitment that waits for the classifier: not asked about, or the classifier
+# could not answer. One it refused for good (`refused`) does not, until its digest changes.
 ITEM_WAITING = "(classification_status in ('pending', 'unavailable') and not refused)"
 COMMITMENT_WAITING = "(status in ('pending', 'unavailable') and not refused)"
 # How an unknown value is stored: the word itself, or for proposed times its JSON string.
