@@ -11,8 +11,8 @@ one. The reply's text is returned as it came: the validation of `classification.
 the only thing that reads it.
 
 The local chat model's context is the operator's to bound on the host: the request cannot carry
-one, and the gate warns once if Ollama loaded the model with too much (`MAX_SERVED_CONTEXT`),
-which costs the first item one more call with its own deadline.
+one, and the gate warns once if Ollama loaded the model with too much (`ContextCheck`,
+`MAX_SERVED_CONTEXT`), at its start and, until that is settled, after a reply of the model.
 
 Nothing here logs the request, the reply or an exception message, which may quote them;
 a failure is logged as its kind only. A failure of any kind is `ClassifierUnavailable`:
@@ -27,6 +27,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -343,17 +344,96 @@ class JsonPoster:
             connection.close()
 
 
-class InferenceClassifier(JsonPoster):
-    """The `Classifier` that asks a chat model. `label` (`local` or `external`) names it in logs."""
+def request_headers(key_file: Path | None, label: str) -> dict[str, str]:
+    """The headers of a request to a server: the bearer token of its key file, if it has one.
+    `ClassifierUnavailable` (logged by `label`) when the key file cannot be used."""
+    headers = dict(JSON_HEADERS)
+    if key_file is not None:
+        try:
+            key = read_credentials(key_file).reveal()
+        except CredentialsError:
+            logger.warning("%s inference failed: the key file cannot be used", label)
+            raise ClassifierUnavailable from None
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
 
-    def __init__(self, endpoint: Endpoint, label: str) -> None:
+
+class ContextCheck(JsonPoster):
+    """Warns once if Ollama has loaded the local chat model with more context than a request needs.
+
+    Ollama reserves memory for the whole context a model is loaded with, and the chat endpoint
+    cannot carry one, so the operator bounds it on the host. `/api/ps` says what a loaded model
+    was loaded with, however the operator set it, whether or not the model answers: the gate runs
+    the check at start (`server.py`) and the chat client after each of its replies, until an
+    answer settles it. A model that is not listed yet (not loaded, or unloaded again by the
+    memory failure this explains) is not taken for bounded and is asked about again; so is a
+    server that did not answer. One that is not Ollama (no such path, or an answer that is not
+    its list) settles it with no warning. Only the warning is lost then: nothing here fails a
+    classification, and nothing is logged but the warning.
+    """
+
+    def __init__(self, endpoint: Endpoint) -> None:
+        if endpoint.url is None:
+            raise ValueError("an inference endpoint needs an address")
+        super().__init__(endpoint.url, PS_PATH, "local")
+        self._model = endpoint.model
+        self._key_file = endpoint.key_file
+        self._running = threading.Lock()
+        self._settled = False
+
+    def run(self) -> None:
+        """Ask now, unless an answer settled the check or another caller is asking: the gate's
+        start and the background classifier do not wait for each other."""
+        if self._settled or not self._running.acquire(blocking=False):
+            return
+        try:
+            self._settled = self._ask()
+        finally:
+            self._running.release()
+
+    def _ask(self) -> bool:
+        """Whether the answer settles the check."""
+        try:
+            reply = json.loads(
+                self._post(b"", request_headers(self._key_file, self._label), method="GET")
+            )
+        except BadStatus as refused:
+            return refused.status == http.HTTPStatus.NOT_FOUND
+        except ValueError:
+            return True  # an answer that is not JSON: not Ollama
+        except Exception:
+            return False  # no answer, or a key file that cannot be used (logged already)
+        models = reply.get("models") if isinstance(reply, dict) else None
+        if not isinstance(models, list):
+            return True
+        length = _served_context(models).get(self._model)
+        if length is None:
+            return False
+        if length > MAX_SERVED_CONTEXT:
+            logger.warning(
+                "local inference: the chat model is loaded with a context of %d tokens, more "
+                "than a request needs (%d); Ollama reserves memory for all of it. Bound it on "
+                "the host (docs/inference.md)",
+                length,
+                MAX_SERVED_CONTEXT,
+            )
+        return True
+
+
+class InferenceClassifier(JsonPoster):
+    """The `Classifier` that asks a chat model. `label` (`local` or `external`) names it in logs.
+    The local one is given the `ContextCheck` it runs after each reply."""
+
+    def __init__(
+        self, endpoint: Endpoint, label: str, context_check: ContextCheck | None = None
+    ) -> None:
         if endpoint.url is None:
             raise ValueError("an inference endpoint needs an address")
         super().__init__(endpoint.url, CHAT_PATH, label)
         self._model = endpoint.model
         self._key_file = endpoint.key_file
         self._no_thinking = endpoint.no_thinking
-        self._context_checked = False
+        self._context_check = context_check
 
     def classify(self, text: str, topics: Sequence[Topic], reference: Reference) -> str:
         return self._guarded(lambda: self._ask(text, instructions(topics, reference)))
@@ -395,54 +475,24 @@ class InferenceClassifier(JsonPoster):
             # JSON off mid-value; a model parameter does not stop it, this field does.
             request["reasoning_effort"] = "none"
         body = json.dumps(request).encode()
-        headers = dict(JSON_HEADERS)
-        if self._key_file is not None:
-            try:
-                key = read_credentials(self._key_file).reveal()
-            except CredentialsError:
-                logger.warning("%s inference failed: the key file cannot be used", self._label)
-                raise ClassifierUnavailable from None
-            headers["Authorization"] = f"Bearer {key}"
-        data = self._post(body, headers)
+        data = self._post(body, request_headers(self._key_file, self._label))
         content = json.loads(data)["choices"][0]["message"]["content"]
         if not isinstance(content, str):
             raise TypeError("reply has no text")
-        if self._label == "local" and not self._context_checked:
-            self._check_served_context(headers)
+        if self._context_check is not None:
+            self._context_check.run()
         return content
 
-    def _check_served_context(self, headers: Mapping[str, str]) -> None:
-        """Warn once if the runtime serves the model with more context than a request needs.
 
-        Ollama reserves memory for the whole context a model is loaded with, and the chat
-        endpoint cannot carry one, so the operator bounds it on the host. The model is loaded
-        once it has answered, and `/api/ps` says what it was loaded with, however the operator
-        set it. A server with no such path, or one that cannot say, is left alone: only the
-        warning is lost."""
-        self._context_checked = True
-        try:
-            served = _served_context(json.loads(self._post(b"", headers, PS_PATH, method="GET")))
-        except Exception:
-            return
-        length = served.get(self._model)
-        if length is not None and length > MAX_SERVED_CONTEXT:
-            logger.warning(
-                "local inference: the chat model is loaded with a context of %d tokens, more "
-                "than a request needs (%d); Ollama reserves memory for all of it. Bound it on "
-                "the host (docs/inference.md)",
-                length,
-                MAX_SERVED_CONTEXT,
-            )
-
-
-def _served_context(ps: object) -> dict[str, int]:
-    """The context each model that Ollama's `/api/ps` lists is loaded with, by the name it was
-    asked for (a tag of `latest` also under its bare name); entries of any other shape are left
-    out."""
-    models = ps.get("models") if isinstance(ps, dict) else None
+def _served_context(models: list[object]) -> dict[str, int]:
+    """The context each model of the list of Ollama's `/api/ps` is loaded with, by the name it
+    was asked for (a tag of `latest` also under its bare name); entries of any other shape are
+    left out."""
     served: dict[str, int] = {}
-    for entry in models if isinstance(models, list) else []:
-        length = entry.get("context_length") if isinstance(entry, dict) else None
+    for entry in models:
+        if not isinstance(entry, dict):
+            continue
+        length = entry.get("context_length")
         if isinstance(length, int) and not isinstance(length, bool):
             for name in (entry.get("name"), entry.get("model")):
                 if isinstance(name, str):

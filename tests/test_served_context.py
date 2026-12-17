@@ -2,14 +2,17 @@
 
 Ollama reserves memory for the whole context a model is loaded with, and a request to its
 OpenAI-compatible endpoint cannot carry one, so the operator bounds it on the host (a tag with
-`num_ctx`, or `OLLAMA_CONTEXT_LENGTH`). The gate cannot set it and checks it instead: after the
-first reply of the local chat model it asks `GET /api/ps` what the loaded model's context is, and
-warns when it is more than a chat request needs. The tests run the chat client against a small
-Ollama-like server that serves a completion and `/api/ps`, and record what it was sent.
+`num_ctx`, or `OLLAMA_CONTEXT_LENGTH`). The gate cannot set it and checks it instead: it asks
+`GET /api/ps` what the loaded chat model's context is, when it starts and, if the model was not
+listed then, after a reply of the model, and warns when it is more than a chat request needs.
+The tests run the check and the chat client against a small Ollama-like server that serves a
+completion and `/api/ps`, and record what it was sent; two start the gate against it.
 """
 
 import json
 import logging
+import threading
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
@@ -21,12 +24,15 @@ import pytest
 from glovebox import inference
 from glovebox.classification import ClassifierUnavailable
 from glovebox.classifier_config import Endpoint
-from glovebox.inference import MAX_SERVED_CONTEXT, InferenceClassifier
+from glovebox.inference import MAX_SERVED_CONTEXT, ContextCheck, InferenceClassifier
+from tests.conftest import GateStarter
 from tests.hostile import assert_no_corpus
 from tests.test_inference import (
     BILLING,
     REFERENCE,
     TOPIC_LIST,
+    Operator,
+    closed_address,
     completion,
     hostile_text,
     serving,
@@ -34,6 +40,7 @@ from tests.test_inference import (
 
 MODEL = "inkling-2-mini"
 UNBOUNDED = 262_144
+WARNING = "the chat model is loaded with a context of"
 
 
 def loaded(model: str, context: int) -> dict[str, Any]:
@@ -55,16 +62,16 @@ class Ollama:
 
 @contextmanager
 def ollama(
-    ps: object = None,
+    ps: list[dict[str, Any]] | None = None,
     ps_status: int = 200,
     ps_body: bytes | None = None,
     chat_status: int = 200,
 ) -> Iterator[Ollama]:
     """A server with Ollama's two paths: the chat completion (answered with `chat_status`), and
-    `/api/ps` with the models `ps` lists (`ps_body` replaces what it says, `ps_status` the status
-    it says it with; `ps=None` is a server that has no such path)."""
+    `/api/ps` with the models `ps` lists when it is asked (a test may change the list between
+    two questions; `ps_body` replaces what it says, `ps_status` the status it says it with;
+    `ps=None` is a server that has no such path)."""
     requests: list[tuple[str, str, Mapping[str, str]]] = []
-    body = json.dumps({"models": ps}).encode() if ps_body is None else ps_body
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, content: bytes) -> None:
@@ -76,7 +83,8 @@ def ollama(
         def do_GET(self) -> None:
             requests.append((self.command, self.path, dict(self.headers.items())))
             if self.path == "/api/ps" and ps is not None:
-                self._send(ps_status, body)
+                content = json.dumps({"models": ps}).encode() if ps_body is None else ps_body
+                self._send(ps_status, content)
             else:
                 self._send(404, b'{"error": "not found"}')
 
@@ -92,57 +100,75 @@ def ollama(
         yield Ollama(url, requests)
 
 
-def chat(url: str, label: str = "local", key_file: Path | None = None) -> InferenceClassifier:
-    return InferenceClassifier(Endpoint(url, MODEL, key_file), label)
+def endpoint(url: str, key_file: Path | None = None) -> Endpoint:
+    return Endpoint(url, MODEL, key_file)
+
+
+def chat(url: str, key_file: Path | None = None) -> tuple[InferenceClassifier, ContextCheck]:
+    """The local chat client and the check it shares with the gate's start."""
+    check = ContextCheck(endpoint(url, key_file))
+    return InferenceClassifier(endpoint(url, key_file), "local", check), check
 
 
 def warnings_of(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
 
 
-def test_a_context_far_over_what_a_request_needs_is_warned_about_with_the_number_and_the_bound(
+# --- the check at start ---------------------------------------------------------------------
+
+
+def test_a_model_loaded_over_the_bound_is_warned_about_with_the_number_and_the_bound(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     with ollama([loaded(MODEL, UNBOUNDED)]) as server:
-        reply = chat(server.url).classify("t", TOPIC_LIST, REFERENCE)
+        ContextCheck(endpoint(server.url)).run()
 
-    assert reply == BILLING
     [warning] = warnings_of(caplog)
     assert str(UNBOUNDED) in warning
     assert str(MAX_SERVED_CONTEXT) in warning
     assert "docs/inference.md" in warning
 
 
+def test_the_warning_comes_though_every_chat_call_is_refused_and_is_not_repeated(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The memory failure that the warning explains is also the one that fails the chat calls.
+    with ollama([loaded(MODEL, UNBOUNDED)], chat_status=500) as server:
+        backend, check = chat(server.url)
+        check.run()
+        for _ in range(2):
+            with pytest.raises(ClassifierUnavailable):
+                backend.classify("t", TOPIC_LIST, REFERENCE)
+
+    assert sum(WARNING in message for message in warnings_of(caplog)) == 1
+    assert server.asked_for_context() == 1
+
+
 def test_a_context_at_the_bound_is_not_warned_about(caplog: pytest.LogCaptureFixture) -> None:
     with ollama([loaded(MODEL, MAX_SERVED_CONTEXT)]) as server:
-        chat(server.url).classify("t", TOPIC_LIST, REFERENCE)
+        ContextCheck(endpoint(server.url)).run()
 
     assert warnings_of(caplog) == []
 
 
-def test_the_context_is_asked_once_after_the_first_reply_and_not_again(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    with ollama([loaded(MODEL, UNBOUNDED)]) as server:
-        backend = chat(server.url)
-        backend.classify("t", TOPIC_LIST, REFERENCE)
-        backend.extract("t", ["deadline"], REFERENCE)
-        backend.commitment("t", REFERENCE)
-
-    assert server.paths() == [
-        "/v1/chat/completions",
-        "/api/ps",
-        "/v1/chat/completions",
-        "/v1/chat/completions",
-    ]
-    assert len(warnings_of(caplog)) == 1
-
-
 def test_the_model_is_found_under_its_latest_tag(caplog: pytest.LogCaptureFixture) -> None:
     with ollama([loaded("other:7b", 4096), loaded(f"{MODEL}:latest", UNBOUNDED)]) as server:
-        chat(server.url).classify("t", TOPIC_LIST, REFERENCE)
+        ContextCheck(endpoint(server.url)).run()
 
     assert len(warnings_of(caplog)) == 1
+
+
+def test_the_check_warns_once_however_often_it_is_run(caplog: pytest.LogCaptureFixture) -> None:
+    with ollama([loaded(MODEL, UNBOUNDED)]) as server:
+        check = ContextCheck(endpoint(server.url))
+        for _ in range(3):
+            check.run()
+
+    assert len(warnings_of(caplog)) == 1
+    assert server.asked_for_context() == 1
+
+
+# --- a model that is not listed yet is asked about again ------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -150,21 +176,63 @@ def test_the_model_is_found_under_its_latest_tag(caplog: pytest.LogCaptureFixtur
     [[], [loaded("other:7b", UNBOUNDED)]],
     ids=["nothing loaded", "only another model loaded"],
 )
-def test_a_model_that_is_not_listed_is_not_warned_about(
+def test_a_model_that_is_not_listed_is_not_taken_for_bounded_and_is_asked_again_after_a_reply(
     ps: list[dict[str, Any]], caplog: pytest.LogCaptureFixture
 ) -> None:
     with ollama(ps) as server:
-        chat(server.url).classify("t", TOPIC_LIST, REFERENCE)
+        backend, check = chat(server.url)
+        check.run()
+        assert warnings_of(caplog) == []
 
+        ps.append(loaded(MODEL, UNBOUNDED))
+        backend.classify("t", TOPIC_LIST, REFERENCE)
+        backend.extract("t", ["deadline"], REFERENCE)
+
+    assert len(warnings_of(caplog)) == 1
+    assert server.asked_for_context() == 2  # at start, and after the first reply; then settled
+
+
+def test_a_server_that_was_down_at_start_is_asked_after_its_first_reply(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with ollama([loaded(MODEL, UNBOUNDED)]) as server:
+        ContextCheck(endpoint(closed_address())).run()  # a check that found nobody
+        assert warnings_of(caplog) == []
+        backend, check = chat(server.url)
+        backend.classify("t", TOPIC_LIST, REFERENCE)
+
+    assert len(warnings_of(caplog)) == 1
+
+
+# --- a server that cannot say is left alone -------------------------------------------------
+
+NOT_OLLAMA: dict[str, dict[str, Any]] = {
+    "no such path": {"ps": None},
+    "not json": {"ps": [], "ps_body": b"not json"},
+    "no models": {"ps": [], "ps_body": b"{}"},
+    "models not a list": {"ps": [], "ps_body": b'{"models": 7}'},
+}
+
+
+@pytest.mark.parametrize("answer", NOT_OLLAMA)
+def test_a_server_that_is_not_ollama_is_asked_once_and_warned_about_nothing(
+    answer: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Any other OpenAI-compatible server has no `/api/ps`; the chat call does not depend on it.
+    caplog.set_level(logging.DEBUG)
+    with ollama(**NOT_OLLAMA[answer]) as server:
+        backend, check = chat(server.url)
+        check.run()
+        reply = backend.classify(hostile_text(), TOPIC_LIST, REFERENCE)
+        backend.classify("t", TOPIC_LIST, REFERENCE)
+
+    assert reply == BILLING
+    assert server.asked_for_context() == 1
     assert warnings_of(caplog) == []
 
 
 UNREADABLE: dict[str, dict[str, Any]] = {
-    "no such path": {"ps": None},
     "an error status": {"ps": [loaded(MODEL, UNBOUNDED)], "ps_status": 500},
-    "not json": {"ps": [], "ps_body": b"not json"},
-    "no models": {"ps": [], "ps_body": b"{}"},
-    "models not a list": {"ps": [], "ps_body": b'{"models": 7}'},
     "an entry that is not an object": {"ps": [], "ps_body": b'{"models": [7]}'},
     "a context that is not a number": {
         "ps": [],
@@ -174,18 +242,15 @@ UNREADABLE: dict[str, dict[str, Any]] = {
 
 
 @pytest.mark.parametrize("answer", UNREADABLE)
-def test_a_server_that_cannot_say_leaves_the_classification_alone_and_warns_of_nothing(
+def test_an_answer_that_does_not_say_what_the_model_has_leaves_the_classification_alone(
     answer: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # Any other OpenAI-compatible server has no `/api/ps`; the chat call does not depend on it.
-    caplog.set_level(logging.DEBUG)
     with ollama(**UNREADABLE[answer]) as server:
-        backend = chat(server.url)
-        reply = backend.classify(hostile_text(), TOPIC_LIST, REFERENCE)
-        backend.classify("t", TOPIC_LIST, REFERENCE)
+        backend, check = chat(server.url)
+        check.run()
+        reply = backend.classify("t", TOPIC_LIST, REFERENCE)
 
     assert reply == BILLING
-    assert server.asked_for_context() == 1
     assert warnings_of(caplog) == []
 
 
@@ -209,24 +274,47 @@ def test_a_context_check_that_times_out_leaves_the_classification_alone(
 
     monkeypatch.setattr(inference, "TIMEOUT_SECONDS", 0.3)
     with serving(Hangs) as url:
-        assert chat(url).classify("t", TOPIC_LIST, REFERENCE) == BILLING
+        backend, _ = chat(url)
+        assert backend.classify("t", TOPIC_LIST, REFERENCE) == BILLING
 
     assert warnings_of(caplog) == []
 
 
-def test_the_external_provider_is_never_asked_for_a_context() -> None:
-    with ollama([loaded(MODEL, UNBOUNDED)]) as server:
-        chat(server.url, label="external").classify("t", TOPIC_LIST, REFERENCE)
+def test_a_classification_does_not_wait_for_a_check_that_is_running() -> None:
+    release = threading.Event()
+    asked = threading.Event()
 
-    assert server.paths() == ["/v1/chat/completions"]
+    class Slow(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            asked.set()
+            release.wait(10)
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            content = completion(BILLING)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
 
-def test_a_chat_call_that_fails_asks_for_no_context() -> None:
-    with ollama([loaded(MODEL, UNBOUNDED)], chat_status=500) as server:
-        with pytest.raises(ClassifierUnavailable):
-            chat(server.url).classify("t", TOPIC_LIST, REFERENCE)
+        def log_message(self, format: str, *args: object) -> None:
+            pass
 
-    assert server.asked_for_context() == 0
+    with serving(Slow) as url:
+        backend, check = chat(url)
+        starting = threading.Thread(target=check.run, daemon=True)
+        starting.start()
+        assert asked.wait(5)
+        began = time.monotonic()
+        try:
+            assert backend.classify("t", TOPIC_LIST, REFERENCE) == BILLING
+            assert time.monotonic() - began < 5
+        finally:
+            release.set()
+            starting.join(5)
 
 
 def test_the_context_check_carries_the_key_of_the_server_and_no_text(tmp_path: Path) -> None:
@@ -234,19 +322,74 @@ def test_the_context_check_carries_the_key_of_the_server_and_no_text(tmp_path: P
     key_file.write_text("sk-local-secret\n")
     key_file.chmod(0o600)
     with ollama([loaded(MODEL, UNBOUNDED)]) as server:
-        chat(server.url, key_file=key_file).classify(hostile_text(), TOPIC_LIST, REFERENCE)
+        ContextCheck(endpoint(server.url, key_file)).run()
 
-    [(method, path, headers)] = [r for r in server.requests if r[1] == "/api/ps"]
+    [(method, path, headers)] = server.requests
     assert (method, path) == ("GET", "/api/ps")
     assert headers["Authorization"] == "Bearer sk-local-secret"
+
+
+def test_a_client_without_a_check_never_asks_for_a_context() -> None:
+    # The external provider's client is built without one.
+    with ollama([loaded(MODEL, UNBOUNDED)]) as server:
+        InferenceClassifier(endpoint(server.url), "external").classify("t", TOPIC_LIST, REFERENCE)
+
+    assert server.paths() == ["/v1/chat/completions"]
 
 
 def test_the_warning_quotes_nothing_of_the_request(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
     hostile = json.dumps({"models": [{"name": hostile_text(), "context_length": UNBOUNDED}]})
     with ollama([loaded(MODEL, UNBOUNDED)]) as server:
-        chat(server.url).classify(hostile_text(), TOPIC_LIST, REFERENCE)
+        backend, check = chat(server.url)
+        check.run()
+        backend.classify(hostile_text(), TOPIC_LIST, REFERENCE)
     with ollama([], ps_body=hostile.encode()) as server:
-        chat(server.url).classify(hostile_text(), TOPIC_LIST, REFERENCE)
+        backend, check = chat(server.url)
+        check.run()
+        backend.classify(hostile_text(), TOPIC_LIST, REFERENCE)
 
     assert_no_corpus({"log": caplog.text})
+
+
+# --- the gate ---------------------------------------------------------------------------------
+
+
+def log_has(gate_log: Path, text: str, seconds: float = 10) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if text in gate_log.read_text():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_the_gate_warns_at_start_about_a_model_that_is_loaded_over_the_bound_with_chat_refused(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    with ollama([loaded(MODEL, UNBOUNDED)], chat_status=500) as server:
+        operator = Operator(tmp_path)
+        operator.local = server.url
+        operator.inference = {"local": {"model": MODEL}}
+        with start_gate(extra_env=operator.env()) as gate:
+            assert log_has(gate.log, WARNING), gate.log.read_text()
+
+    assert str(UNBOUNDED) in gate.log.read_text()
+    assert "/v1/chat/completions" not in server.paths()  # no item was waiting: the check alone
+
+
+def test_the_gate_does_not_wait_for_a_server_that_never_answers_the_context_question(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    class Silent(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.connection.recv(1)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    with serving(Silent) as url:
+        operator = Operator(tmp_path)
+        operator.local = url
+        with start_gate(extra_env=operator.env()) as gate:
+            assert gate.url  # the service came up and answers while the question is open
