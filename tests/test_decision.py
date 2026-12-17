@@ -310,6 +310,22 @@ def test_what_a_400_quotes_of_the_request_is_not_logged(caplog: pytest.LogCaptur
     assert "SECRETITEM" not in caplog.text
 
 
+def test_a_number_is_logged_only_as_the_count_of_a_length_message_and_not_as_quoted_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    quoted = "cannot parse state 482913 in questions 7 near the code 5521 and 40.99 not found"
+    with scripted(400, error_body(quoted)) as server:
+        with pytest.raises(ClassifierRefused):
+            decision(server.url).decide("t", TOPIC_LIST)
+
+    [line] = [r.getMessage() for r in caplog.records if "HTTP 400" in r.getMessage()]
+    assert line == (
+        "decision inference failed: HTTP 400: "
+        "cannot parse state … in questions … the … and … not found"
+    )
+
+
 def test_a_400_that_quotes_the_whole_request_is_not_recognized_and_not_logged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

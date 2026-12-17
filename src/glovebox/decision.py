@@ -57,11 +57,11 @@ MIN_ITEM_TOKENS = 300
 # How much of each topic's description the questions keep, tried in this order until the
 # questions leave room for the item. A topic's ID and name are never dropped.
 DESCRIPTION_CAPS = (None, 200, 100, 40, 0)
-# What of a `400` body is logged (`_redacted`): a number, or a word of this list, which is the
-# gate's own vocabulary for what a server says of a request that cannot be served (Ollama's
-# "prompt 0 has 11050 tokens; expected 1–8192 (input is never truncated)", a JSON that does not
-# parse, a model or a field that is not there). Nothing that is not on it, however short, since
-# the body may quote the item.
+# What of a `400` body is logged (`_redacted`): a word of this list, which is the gate's own
+# vocabulary for what a server says of a request that cannot be served (Ollama's "prompt 0 has
+# 11050 tokens; expected 1–8192 (input is never truncated)", a JSON that does not parse, a model
+# or a field that is not there), and a number only after a word of `COUNT_WORDS`. Nothing else,
+# however short, since the body may quote the item.
 LOGGED_WORDS = frozenset(
     "a an and answer answers any at bad be body cannot character choice choices context criteria"
     " decision does empty eof error exceed exceeded exceeds expected failed field found go has have"
@@ -70,7 +70,10 @@ LOGGED_WORDS = frozenset(
     " required same size state support supported than the this to token tokens too truncated type"
     " unexpected unknown unmarshal unsupported value window with".split()
 )
-NUMBER = re.compile(r"\d{1,9}([–-]\d{1,9})?")
+COUNT_WORDS = frozenset(
+    "prompt has expected exceeds exceeded limit length max maximum size".split()
+)
+LOGGED_NUMBER = re.compile(r"\d{1,9}([–-]\d{1,9})?")
 MAX_LOGGED_WORDS = 24
 ELISION = "…"
 
@@ -262,13 +265,13 @@ class DecisionClassifier(JsonPoster):
         ratio Ollama measured, when Ollama refuses it as too long (the estimate is wrong for
         text that takes a token or less a character: links, base64, tracking URLs).
         ClassifierRefused when the shorter one is refused as well, or when Ollama refuses it
-        for good in any other way (`_failure`)."""
+        for good in any other way (`_refuse_if_permanent`)."""
         try:
             return self._post(self._body(state, asked), JSON_HEADERS, read_refusal=True)
         except BadStatus as refusal:
             ratio = _too_long_ratio(refusal)
             if ratio is None:
-                raise self._failure(refusal) from None
+                raise self._refuse_if_permanent(refusal) from None
         # The count is the whole prompt's and the questions are not cut: the ratio is taken of
         # the prompt's characters, and what the questions use of them is not the item's.
         fixed = len(json.dumps(asked, ensure_ascii=False))
@@ -279,10 +282,10 @@ class DecisionClassifier(JsonPoster):
             return self._post(self._body(shorter, asked), JSON_HEADERS, read_refusal=True)
         except BadStatus as refusal:
             if _too_long_ratio(refusal) is None:
-                raise self._failure(refusal) from None
+                raise self._refuse_if_permanent(refusal) from None
             raise ClassifierRefused from None
 
-    def _failure(self, refusal: BadStatus) -> BadStatus | ClassifierRefused:
+    def _refuse_if_permanent(self, refusal: BadStatus) -> BadStatus | ClassifierRefused:
         """What a status that is no length refusal comes to. A client error other than a timeout
         or a rate limit is one the same request gets again (GLB-1.94): it is logged here, with
         the start of its body redacted, and is `ClassifierRefused`, which the worker never asks
@@ -323,12 +326,14 @@ def _describe(refusal: BadStatus) -> str:
 
 
 def _redacted(reply: bytes) -> str:
-    """The `error` of a `400` body reduced to the words of `LOGGED_WORDS` and numbers, the first
-    `MAX_LOGGED_WORDS` of them, every other word and any longer rest as one `…`. A reply that is
-    not an object with a text `error` says only that it is not recognized.
+    """The `error` of a `400` body reduced to the words of `LOGGED_WORDS` and the numbers that
+    follow a word of `COUNT_WORDS`, the first `MAX_LOGGED_WORDS` of its words, every other word
+    and any longer rest as one `…`. A reply that is not an object with a text `error` says only
+    that it is not recognized.
 
-    The message may quote the request, and so the item's text, or a model's reply; a word that
-    the gate did not list is never logged, whatever it is (ADR 0001)."""
+    The message may quote the request, and so the item's text, or a model's reply. A word the
+    gate did not list is never logged, and a number only where a length message puts one, so
+    quoted text shows at most the gate's own words (ADR 0002)."""
     if not reply:
         return "no body"
     try:
@@ -338,17 +343,18 @@ def _redacted(reply: bytes) -> str:
     if not isinstance(message, str):
         return "body not recognized"
     tokens = message.split()
-    kept: list[str] = []
+    out: list[str] = []
+    previous = ""
     for token in tokens[:MAX_LOGGED_WORDS]:
         word = token.strip(".,;:()")
-        kept.append(word if word.lower() in LOGGED_WORDS or NUMBER.fullmatch(word) else ELISION)
-    if len(tokens) > MAX_LOGGED_WORDS:
-        kept.append(ELISION)
-    out: list[str] = []
-    for word in kept:
+        counted = previous in COUNT_WORDS and LOGGED_NUMBER.fullmatch(word)
+        shown = word if word.lower() in LOGGED_WORDS or counted else ELISION
+        previous = word.lower()
         # A run of words left out is one mark.
-        if word != ELISION or not out or out[-1] != ELISION:
-            out.append(word)
+        if shown != ELISION or not out or out[-1] != ELISION:
+            out.append(shown)
+    if len(tokens) > MAX_LOGGED_WORDS and out[-1] != ELISION:
+        out.append(ELISION)
     return " ".join(out)
 
 
