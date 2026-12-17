@@ -61,11 +61,14 @@ DESCRIPTION_CAPS = (None, 200, 100, 40, 0)
 # pattern the body's `error` text matches, in this order. The logged text is the category's, a
 # constant of the gate's, so that nothing a body echoes of the item reaches the log.
 CATEGORIES = (
-    (re.compile(r"tokens|context|too long|exceed|length"), "context length"),
-    (re.compile(r"json|parse|unmarshal|invalid character|unexpected"), "request not readable"),
-    (re.compile(r"not found|no such model|unknown model"), "model not found"),
-    (re.compile(r"required|missing|empty|must"), "field missing or empty"),
-    (re.compile(r"unsupported|not support|does not support"), "not supported"),
+    (re.compile(r"tokens|context|too long|exceed|length", re.I), "context length"),
+    (
+        re.compile(r"json|parse|unmarshal|invalid character|unexpected", re.I),
+        "request not readable",
+    ),
+    (re.compile(r"not found|no such model|unknown model", re.I), "model not found"),
+    (re.compile(r"required|missing|empty|must", re.I), "field missing or empty"),
+    (re.compile(r"unsupported|not support|does not support", re.I), "not supported"),
 )
 
 TOPIC: Final = "topic"
@@ -263,13 +266,13 @@ class DecisionClassifier(JsonPoster):
             ratio = _too_long_ratio(refusal)
             if ratio is None:
                 raise self._refuse_if_permanent(refusal) from None
-            too_long = refusal
+            first_refusal = refusal
         # The count is the whole prompt's and the questions are not cut: the ratio is taken of
         # the prompt's characters, and what the questions use of them is not the item's.
         fixed = len(json.dumps(asked, ensure_ascii=False))
         shorter = state[: max(0, int((len(state) + fixed) * ratio * REFIT_MARGIN) - fixed)]
         if not shorter:
-            raise self._refuse_if_permanent(too_long) from None
+            raise self._refuse_if_permanent(first_refusal) from None
         try:
             return self._post(self._body(shorter, asked), JSON_HEADERS, read_refusal=True)
         except BadStatus as refusal:
@@ -297,14 +300,21 @@ def _too_long_ratio(refusal: BadStatus) -> float | None:
     too long."""
     if refusal.status != http.HTTPStatus.BAD_REQUEST:
         return None
-    try:
-        found = TOO_LONG.search(json.loads(refusal.reply)["error"])
-    except (ValueError, KeyError, TypeError):
-        return None
+    message = _error_text(refusal.reply)
+    found = None if message is None else TOO_LONG.search(message)
     if found is None:
         return None
     has, expected = int(found.group(1)), int(found.group(2))
     return expected / has if has > expected > 0 else None
+
+
+def _error_text(reply: bytes) -> str | None:
+    """The `error` of a JSON error body, or None for a body that is not an object with one."""
+    try:
+        message = json.loads(reply)["error"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return message if isinstance(message, str) else None
 
 
 def _describe(refusal: BadStatus) -> str:
@@ -324,14 +334,11 @@ def _category(reply: bytes) -> str:
     an empty one `no body`, a message that fits no category `error not recognized`."""
     if not reply:
         return "no body"
-    try:
-        message = json.loads(reply)["error"]
-    except (ValueError, KeyError, TypeError):
-        message = None
-    if not isinstance(message, str):
+    message = _error_text(reply)
+    if message is None:
         return "body not recognized"
     for pattern, category in CATEGORIES:
-        if pattern.search(message.lower()):
+        if pattern.search(message):
             return category
     return "error not recognized"
 

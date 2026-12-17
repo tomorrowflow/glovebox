@@ -291,6 +291,25 @@ def test_a_refit_that_ollama_answers_with_a_server_error_is_not_refused_for_good
     assert "decision inference failed: HTTP 500" in caplog.text
 
 
+def test_a_refit_that_ollama_refuses_some_other_way_is_refused_for_good_with_one_fixed_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    echo = error_body("invalid character in state SECRETITEM 7731905524")
+    with deciding(
+        ANSWERS,
+        context=8192,
+        chars_per_token=DENSE,
+        refuse=lambda state: (400, echo) if len(state) < 14_000 else None,
+    ) as server:
+        with pytest.raises(ClassifierRefused):
+            decision(server.url).decide("SECRETITEM " + DENSE_ITEM, TOPIC_LIST)
+
+    assert len(server.seen) == 2
+    assert logged_refusals(caplog) == ["decision inference failed: HTTP 400: request not readable"]
+    assert "SECRETITEM" not in caplog.text and "7731905524" not in caplog.text
+
+
 def error_body(message: str) -> bytes:
     return json.dumps({"error": message}).encode()
 
