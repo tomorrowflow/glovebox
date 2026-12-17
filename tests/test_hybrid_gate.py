@@ -240,7 +240,7 @@ async def test_an_item_the_decision_model_rejects_for_good_is_asked_about_once_p
         assert statuses == ["unavailable", "classified", "classified"]
         assert asked_about_rejected() == 1
         [line] = [line for line in log.splitlines() if "HTTP 400" in line]
-        assert "decision inference failed: HTTP 400: cannot parse state" in line
+        assert line.endswith("decision inference failed: HTTP 400: request not readable")
         assert rejected not in log and BODY not in log
         assert_no_corpus({"log": log})
 
