@@ -21,6 +21,8 @@ from glovebox.access import Access
 from glovebox.background import BackgroundClassifier
 from glovebox.classification import (
     PENDING,
+    REFUSED,
+    UNAVAILABLE,
     ClassifierRefused,
     ClassifierUnavailable,
     QuarantinedClassifier,
@@ -282,6 +284,42 @@ def wait_for(condition: Callable[[], bool], what: str) -> None:
     while not condition():
         assert time.monotonic() < deadline, f"never: {what}"
         time.sleep(0.01)
+
+
+def test_a_refused_item_is_settled_for_the_text_fetch_and_waits_again_under_another_digest(
+    tmp_path: Path,
+) -> None:
+    """What the store says to the worker and to a source that skips the text of settled items:
+    an item the classifier could not answer waits and needs its text, one it refused for good
+    does neither, and a stored refusal belongs to the configuration digest it was made under."""
+    now = datetime(2026, 1, 10, 12, tzinfo=UTC)
+    store = Store(tmp_path / "glovebox.db")
+    account = Access(tmp_path / "glovebox.db").add_account("fixture", "fixture_mail", "unused")
+    prepared = store.prepare_mailbox(account.handle, HELD["item"], now)
+    store.commit_mailbox("fixture_mail", prepared, "d1", now, PENDING)
+    by_text = {prepared_item.item.text: prepared_item for prepared_item in prepared.items}
+    huge, down = by_text["huge"], by_text["down"]
+    store.store_classification(huge, "d1", REFUSED)
+    store.store_classification(down, "d1", UNAVAILABLE)
+
+    def waiting(digest: str) -> set[str]:
+        return {w.item_handle for w in store.waiting_items(account.handle, digest)}
+
+    assert waiting("d1") == {down.item_handle}
+    assert store.known_items(account.handle, ["m1", "m2"], "d1", answered=True) == {"m1"}
+    assert waiting("d2") == {huge.item_handle, down.item_handle}
+    assert store.known_items(account.handle, ["m1", "m2"], "d2", answered=True) == set()
+
+    # A read that finds the same text keeps the refusal; one that finds another text drops it.
+    store.commit_mailbox("fixture_mail", prepared, "d1", now, PENDING)
+    assert waiting("d1") == {down.item_handle}
+    changed = SourceMailbox(
+        "alice", [SourceItem("m1", "bob", "t1", RECEIVED, "unread", False, text="huger")]
+    )
+    store.commit_mailbox(
+        "fixture_mail", store.prepare_mailbox(account.handle, changed, now), "d1", now, PENDING
+    )
+    assert huge.item_handle in waiting("d1")
 
 
 @pytest.mark.parametrize("held", HELD)

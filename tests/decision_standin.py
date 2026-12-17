@@ -36,7 +36,7 @@ def reply(answers: Mapping[str, object], model: str = "tev1:4b") -> bytes:
 
 
 Answers = Mapping[str, object] | Callable[[str], Mapping[str, object]]
-# What to refuse a request with, as its status and body, for the `state` it carries; None answers it.
+# What to refuse a request with, as its status and body, for the `state` it carries; None answers.
 Refusal = Callable[[str], tuple[int, bytes] | None]
 
 

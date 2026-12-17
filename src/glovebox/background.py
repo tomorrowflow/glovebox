@@ -50,9 +50,6 @@ logger = logging.getLogger(__name__)
 
 # How long the worker waits before it asks again about items the classifier could not answer.
 RETRY_AFTER = timedelta(seconds=60)
-# How long an item the model refused as too long even after it was cut is left alone: asking
-# again changes nothing until the model or the item does (a restart asks once more).
-REFUSED_RETRY_AFTER = timedelta(days=1)
 # How many messages of the operator are read between two lines of the log that count them.
 PROGRESS_EVERY = 100
 
@@ -98,7 +95,6 @@ class BackgroundClassifier:
         fetch: Callable[[Account, datetime], SourceMailbox],
         sync: AbstractContextManager[bool],
         retry: timedelta = RETRY_AFTER,
-        refused_retry: timedelta = REFUSED_RETRY_AFTER,
         fetch_outgoing: Callable[[Account, datetime], SourceMailbox] | None = None,
     ) -> None:
         """`sync` is the lock that serializes the reads, each of which stores all its accounts
@@ -118,11 +114,6 @@ class BackgroundClassifier:
         self._fetch_outgoing = fetch_outgoing or fetch
         self._sync = sync
         self._retry = retry
-        self._refused_retry = refused_retry
-        # When each refused item (handle, text digest, configuration digest) is due another try;
-        # a message of the operator is the account handle, message digest and configuration
-        # digest.
-        self._refused_until: dict[tuple[str, str, str], datetime] = {}
         # How many messages of the operator the classifier has read since the start, how long it
         # took over them, and how many of them the log has counted.
         self._messages_read = 0
@@ -150,25 +141,13 @@ class BackgroundClassifier:
             self._wake.clear()
             try:
                 retry = self._classify_waiting()
-                refused_due = self._refused_due_in()
             except Exception as error:
-                # The database could not be read: the thread must not die with it. A refused
-                # item's backoff may be over by now, and the next pass must not follow at once.
+                # The database could not be read: the thread must not die with it.
                 logger.error("background classification failed: %s", type(error).__name__)
-                retry, refused_due = True, None
+                retry = True
             # Idle until a read leaves items waiting, or, if some could not be answered, until
-            # they are due another try; items the model refused are due when their backoff ends.
-            waits = [self._retry.total_seconds()] if retry else []
-            if refused_due is not None:
-                waits.append(refused_due)
-            self._wake.wait(min(waits, default=None))
-
-    def _refused_due_in(self) -> float | None:
-        """Seconds until the first refused item is due another try (0 if it already is), or
-        None if no item is held back."""
-        if not self._refused_until:
-            return None
-        return max(0.0, (min(self._refused_until.values()) - self._clock()).total_seconds())
+            # they are due another try.
+            self._wake.wait(self._retry.total_seconds() if retry else None)
 
     def _classify_waiting(self) -> bool:
         """One pass: classify what waits, always the newest item of all the accounts, until
@@ -235,8 +214,6 @@ class BackgroundClassifier:
         """The newest item that waits in any account whose classifier answers and whose source
         was readable, and that this pass has not asked about."""
         newest: _Next | None = None
-        now = self._clock()
-        self._refused_until = {k: due for k, due in self._refused_until.items() if due > now}
         for account in accounts:
             classifier = self._classifier_for(account.name)
             if account.handle in unreadable or not classifier.answers:
@@ -248,8 +225,6 @@ class BackgroundClassifier:
                     waiting
                     for waiting in self._store.waiting_items(account.handle, config_digest)
                     if (waiting.item_handle, waiting.content_digest) not in tried
-                    and (waiting.item_handle, waiting.content_digest, config_digest)
-                    not in self._refused_until
                 ),
                 None,
             )
@@ -275,17 +250,13 @@ class BackgroundClassifier:
             if held is None or held.prepared.content_digest != waiting.content_digest:
                 return False  # gone from the source, or changed again since the read
         del texts[account.handle][waiting.item_handle]
-        now = self._clock()
         item = held.prepared.item
         classification = chosen.classifier.classify(
             item.text, received=item.received, earlier=held.earlier
         )
         self._store.store_classification(held.prepared, chosen.config_digest, classification)
-        if classification.refused:
-            key = (waiting.item_handle, waiting.content_digest, chosen.config_digest)
-            self._refused_until[key] = now + self._refused_retry
-            return False
-        return classification.status == "unavailable"
+        # A refusal for good is stored with the item, which `Store.waiting_items` then leaves.
+        return classification.status == "unavailable" and not classification.refused
 
     def _newest_waiting_message(
         self,
@@ -301,11 +272,9 @@ class BackgroundClassifier:
             if account.handle in unreadable or not classifier.answers:
                 continue
             digest = self._config.commitment_digest(account.name)
-            # The account's messages come newest first: its candidate is the first one not tried
-            # or refused, which is among that many and one: no more are read from the store.
-            held_back = sum(handle == account.handle for handle, _ in tried) + sum(
-                key[0] == account.handle for key in self._refused_until
-            )
+            # The account's messages come newest first: its candidate is the first one not tried,
+            # which is among that many and one: no more are read from the store.
+            held_back = sum(handle == account.handle for handle, _ in tried)
             candidate = next(
                 (
                     waiting
@@ -313,7 +282,6 @@ class BackgroundClassifier:
                         account.handle, digest, held_back + 1
                     )
                     if (account.handle, waiting.message_digest) not in tried
-                    and (account.handle, waiting.message_digest, digest) not in self._refused_until
                 ),
                 None,
             )
@@ -358,7 +326,6 @@ class BackgroundClassifier:
                 unread.add(account.handle)
                 return True
             return False
-        now = self._clock()
         began = time.monotonic()
         result = chosen.classifier.classify_outgoing(
             message.message.text, sent=message.message.sent
@@ -370,11 +337,7 @@ class BackgroundClassifier:
         if not self._store_commitment(chosen, waiting.message_digest, result):
             unread.add(account.handle)  # what is read of it was for another source: not again
             return True
-        if result.refused:
-            key = (account.handle, waiting.message_digest, chosen.commitment_digest)
-            self._refused_until[key] = now + self._refused_retry
-            return False
-        return result.status == "unavailable"
+        return result.status == "unavailable" and not result.refused
 
     def _snapshot(
         self, account: Account, config_digest: str, classifier: QuarantinedClassifier

@@ -163,6 +163,16 @@ class BadStatus(Exception):
         self.status = status
         self.reply = reply
 
+    @property
+    def permanent(self) -> bool:
+        """Whether asking again with the same request changes nothing: any client error but
+        the two that say to try later, a timeout (408) and a rate limit (429)."""
+        return (
+            http.HTTPStatus.BAD_REQUEST <= self.status < http.HTTPStatus.INTERNAL_SERVER_ERROR
+            and self.status
+            not in (http.HTTPStatus.REQUEST_TIMEOUT, http.HTTPStatus.TOO_MANY_REQUESTS)
+        )
+
 
 def reference_time(reference: Reference) -> str:
     """The received (or sent) time in the operator's zone, with its offset, and the zone's name."""

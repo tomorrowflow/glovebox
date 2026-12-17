@@ -93,10 +93,16 @@ EVENT_COLUMNS = (
 )
 EVENTS_WITH_LABELS = "events left join accounts on accounts.handle = events.account_handle"
 STATUSES = get_args(ClassificationStatus)
+# What a stored item or commitment is that has no answer yet, or none that lasts: not asked about,
+# or the classifier could not answer, in the column that holds its status. One the classifier
+# refused for good (`refused`, GLB-1.94) is neither, until its configuration changes (the digest
+# is compared apart).
+ITEM_WAITING = "(classification_status in ('pending', 'unavailable') and not refused)"
+COMMITMENT_WAITING = "(status in ('pending', 'unavailable') and not refused)"
 # How an unknown value is stored: the word itself, or for proposed times its JSON string.
 UNKNOWN_VALUES = (UNKNOWN, json.dumps(UNKNOWN))
 
-ITEM_COLUMN_COUNT = 22  # the columns of the items table, in the order it declares them
+ITEM_COLUMN_COUNT = 23  # the columns of the items table, in the order it declares them
 # The values one statement is given for an `in (...)`, well below any limit.
 SQL_VARIABLES = 500
 # `config_digest` and `classification_status` in the rows `commit_mailbox` reads of the stored
@@ -374,7 +380,7 @@ class Store:
                 row[0]: row
                 for row in database.execute(
                     f"select item_handle, content_digest, config_digest, {SEMANTIC_COLUMNS},"
-                    " invalid_fields from items where account_handle = ?",
+                    " invalid_fields, refused from items where account_handle = ?",
                     (account,),
                 )
             }
@@ -405,11 +411,12 @@ class Store:
                 "update items set topic = ?, reply_needed = ?, action_requested = ?,"
                 " deadline = ?, item_kind = ?, urgency = ?, amount = ?, currency = ?,"
                 " proposed_times = ?, classification_status = ?, invalid_fields = ?,"
-                " config_digest = ? where item_handle = ?",
+                " refused = ?, config_digest = ? where item_handle = ?",
                 [
                     (
                         *_classification_values(unanswered),
                         _encode_invalid(unanswered.invalid_fields),
+                        int(unanswered.refused),
                         config_digest,
                         handle,
                     )
@@ -451,6 +458,7 @@ class Store:
                         config_digest,
                         contact_digest(key, _contact_identity_of(item)),
                         _encode_invalid(classification.invalid_fields),
+                        int(classification.refused),
                     ),
                 )
             database.execute("delete from outgoing where sent < ?", (window_start,))
@@ -525,7 +533,7 @@ class Store:
                 continue
             message = prepared_message.message
             database.execute(
-                "insert or replace into commitments values (?, ?, ?, ?, ?, ?, ?, ?)",
+                "insert or replace into commitments values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     account,
                     prepared_message.message_digest,
@@ -535,6 +543,7 @@ class Store:
                     None,
                     unanswered,
                     config_digest,
+                    0,
                 ),
             )
         (waiting,) = database.execute(
@@ -552,7 +561,7 @@ class Store:
         with self._reader() as database:
             rows = database.execute(
                 "select message_digest, sent from commitments where account_handle = ?"
-                " and (status in ('pending', 'unavailable') or config_digest != ?)"
+                f" and ({COMMITMENT_WAITING} or config_digest != ?)"
                 " order by sent desc, message_digest limit ?",
                 (account, config_digest, limit),
             ).fetchall()
@@ -572,7 +581,7 @@ class Store:
                 chunk = wanted[start : start + SQL_VARIABLES]
                 rows = database.execute(
                     "select message_digest from commitments where account_handle = ?"
-                    " and config_digest = ? and status not in ('pending', 'unavailable')"
+                    f" and config_digest = ? and not {COMMITMENT_WAITING}"
                     f" and message_digest in ({', '.join('?' * len(chunk))})",
                     (account, config_digest, *chunk),
                 )
@@ -586,12 +595,13 @@ class Store:
         message a read has since dropped from the window is not written to."""
         with self._transaction() as database:
             database.execute(
-                "update commitments set commitment = ?, due = ?, status = ?, config_digest = ?"
-                " where account_handle = ? and message_digest = ?",
+                "update commitments set commitment = ?, due = ?, status = ?, refused = ?,"
+                " config_digest = ? where account_handle = ? and message_digest = ?",
                 (
                     result.commitment,
                     result.due,
                     result.status,
+                    int(result.refused),
                     config_digest,
                     account,
                     message_digest,
@@ -622,12 +632,7 @@ class Store:
                 chunk = wanted[start : start + SQL_VARIABLES]
                 rows = database.execute(
                     "select item_handle from items where account_handle = ?"
-                    + (
-                        " and config_digest = ?"
-                        " and classification_status not in ('pending', 'unavailable')"
-                        if answered
-                        else ""
-                    )
+                    + (f" and config_digest = ? and not {ITEM_WAITING}" if answered else "")
                     + f" and item_handle in ({', '.join('?' * len(chunk))})",
                     (account, *((config_digest,) if answered else ()), *chunk),
                 )
@@ -641,7 +646,7 @@ class Store:
         with self._reader() as database:
             rows = database.execute(
                 "select item_handle, received, content_digest from items where account_handle = ?"
-                " and (classification_status in ('pending', 'unavailable') or config_digest != ?)"
+                f" and ({ITEM_WAITING} or config_digest != ?)"
                 " order by received desc, item_handle",
                 (account, config_digest),
             ).fetchall()
@@ -664,10 +669,11 @@ class Store:
                 "update items set topic = ?, reply_needed = ?, action_requested = ?,"
                 " deadline = ?, item_kind = ?, urgency = ?, amount = ?, currency = ?,"
                 " proposed_times = ?, classification_status = ?, invalid_fields = ?,"
-                " config_digest = ? where item_handle = ? and content_digest = ?",
+                " refused = ?, config_digest = ? where item_handle = ? and content_digest = ?",
                 (
                     *_classification_values(classification),
                     _encode_invalid(classification.invalid_fields),
+                    int(classification.refused),
                     config_digest,
                     item.item_handle,
                     item.content_digest,
@@ -1253,7 +1259,7 @@ def _stored_classification(
     if row is None or (row[1], row[2]) != (content_digest, config_digest):
         return None
     topic, reply_needed, action_requested, deadline, item_kind, urgency = row[3:9]
-    amount, currency, proposed_times, status, invalid_fields = row[9:14]
+    amount, currency, proposed_times, status, invalid_fields, refused = row[9:15]
     if status not in STATUSES:
         return None
     return Classification(
@@ -1267,6 +1273,7 @@ def _stored_classification(
         currency,
         _decode_times(proposed_times),
         status,
+        refused=bool(refused),
         invalid_fields=_decode_invalid(invalid_fields),
     )
 

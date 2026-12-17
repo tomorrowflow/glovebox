@@ -295,19 +295,33 @@ def test_a_400_that_is_not_about_the_length_is_refused_for_good_and_logged_once_
 def test_what_a_400_quotes_of_the_request_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
     quoted = (
-        "cannot parse state \"SECRETITEM\" invalid character 'S' near ```SECRETITEM "
-        + hostile_text()
-        + "``` in questions[2]: tev1:4b"
+        "cannot parse state \"SECRETITEM\" invalid character 'S' near ```SECRETITEM and more``` "
+        "in questions[2]: tev1:4b"
     )
     with scripted(400, error_body(quoted)) as server:
         with pytest.raises(ClassifierRefused) as raised:
             decision(server.url).decide("SECRETITEM " + hostile_text(), TOPIC_LIST)
 
     [line] = [r.getMessage() for r in caplog.records if "HTTP 400" in r.getMessage()]
-    assert line.startswith("decision inference failed: HTTP 400: cannot parse state … invalid")
-    assert len(line) < 200
+    assert line == (
+        "decision inference failed: HTTP 400: cannot parse state … invalid character … and … in …"
+    )
     assert_no_corpus({"log": caplog.text, "exception": repr(raised.value)})
     assert "SECRETITEM" not in caplog.text
+
+
+def test_a_400_that_quotes_the_whole_request_is_not_recognized_and_not_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The transport keeps the start of a body, and a start that is not JSON is the fallback."""
+    caplog.set_level(logging.DEBUG)
+    echoed = json.dumps({"error": "bad request: " + hostile_text() * 20})
+    with scripted(400, echoed.encode()) as server:
+        with pytest.raises(ClassifierRefused) as raised:
+            decision(server.url).decide("SECRETITEM " + hostile_text(), TOPIC_LIST)
+
+    assert "decision inference failed: HTTP 400: body not recognized" in caplog.text
+    assert_no_corpus({"log": caplog.text, "exception": repr(raised.value)})
 
 
 def test_a_400_body_is_cut_to_a_few_words(caplog: pytest.LogCaptureFixture) -> None:

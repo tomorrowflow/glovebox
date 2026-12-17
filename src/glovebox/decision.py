@@ -11,8 +11,10 @@ The questions, the options and their descriptions are the gate's own text; only 
 and description come from the operator's configuration. Same rules as the chat call of
 `inference.py`, whose transport it uses: the operator's address on this host, no proxy, no
 redirect, one deadline for each call (the question about the model's context, `/api/show`, has
-its own), and nothing logged but the backend's name and a status or an exception type. A failure
-of any kind is `ClassifierUnavailable`.
+its own), and nothing logged but the backend's name and a status or an exception type, and for a
+`400` the words of its body that the gate lists (`_redacted`). A failure of any kind is
+`ClassifierUnavailable`; one that asking again cannot change, a client error that does not say to
+try later or a text too long even when cut, is `ClassifierRefused`.
 """
 
 import http
@@ -55,6 +57,22 @@ MIN_ITEM_TOKENS = 300
 # How much of each topic's description the questions keep, tried in this order until the
 # questions leave room for the item. A topic's ID and name are never dropped.
 DESCRIPTION_CAPS = (None, 200, 100, 40, 0)
+# What of a `400` body is logged (`_redacted`): a number, or a word of this list, which is the
+# gate's own vocabulary for what a server says of a request that cannot be served (Ollama's
+# "prompt 0 has 11050 tokens; expected 1–8192 (input is never truncated)", a JSON that does not
+# parse, a model or a field that is not there). Nothing that is not on it, however short, since
+# the body may quote the item.
+LOGGED_WORDS = frozenset(
+    "a an and answer answers any at bad be body cannot character choice choices context criteria"
+    " decision does empty eof error exceed exceeded exceeds expected failed field found go has have"
+    " in input instructions invalid is json length less limit long max maximum missing model most"
+    " must never no not of one option options or parse prompt question questions request"
+    " required same size state support supported than the this to token tokens too truncated type"
+    " unexpected unknown unmarshal unsupported value window with".split()
+)
+NUMBER = re.compile(r"\d{1,9}([–-]\d{1,9})?")
+MAX_LOGGED_WORDS = 24
+ELISION = "…"
 
 TOPIC: Final = "topic"
 REPLY_NEEDED: Final = "reply_needed"
@@ -187,7 +205,8 @@ class DecisionClassifier(JsonPoster):
         fails, when the topics' bare names leave no room for even the item's first character, or
         when none of the answers is a listed option (an empty reply included), so the result is
         never empty. An item Ollama refuses as too long is sent once more, cut by the ratio it
-        measured; ClassifierRefused when that is refused too.
+        measured; ClassifierRefused when that is refused too, and for any other client error but
+        a timeout or a rate limit (408, 429), which are `ClassifierUnavailable` like a 5xx.
         """
         return self._guarded(lambda: self._ask(text, lambda cap: questions(topics, cap)))
 
@@ -242,13 +261,14 @@ class DecisionClassifier(JsonPoster):
         """The reply to the question about `state`, which is sent a second time, cut by the
         ratio Ollama measured, when Ollama refuses it as too long (the estimate is wrong for
         text that takes a token or less a character: links, base64, tracking URLs).
-        ClassifierRefused when the shorter one is refused as well."""
+        ClassifierRefused when the shorter one is refused as well, or when Ollama refuses it
+        for good in any other way (`_failure`)."""
         try:
             return self._post(self._body(state, asked), JSON_HEADERS, read_refusal=True)
         except BadStatus as refusal:
             ratio = _too_long_ratio(refusal)
             if ratio is None:
-                raise
+                raise self._failure(refusal) from None
         # The count is the whole prompt's and the questions are not cut: the ratio is taken of
         # the prompt's characters, and what the questions use of them is not the item's.
         fixed = len(json.dumps(asked, ensure_ascii=False))
@@ -259,8 +279,19 @@ class DecisionClassifier(JsonPoster):
             return self._post(self._body(shorter, asked), JSON_HEADERS, read_refusal=True)
         except BadStatus as refusal:
             if _too_long_ratio(refusal) is None:
-                raise
+                raise self._failure(refusal) from None
             raise ClassifierRefused from None
+
+    def _failure(self, refusal: BadStatus) -> BadStatus | ClassifierRefused:
+        """What a status that is no length refusal comes to. A client error other than a timeout
+        or a rate limit is one the same request gets again (GLB-1.94): it is logged here, with
+        the start of its body redacted, and is `ClassifierRefused`, which the worker never asks
+        about again for this text and configuration. Any other status is returned as it is, for
+        `_guarded` to log and for the next pass to ask again."""
+        if not refusal.permanent:
+            return refusal
+        logger.warning("%s inference failed: %s", self._label, _describe(refusal))
+        return ClassifierRefused()
 
     def _body(self, state: str, asked: dict[str, Any]) -> bytes:
         return json.dumps({"model": self._model, "state": state, "questions": asked}).encode()
@@ -280,6 +311,45 @@ def _too_long_ratio(refusal: BadStatus) -> float | None:
         return None
     has, expected = int(found.group(1)), int(found.group(2))
     return expected / has if has > expected > 0 else None
+
+
+def _describe(refusal: BadStatus) -> str:
+    """The status of a client error for the log, and for a `400`, whose body the transport
+    reads, what it says with every word the gate does not know left out (`_redacted`)."""
+    status = f"HTTP {refusal.status}"
+    if refusal.status != http.HTTPStatus.BAD_REQUEST:
+        return status
+    return f"{status}: {_redacted(refusal.reply)}"
+
+
+def _redacted(reply: bytes) -> str:
+    """The `error` of a `400` body reduced to the words of `LOGGED_WORDS` and numbers, the first
+    `MAX_LOGGED_WORDS` of them, every other word and any longer rest as one `…`. A reply that is
+    not an object with a text `error` says only that it is not recognized.
+
+    The message may quote the request, and so the item's text, or a model's reply; a word that
+    the gate did not list is never logged, whatever it is (ADR 0001)."""
+    if not reply:
+        return "no body"
+    try:
+        message = json.loads(reply)["error"]
+    except (ValueError, KeyError, TypeError):
+        return "body not recognized"
+    if not isinstance(message, str):
+        return "body not recognized"
+    tokens = message.split()
+    kept: list[str] = []
+    for token in tokens[:MAX_LOGGED_WORDS]:
+        word = token.strip(".,;:()")
+        kept.append(word if word.lower() in LOGGED_WORDS or NUMBER.fullmatch(word) else ELISION)
+    if len(tokens) > MAX_LOGGED_WORDS:
+        kept.append(ELISION)
+    out: list[str] = []
+    for word in kept:
+        # A run of words left out is one mark.
+        if word != ELISION or not out or out[-1] != ELISION:
+            out.append(word)
+    return " ".join(out)
 
 
 def _option_of(answer: object) -> str | None:
