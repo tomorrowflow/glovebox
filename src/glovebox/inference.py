@@ -11,7 +11,8 @@ one. The reply's text is returned as it came: the validation of `classification.
 the only thing that reads it.
 
 The local chat model's context is the operator's to bound on the host: the request cannot carry
-one, and the gate warns once if Ollama loaded the model with too much (`MAX_SERVED_CONTEXT`).
+one, and the gate warns once if Ollama loaded the model with too much (`MAX_SERVED_CONTEXT`),
+which costs the first item one more call with its own deadline.
 
 Nothing here logs the request, the reply or an exception message, which may quote them;
 a failure is logged as its kind only. A failure of any kind is `ClassifierUnavailable`:
@@ -194,7 +195,8 @@ def commitment_instructions(reference: Reference) -> str:
 
 
 class JsonPoster:
-    """One POST to a server on the operator's list and its whole reply, within one deadline.
+    """One request (a POST, but for the context question) to a server on the operator's list and
+    its whole reply, within one deadline.
 
     The transport of every model call the gate makes. `label` (`local`, `external` or
     `decision`) names the backend in logs.

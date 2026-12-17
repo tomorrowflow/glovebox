@@ -243,7 +243,10 @@ def test_the_context_check_carries_the_key_of_the_server_and_no_text(tmp_path: P
 
 def test_the_warning_quotes_nothing_of_the_request(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
+    hostile = json.dumps({"models": [{"name": hostile_text(), "context_length": UNBOUNDED}]})
     with ollama([loaded(MODEL, UNBOUNDED)]) as server:
+        chat(server.url).classify(hostile_text(), TOPIC_LIST, REFERENCE)
+    with ollama([], ps_body=hostile.encode()) as server:
         chat(server.url).classify(hostile_text(), TOPIC_LIST, REFERENCE)
 
     assert_no_corpus({"log": caplog.text})
