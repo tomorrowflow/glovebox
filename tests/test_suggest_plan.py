@@ -9,6 +9,7 @@ fictional.
 import io
 import os
 import pty
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -363,6 +364,94 @@ def test_a_lid_that_the_map_joins_to_a_card_is_the_persons_and_gets_the_persons_
     status, output = suggest(world, contacts, yes=True)
     assert world.labels() == []
     assert f"whatsapp {LID} (number hidden (LID))" in output
+
+
+def test_a_lid_in_the_phone_column_of_the_map_is_never_a_card_s_number(world: World) -> None:
+    session = Session(world.tmp_path / "session.db")
+    session.link("98765432101234", "4915550101@lid")  # looks like the number of the card, is not
+    for age in (0, 1, 2):
+        world.wacli.message(LID, age=age, sent=True)
+    world.wacli.message(LID, age=3, sent=False)
+    contacts = world.contacts(card("Bob Sample", numbers=(BOB,)))
+
+    status, output = suggest(world, contacts, yes=True)
+
+    assert status == 0
+    assert world.labels() == []
+    assert f"whatsapp {LID} (number hidden (LID))" in output
+
+    # The same row with the valid spelling of the number joins the chat to the card.
+    with sqlite3.connect(session.path) as database:
+        database.execute("update whatsmeow_lid_map set pn = '4915550101@s.whatsapp.net'")
+    suggest(world, contacts, yes=True)
+    assert world.labels() == [f"{BOB}\tBob Sample", f"{LID}\tBob Sample"]
+
+
+@pytest.mark.parametrize("reversed_order", [False, True])
+def test_a_lid_that_two_stores_tie_to_two_cards_belongs_to_neither(
+    world: World, reversed_order: bool
+) -> None:
+    stores = []
+    for name, number in (("a", "4915550101"), ("b", "4915550102")):
+        folder = world.tmp_path / name
+        folder.mkdir()
+        wacli = Wacli(folder / "wacli.db")
+        Session(folder / "session.db").link("98765432101234", number)
+        for age in (0, 1, 2):
+            wacli.message(LID, age=age, sent=True)
+        wacli.message(LID, age=3, sent=False)
+        stores.append({"kind": "whatsapp", "path": str(wacli.path)})
+    world.config = sidecar_config(
+        world.tmp_path, world.db, *(stores[::-1] if reversed_order else stores)
+    )
+    contacts = world.contacts(
+        card("Alice Ahn", numbers=(BOB,)), card("Bea Berg", numbers=("+4915550102",))
+    )
+
+    status, output = suggest(world, contacts, yes=True)
+
+    assert status == 0
+    assert world.labels() == []  # neither card was given the chat's days or its LID
+    assert "cards matched: 0" in output
+    assert f"whatsapp {LID} (number hidden (the stores disagree))" in output
+
+
+def test_the_count_of_unmatched_ids_counts_every_alias_once_before_find_and_more(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for age in (0, 1, 2):  # a WhatsApp chat with a device that wrote to the operator
+        world.wacli.message(BOB_JID, age=age, sent=True)
+    world.wacli.message(BOB_JID, age=3, sent=False, sender="4915550101:12@s.whatsapp.net")
+    # A chat that only wrote to the operator, with a LID of its own: no contact day, two IDs.
+    world.wacli.message("4915550102@s.whatsapp.net", age=2, sent=False, sender=LID)
+    canned_signal(
+        monkeypatch,
+        [
+            ["both", "outgoing", millis(1), "+4915550103", SERVICE_ID],
+            ["quiet", "incoming", millis(2), "+4915550104", "1111aaaa-aaaa-4bbb-8ccc-0123456789ab"],
+        ],
+    )
+    world.config = sidecar_config(
+        world.tmp_path,
+        world.db,
+        {"kind": "whatsapp", "path": str(world.wacli.path)},
+        {"kind": CANNED_SIGNAL[0], **CANNED_SIGNAL[1]},
+    )
+    contacts = world.contacts()
+
+    _, plain = suggest(world, contacts)
+    _, found = suggest(world, contacts, find="nobody")
+    _, cut = suggest(world, contacts, more=1)
+    _, omitted = suggest(world, contacts, more=0)
+
+    for output in (plain, found, cut, omitted):
+        assert "unmatched messenger IDs: 8\n" in output
+    assert (
+        " u1  whatsapp 4915550101:12@s.whatsapp.net, whatsapp 4915550101@s.whatsapp.net"
+        " (number +4915550101)\n"
+    ) in plain
+    assert f" u2  signal +4915550103, signal {SERVICE_ID}\n" in plain
+    assert section(plain)[0] == "not on a card (2 shown of 2):"
 
 
 def test_more_cuts_the_section_and_says_how_many_are_left(world: World) -> None:

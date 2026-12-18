@@ -18,7 +18,14 @@ from glovebox.chatdb import ChatDbBlocked, ChatDbError, open_read_only
 from glovebox.labels import sender_identity
 from glovebox.suggest import lid_map
 from glovebox.suggest.config import SourceConfig
-from glovebox.suggest.events import Event, Links, SourceRead, SuggestError, spelled_number
+from glovebox.suggest.events import (
+    Event,
+    Links,
+    SourceRead,
+    SuggestError,
+    settled,
+    spelled_number,
+)
 
 CHANNEL = "whatsapp"
 DIRECT_SUFFIX = "@s.whatsapp.net"
@@ -98,15 +105,17 @@ def _links_of(
     """What the chats say of each other: the LIDs the map joined, those it did not (hidden), and
     the other IDs each chat records, which are that chat's number unless they spell one or are a
     chat of their own."""
-    numbers = dict(joined)
+    claims = list(joined.items())
     for chat, others in senders.items():
-        number = numbers.get(chat) or spelled_number(chat)
+        number = joined.get(chat) or spelled_number(chat)
         if number is not None:
-            numbers.update({o: number for o in others - chats if spelled_number(o) is None})
+            claims += [(o, number) for o in others - chats if spelled_number(o) is None]
+    numbers, conflicting = settled(claims)
     return Links(
         numbers,
         {chat: frozenset(others) for chat, others in senders.items()},
-        {lid: HIDDEN_LID for lid in chat_lids if lid not in joined},
+        {lid: HIDDEN_LID for lid in chat_lids if lid not in numbers},
+        conflicting=conflicting,
     )
 
 

@@ -34,7 +34,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from glovebox.label_import import E164
 from glovebox.labels import sender_identity
 from glovebox.suggest.config import SourceConfig
-from glovebox.suggest.events import Event, Links, SourceRead, SuggestError
+from glovebox.suggest.events import Event, Links, SourceRead, SuggestError, settled
 
 KIND = "signal_desktop"
 CHANNEL = "signal"
@@ -204,7 +204,7 @@ def _read_of(rows: list[list[str]], seconds: float) -> SourceRead:
     and never for a sender, so a chat that has only one is skipped and counted, as is one with no
     usable ID at all. A row whose time cannot be read counts for nothing."""
     events: list[Event] = []
-    numbers: dict[str, str] = {}
+    claims: list[tuple[str, str]] = []
     same_chat: dict[str, frozenset[str]] = {}
     hidden: dict[str, str] = {}
     with_number: set[str] = set()
@@ -222,8 +222,8 @@ def _read_of(rows: list[list[str]], seconds: float) -> SourceRead:
         if E164.fullmatch(number) and (identity := sender_identity(number)) is not None:
             with_number.add(chat)
             if service_id is not None and service_id != identity:
-                same_chat[identity] = frozenset({service_id})
-                numbers[service_id] = identity
+                same_chat[identity] = same_chat.get(identity, frozenset()) | {service_id}
+                claims.append((service_id, identity))
         elif service_id is not None:
             identity = service_id
             hidden_chats.add(chat)
@@ -238,7 +238,9 @@ def _read_of(rows: list[list[str]], seconds: float) -> SourceRead:
     )
     if skipped:
         note += f", {len(skipped)} skipped (PNI or no usable ID)"
-    return SourceRead(KIND, events, seconds, links=Links(numbers, same_chat, hidden), note=note)
+    numbers, conflicting = settled(claims)
+    links = Links(numbers, same_chat, hidden, conflicting=conflicting)
+    return SourceRead(KIND, events, seconds, links=links, note=note)
 
 
 def _service_id(value: str) -> str | None:

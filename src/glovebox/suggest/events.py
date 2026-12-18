@@ -2,7 +2,7 @@
 people is one event for each), and nothing about its content."""
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -10,6 +10,7 @@ from typing import Literal
 
 from glovebox.label_import import E164
 
+HIDDEN_CONFLICT = "number hidden (the stores disagree)"
 # A WhatsApp number chat, `<digits>@s.whatsapp.net`, or a device of it, `<digits>:12@...`.
 NUMBER_JID = re.compile(r"([0-9]+)(?::[0-9]+)?@s\.whatsapp\.net")
 
@@ -36,6 +37,9 @@ class Links:
     # Identities that the store records for more than one chat. Which person they are is a guess,
     # so none of them is the other ID of any chat.
     ambiguous: frozenset[str] = frozenset()
+    # Identities that two claims tie to different numbers (two stores, or two chats): which
+    # person they are is a guess, so none has a number in `numbers`.
+    conflicting: frozenset[str] = frozenset()
 
     def number_of(self, identity: str) -> str | None:
         """The E.164 number `identity` stands for, if it is one or a store ties it to one."""
@@ -51,20 +55,39 @@ def spelled_number(identity: str) -> str | None:
     return None
 
 
+def settled(claims: Iterable[tuple[str, str]]) -> tuple[dict[str, str], frozenset[str]]:
+    """The number of each identity that all of its claims agree on, and the identities whose
+    claims name different numbers: those have none."""
+    found: defaultdict[str, set[str]] = defaultdict(set)
+    for identity, number in claims:
+        found[identity].add(number)
+    agreed = {
+        identity: next(iter(numbers)) for identity, numbers in found.items() if len(numbers) == 1
+    }
+    return agreed, frozenset(identity for identity, numbers in found.items() if len(numbers) > 1)
+
+
 def merged(links: Iterable[Links]) -> Links:
-    """The links of several sources as one."""
-    numbers: dict[str, str] = {}
+    """The links of several sources as one. An identity that the sources tie to different
+    numbers is tied to none, whatever the order of the sources."""
+    claims: list[tuple[str, str]] = []
     same_chat: dict[str, frozenset[str]] = {}
     hidden: dict[str, str] = {}
+    conflicting: set[str] = set()
     for one in links:
-        for identity, number in one.numbers.items():
-            numbers.setdefault(identity, number)
+        claims += one.numbers.items()
         for identity, others in one.same_chat.items():
             same_chat[identity] = same_chat.get(identity, frozenset()) | others
         hidden.update(one.hidden)
+        conflicting |= one.conflicting
+    numbers, disagreed = settled(claims)
+    conflicting |= disagreed
+    for identity in conflicting:
+        numbers.pop(identity, None)
+        hidden[identity] = HIDDEN_CONFLICT
     recorded = Counter(other for others in same_chat.values() for other in others)
     ambiguous = frozenset(other for other, chats in recorded.items() if chats > 1)
-    return Links(numbers, same_chat, hidden, ambiguous)
+    return Links(numbers, same_chat, hidden, ambiguous, frozenset(conflicting))
 
 
 @dataclass(frozen=True)

@@ -15,7 +15,7 @@ import pytest
 
 from glovebox.suggest import lid_map, signal_desktop, whatsapp
 from glovebox.suggest.config import SourceConfig
-from glovebox.suggest.events import SourceRead
+from glovebox.suggest.events import Links, SourceRead, merged
 from tests.signal_desktop_fixtures import CANNED_SIGNAL, canned_signal, millis
 from tests.suggest_fixtures import SENTINEL, Session, Wacli, at_age, snapshot
 
@@ -81,6 +81,37 @@ def test_a_row_of_the_map_that_is_no_number_is_left_out(tmp_path: Path) -> None:
     assert set(read.links.hidden) == {"98765432101234@lid", "55555555555555@lid"}
 
 
+def test_a_value_of_the_phone_column_that_is_a_lid_or_another_id_is_no_number(
+    tmp_path: Path,
+) -> None:
+    wacli = Wacli(tmp_path / "wacli.db")
+    session = Session(tmp_path / "session.db")
+    session.link("98765432101234", "4915550101@lid")  # a LID in the `pn` column
+    session.link("55555555555555", "4915550102@g.us")
+    session.link("11111111111111", "+4915550103")  # not a spelling the map uses
+    session.link("22222222222222", "4915550104@s.whatsapp.net")  # the valid number ID
+    session.link("33333333333333", "4915550105")  # and the bare digits
+    session.link("12345678901234@s.whatsapp.net", "4915550106")  # a number ID in the `lid` column
+    for lid in ("98765432101234", "55555555555555", "11111111111111"):
+        wacli.message(f"{lid}@lid", age=1, sent=True)
+    wacli.message("22222222222222@lid", age=1, sent=True)
+    wacli.message("33333333333333@lid", age=1, sent=True)
+    wacli.message("12345678901234@lid", age=1, sent=True)
+
+    read = read_whatsapp(wacli)
+
+    assert read.links.numbers == {
+        "22222222222222@lid": "+4915550104",
+        "33333333333333@lid": "+4915550105",
+    }
+    assert set(read.links.hidden) == {
+        "98765432101234@lid",
+        "55555555555555@lid",
+        "11111111111111@lid",
+        "12345678901234@lid",
+    }
+
+
 def test_a_lid_that_the_map_gives_two_numbers_joins_nothing(tmp_path: Path) -> None:
     wacli = Wacli(tmp_path / "wacli.db")
     with sqlite3.connect(tmp_path / "session.db") as database:
@@ -119,6 +150,31 @@ def test_a_read_during_which_the_file_changed_joins_nothing(
         "LID map unavailable (session.db changed while it was read): "
         "1 LID chat not joined to a number"
     )
+
+
+def test_a_lid_that_two_stores_tie_to_different_numbers_has_no_number_in_either_order() -> None:
+    first = Links({LID: "+4915550101", OTHER_LID: "+4915550103"}, hidden={})
+    second = Links({LID: "+4915550102", OTHER_LID: "+4915550103"}, hidden={})
+
+    for order in ((first, second), (second, first)):
+        both = merged(order)
+        assert both.numbers == {OTHER_LID: "+4915550103"}  # the stores that agree still join
+        assert both.conflicting == {LID}
+        assert both.number_of(LID) is None
+        assert both.hidden == {LID: "number hidden (the stores disagree)"}
+
+
+def test_two_chats_that_record_one_id_under_different_numbers_leave_it_without_a_number(
+    tmp_path: Path,
+) -> None:
+    wacli = Wacli(tmp_path / "wacli.db")
+    wacli.message(BOB, age=1, sent=False, sender=OTHER_LID)
+    wacli.message("4915550102@s.whatsapp.net", age=2, sent=False, sender=OTHER_LID)
+
+    read = read_whatsapp(wacli)
+
+    assert read.links.numbers == {}
+    assert read.links.conflicting == {OTHER_LID}
 
 
 def test_a_session_that_is_not_a_file_joins_nothing(tmp_path: Path) -> None:

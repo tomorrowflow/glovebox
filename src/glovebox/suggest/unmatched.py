@@ -65,9 +65,11 @@ def find_unmatched(
     names: Mapping[str, Sequence[str]],
     now: datetime,
 ) -> Unmatched:
-    """The candidates among the events that belong to no person, and how many identities they
-    hold in all. `on_cards` is every identity that is on a card, those that two cards share
-    included: none is a candidate, and none is the other ID of one."""
+    """The candidates among the events that belong to no person, and how many distinct
+    identities there are in all: those a candidate lists and those of a chat with no contact
+    day, so the count never says less than the lines do. `on_cards` is every identity that is
+    on a card, those that two cards share included: none is a candidate, and none is the
+    other ID of one."""
     groups: defaultdict[str, list[Event]] = defaultdict(list)
     event_identities: set[str] = set()
     for event in unowned:
@@ -77,6 +79,7 @@ def find_unmatched(
         groups[number or event.identity].append(event)
         event_identities.add(event.identity)
     candidates = []
+    counted: set[str] = set()  # each identity once, aliases and chats with no sent day included
     for key, events in groups.items():
         channels: defaultdict[str, set[str]] = defaultdict(set)
         for event in events:
@@ -86,6 +89,7 @@ def find_unmatched(
                 if links.number_of(other) not in on_cards:  # a number on a card is that person's
                     channels[other].add(event.channel)
         identities = sorted(i for i in channels if i not in labels and i not in on_cards)
+        counted.update(identities)
         standing = standing_of(events, now)
         if not identities or standing.contact_days == 0:
             continue
@@ -107,8 +111,7 @@ def find_unmatched(
             )
         )
     candidates.sort(key=lambda c: (not c.standing.eligible, -c.standing.score, c.identities))
-    held = {i for i in event_identities if i not in labels}
-    return Unmatched(candidates, len(held))
+    return Unmatched(candidates, len(counted))
 
 
 def _folded(text: str) -> str:

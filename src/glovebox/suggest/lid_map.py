@@ -22,6 +22,7 @@ checked against a real file, so a different shape fails closed.
 """
 
 import os
+import re
 import sqlite3
 import stat
 from collections.abc import Collection, Iterator
@@ -30,7 +31,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from glovebox.label_import import E164
-from glovebox.labels import sender_identity
 
 SESSION_FILE = "session.db"
 LID_SUFFIX = "@lid"
@@ -38,6 +38,11 @@ TABLE = "whatsmeow_lid_map"
 READABLE = frozenset({(TABLE, "lid"), (TABLE, "pn")})
 BUSY_TIMEOUT_SECONDS = 5
 LIDS_PER_QUERY = 200  # each is asked in two spellings, so 400 of SQLite's variables
+
+# The whole value is checked, never a part of it: the map holds the user part of an ID, or the ID
+# in full. A LID in the `pn` column is no phone number, and a number in `lid` is no LID.
+LID_VALUE = re.compile(rf"(?P<user>[0-9]+)(?:{LID_SUFFIX})?")
+NUMBER_VALUE = re.compile(r"(?P<user>[0-9]+)(?:@s\.whatsapp\.net)?")
 
 NOT_FOUND = "session.db not found beside wacli.db"
 UNREADABLE = "session.db could not be read"
@@ -112,20 +117,8 @@ def _rows(database: sqlite3.Connection, lids: list[str]) -> Iterator[tuple[str, 
         for lid, number in database.execute(
             f"select lid, pn from {TABLE} where lid in ({marks})", asked
         ):
-            identity = _identity(lid)
-            digits = _user(number)
-            if identity is not None and digits is not None and E164.fullmatch(f"+{digits}"):
-                yield identity, f"+{digits}"
-
-
-def _user(value: object) -> str | None:
-    """The user part of an ID the map holds, in the one form it can be a number's digits."""
-    if not isinstance(value, str):
-        return None
-    user = value.split("@", 1)[0]
-    return user if user.isascii() and user.isdigit() else None
-
-
-def _identity(value: object) -> str | None:
-    user = _user(value)
-    return sender_identity(user + LID_SUFFIX) if user is not None else None
+            if isinstance(lid, str) and isinstance(number, str):
+                lid_match = LID_VALUE.fullmatch(lid)
+                number_match = NUMBER_VALUE.fullmatch(number)
+                if lid_match and number_match and E164.fullmatch(f"+{number_match['user']}"):
+                    yield f"{lid_match['user']}{LID_SUFFIX}", f"+{number_match['user']}"
