@@ -10,7 +10,7 @@ from typing import Literal
 
 from glovebox.label_import import E164
 
-HIDDEN_CONFLICT = "number hidden (the stores disagree)"
+HIDDEN_CONFLICT = "number hidden (conflicting numbers)"
 
 # A WhatsApp number chat, `<digits>@s.whatsapp.net`, or a device of it, `<digits>:12@...`.
 NUMBER_JID = re.compile(r"([0-9]+)(?::[0-9]+)?@s\.whatsapp\.net")

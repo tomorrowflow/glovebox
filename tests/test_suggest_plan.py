@@ -414,8 +414,9 @@ def test_a_lid_that_two_stores_tie_to_two_cards_belongs_to_neither(
     assert status == 0
     assert world.labels() == []  # neither card was given the chat's days or its LID
     assert "cards matched: 0" in output
-    assert "IDs the sources tie to different numbers, left without one: 1\n" in output
-    assert f"whatsapp {LID} (number hidden (the stores disagree))" in output
+    assert "IDs with conflicting numbers, left without one: 1\n" in output
+    assert "unmatched messenger IDs: 1\n" in output
+    assert f"whatsapp {LID} (number hidden (conflicting numbers))" in output
 
 
 @pytest.mark.parametrize("reversed_order", [False, True])
@@ -450,8 +451,9 @@ def test_a_lid_that_one_store_ties_to_two_numbers_is_not_joined_by_another_store
     assert status == 0
     assert world.labels() == []  # neither card was given the chat's days or its LID
     assert "cards matched: 0" in output
-    assert "IDs the sources tie to different numbers, left without one: 1\n" in output
-    assert f"whatsapp {LID} (number hidden (the stores disagree))" in output
+    assert "IDs with conflicting numbers, left without one: 1\n" in output
+    assert "unmatched messenger IDs: 1\n" in output
+    assert f"whatsapp {LID} (number hidden (conflicting numbers))" in output
 
 
 def test_the_count_of_unmatched_ids_counts_every_alias_once_before_find_and_more(

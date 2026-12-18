@@ -164,7 +164,7 @@ def test_a_lid_that_two_stores_tie_to_different_numbers_has_no_number_in_either_
         assert both.numbers == {OTHER_LID: "+4915550103"}  # the stores that agree still join
         assert both.conflicting == {LID}
         assert both.number_of(LID) is None
-        assert both.hidden == {LID: "number hidden (the stores disagree)"}
+        assert both.hidden == {LID: "number hidden (conflicting numbers)"}
 
 
 def test_two_chats_that_record_one_id_under_different_numbers_leave_it_without_a_number(
