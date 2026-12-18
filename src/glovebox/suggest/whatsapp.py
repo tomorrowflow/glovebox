@@ -28,7 +28,7 @@ from glovebox.suggest.events import (
 )
 
 CHANNEL = "whatsapp"
-DIRECT_SUFFIX = "@s.whatsapp.net"
+DIRECT_SUFFIX = lid_map.NUMBER_SUFFIX
 LID_SUFFIX = lid_map.LID_SUFFIX
 PERSONAL_SUFFIXES = (DIRECT_SUFFIX, LID_SUFFIX)
 # Not a conversation with one person, and not an ID that stands for one either.

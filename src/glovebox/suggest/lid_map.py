@@ -31,9 +31,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from glovebox.label_import import E164
+from glovebox.suggest.events import settled
 
 SESSION_FILE = "session.db"
 LID_SUFFIX = "@lid"
+NUMBER_SUFFIX = "@s.whatsapp.net"
 TABLE = "whatsmeow_lid_map"
 READABLE = frozenset({(TABLE, "lid"), (TABLE, "pn")})
 BUSY_TIMEOUT_SECONDS = 5
@@ -41,8 +43,8 @@ LIDS_PER_QUERY = 200  # each is asked in two spellings, so 400 of SQLite's varia
 
 # The whole value is checked, never a part of it: the map holds the user part of an ID, or the ID
 # in full. A LID in the `pn` column is no phone number, and a number in `lid` is no LID.
-LID_VALUE = re.compile(rf"(?P<user>[0-9]+)(?:{LID_SUFFIX})?")
-NUMBER_VALUE = re.compile(r"(?P<user>[0-9]+)(?:@s\.whatsapp\.net)?")
+LID_VALUE = re.compile(rf"(?P<user>[0-9]+)(?:{re.escape(LID_SUFFIX)})?")
+NUMBER_VALUE = re.compile(rf"(?P<user>[0-9]+)(?:{re.escape(NUMBER_SUFFIX)})?")
 
 NOT_FOUND = "session.db not found beside wacli.db"
 UNREADABLE = "session.db could not be read"
@@ -75,7 +77,7 @@ def read_lid_map(session: Path, lids: Collection[str]) -> LidMap:
         return LidMap({}, NOT_FOUND)
     except OSError:
         return LidMap({}, UNREADABLE)
-    found: dict[str, set[str]] = {}
+    claims: list[tuple[str, str]] = []
     try:
         with closing(
             sqlite3.connect(
@@ -87,8 +89,7 @@ def read_lid_map(session: Path, lids: Collection[str]) -> LidMap:
         ) as database:
             database.execute("pragma query_only = on")
             database.set_authorizer(authorize)
-            for lid, number in _rows(database, sorted(lids)):
-                found.setdefault(lid, set()).add(number)
+            claims.extend(_rows(database, sorted(lids)))
     except sqlite3.OperationalError as error:
         # Fixed text: the error quotes names from the file.
         form = any(part in str(error) for part in ("no such", "not authorized"))
@@ -103,8 +104,7 @@ def read_lid_map(session: Path, lids: Collection[str]) -> LidMap:
         return LidMap({}, UNREADABLE)
     if (after.st_mtime_ns, after.st_size) != (before.st_mtime_ns, before.st_size):
         return LidMap({}, CHANGED)
-    # A LID that is two numbers is no join at all.
-    return LidMap({lid: next(iter(numbers)) for lid, numbers in found.items() if len(numbers) == 1})
+    return LidMap(settled(claims)[0])  # a LID that is two numbers is no join at all
 
 
 def _rows(database: sqlite3.Connection, lids: list[str]) -> Iterator[tuple[str, str]]:

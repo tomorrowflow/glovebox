@@ -413,6 +413,7 @@ def test_a_lid_that_two_stores_tie_to_two_cards_belongs_to_neither(
     assert status == 0
     assert world.labels() == []  # neither card was given the chat's days or its LID
     assert "cards matched: 0" in output
+    assert "IDs the sources tie to different numbers, left without one: 1\n" in output
     assert f"whatsapp {LID} (number hidden (the stores disagree))" in output
 
 
@@ -452,6 +453,27 @@ def test_the_count_of_unmatched_ids_counts_every_alias_once_before_find_and_more
     ) in plain
     assert f" u2  signal +4915550103, signal {SERVICE_ID}\n" in plain
     assert section(plain)[0] == "not on a card (2 shown of 2):"
+
+
+def test_the_count_leaves_out_the_aliases_that_a_candidate_cannot_list(world: World) -> None:
+    labeled = "11111111111111@lid"
+    ambiguous = "55555555555555@lid"
+    kept = "4915550101:12@s.whatsapp.net"
+    for age in (0, 1, 2):
+        world.wacli.message(BOB_JID, age=age, sent=True)
+    for sender in (labeled, ambiguous, kept, "4915550777@s.whatsapp.net"):  # the last: Dan's number
+        world.wacli.message(BOB_JID, age=3, sent=False, sender=sender)
+    world.wacli.message("4915550102@s.whatsapp.net", age=1, sent=True)
+    world.wacli.message("4915550102@s.whatsapp.net", age=2, sent=False, sender=ambiguous)
+    world.wacli.message(BOB_JID, age=4, sent=False, sender=ambiguous)
+    operator(world.db, "label", "add", "--contact", labeled, "--label", "Lia")
+    contacts = world.contacts(card("Dan Dunn", numbers=("+4915550777",)))
+
+    _, output = suggest(world, contacts)
+
+    # Two chats, and the one alias that only the first chat records and that is free to label.
+    assert "unmatched messenger IDs: 3\n" in output
+    assert f" u1  whatsapp {kept}, whatsapp {BOB_JID} (number +4915550101)\n" in output
 
 
 def test_more_cuts_the_section_and_says_how_many_are_left(world: World) -> None:

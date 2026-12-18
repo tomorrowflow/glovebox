@@ -128,6 +128,10 @@ def run(
         ("duplicate identities dropped", resolution.duplicates),
         ("unmatched messenger IDs", found.count),
     ]
+    if links.conflicting:
+        counts.append(
+            ("IDs the sources tie to different numbers, left without one", len(links.conflicting))
+        )
     for name, count in counts:
         print(f"{name}: {count}", file=out)
     for place, (source, read) in enumerate(zip(config.sources, reads, strict=True), start=1):

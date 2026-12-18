@@ -90,9 +90,10 @@ def test_a_value_of_the_phone_column_that_is_a_lid_or_another_id_is_no_number(
     session.link("55555555555555", "4915550102@g.us")
     session.link("11111111111111", "+4915550103")  # not a spelling the map uses
     session.link("22222222222222", "4915550104@s.whatsapp.net")  # the valid number ID
+    session.link("44444444444444", "4915550107@sXwhatsappXnet")  # the dots are dots
     session.link("33333333333333", "4915550105")  # and the bare digits
     session.link("12345678901234@s.whatsapp.net", "4915550106")  # a number ID in the `lid` column
-    for lid in ("98765432101234", "55555555555555", "11111111111111"):
+    for lid in ("98765432101234", "55555555555555", "11111111111111", "44444444444444"):
         wacli.message(f"{lid}@lid", age=1, sent=True)
     wacli.message("22222222222222@lid", age=1, sent=True)
     wacli.message("33333333333333@lid", age=1, sent=True)
@@ -108,6 +109,7 @@ def test_a_value_of_the_phone_column_that_is_a_lid_or_another_id_is_no_number(
         "98765432101234@lid",
         "55555555555555@lid",
         "11111111111111@lid",
+        "44444444444444@lid",
         "12345678901234@lid",
     }
 
