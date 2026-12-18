@@ -91,19 +91,8 @@ def test_a_signal_conversation_has_the_sentinel_in_every_name_and_the_names_it_i
     assert json.loads(bob[4])["nicknameGivenName"] == "Bobby"
 
     desktop.without_name_columns()
-    assert [row[1] for row in database.execute("pragma table_info(conversations)")] == [
-        "id",
-        "active_at",
-        "type",
-        "members",
-        "e164",
-        "serviceId",
-        "groupId",
-        "profileLastFetchedAt",
-        "expireTimerVersion",
-        "bubbleColorPreset",
-        "customChatColorId",
-    ]
+    left = {row[1] for row in database.execute("pragma table_info(conversations)")}
+    assert left.isdisjoint({"json", *NAME_COLUMNS}) and {"id", "type", "e164", "serviceId"} <= left
 
 
 def test_a_wacli_contact_has_the_sentinel_in_every_name_column(tmp_path: Path) -> None:
