@@ -2,6 +2,7 @@
 people is one event for each), and nothing about its content."""
 
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -32,14 +33,22 @@ class Links:
     same_chat: Mapping[str, frozenset[str]] = field(default_factory=dict)
     # An identity with no number to join it by -> why, in the words of the plan.
     hidden: Mapping[str, str] = field(default_factory=dict)
+    # Identities that the store records for more than one chat. Which person they are is a guess,
+    # so none of them is the other ID of any chat.
+    ambiguous: frozenset[str] = frozenset()
 
     def number_of(self, identity: str) -> str | None:
         """The E.164 number `identity` stands for, if it is one or a store ties it to one."""
-        if E164.fullmatch(identity):
-            return identity
-        if (jid := NUMBER_JID.fullmatch(identity)) and E164.fullmatch(f"+{jid.group(1)}"):
-            return f"+{jid.group(1)}"
-        return self.numbers.get(identity)
+        return spelled_number(identity) or self.numbers.get(identity)
+
+
+def spelled_number(identity: str) -> str | None:
+    """The E.164 number an identity spells: a number, or a WhatsApp ID of one."""
+    if E164.fullmatch(identity):
+        return identity
+    if (jid := NUMBER_JID.fullmatch(identity)) and E164.fullmatch(f"+{jid.group(1)}"):
+        return f"+{jid.group(1)}"
+    return None
 
 
 def merged(links: Iterable[Links]) -> Links:
@@ -53,7 +62,9 @@ def merged(links: Iterable[Links]) -> Links:
         for identity, others in one.same_chat.items():
             same_chat[identity] = same_chat.get(identity, frozenset()) | others
         hidden.update(one.hidden)
-    return Links(numbers, same_chat, hidden)
+    recorded = Counter(other for others in same_chat.values() for other in others)
+    ambiguous = frozenset(other for other, chats in recorded.items() if chats > 1)
+    return Links(numbers, same_chat, hidden, ambiguous)
 
 
 @dataclass(frozen=True)

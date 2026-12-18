@@ -124,7 +124,7 @@ def rank(
         person = people[place]
         recorded = {event.identity for event in own}
         for identity in list(recorded):
-            recorded |= links.same_chat.get(identity, frozenset()) - chats
+            recorded |= links.same_chat.get(identity, frozenset()) - chats - links.ambiguous
         chat_ids = sorted(recorded - person.matching - set(unavailable))
         ranked.append(Ranked(person, standing_of(own, now), tuple(chat_ids)))
     ranked.sort(key=lambda entry: (-entry.score, entry.person.label))

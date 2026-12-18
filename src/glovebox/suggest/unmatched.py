@@ -80,7 +80,8 @@ def unmatched(
         channels: defaultdict[str, set[str]] = defaultdict(set)
         for event in events:
             channels[event.identity].add(event.channel)
-            for other in links.same_chat.get(event.identity, frozenset()) - event_identities:
+            others = links.same_chat.get(event.identity, frozenset())
+            for other in others - event_identities - links.ambiguous:
                 channels[other].add(event.channel)
         identities = sorted(i for i in channels if i not in labels and i not in shared)
         standing = standing_of(events, now)

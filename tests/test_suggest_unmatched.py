@@ -7,6 +7,7 @@ and numbers are fictional; the databases come from `tests/suggest_fixtures.py`.
 """
 
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -167,8 +168,12 @@ def test_the_session_is_opened_only_for_a_lid_chat_and_nothing_but_the_map_is_re
 
 
 def test_the_map_is_read_with_nothing_written_and_nothing_left_beside_it(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    def no_process(*args: object, **kwargs: object) -> None:
+        raise AssertionError("no wacli, whatsmeow or other client is ever started")
+
+    monkeypatch.setattr(subprocess, "Popen", no_process)
     wacli = Wacli(tmp_path / "wacli.db")
     session = Session(tmp_path / "session.db")
     session.link("98765432101234", "4915550101")
@@ -201,6 +206,21 @@ def test_the_received_sender_ids_of_a_chat_are_the_other_ids_it_records(tmp_path
     assert read.links.same_chat == {BOB: frozenset({"4915550101:12@s.whatsapp.net", LID})}
     # The LID of a number chat is that chat's number; the device spells its own.
     assert read.links.numbers == {LID: BOB_NUMBER}
+
+
+def test_a_sender_id_that_is_a_chat_of_its_own_is_not_taken_for_the_number_of_this_one(
+    tmp_path: Path,
+) -> None:
+    wacli = Wacli(tmp_path / "wacli.db")
+    session = Session(tmp_path / "session.db")
+    session.link("98765432101234", "4915550102")  # another number than the chat's
+    wacli.message(BOB, age=1, sent=False, sender=LID)
+    wacli.message(BOB, age=2, sent=False, sender=OTHER_LID)
+    wacli.message(LID, age=3, sent=True)  # its own chat: the map says what it is
+
+    read = read_whatsapp(wacli)
+
+    assert read.links.numbers == {LID: "+4915550102", OTHER_LID: BOB_NUMBER}
 
 
 def test_a_chat_under_an_id_of_no_person_is_skipped_and_counted(tmp_path: Path) -> None:

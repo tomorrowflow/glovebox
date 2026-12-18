@@ -255,6 +255,28 @@ def test_the_other_ids_of_a_chat_are_labeled_with_a_person_from_a_card_even_unde
     ]
 
 
+def test_an_id_that_two_chats_record_is_the_other_id_of_neither(world: World) -> None:
+    carol_jid = "4915550102@s.whatsapp.net"
+    for age in (0, 1, 2):
+        world.wacli.message(BOB_JID, age=age, sent=True)
+        world.wacli.message(carol_jid, age=age, sent=True)
+    world.wacli.message(BOB_JID, age=3, sent=False, sender=LID)
+    world.wacli.message(carol_jid, age=3, sent=False, sender=LID)
+    world.wacli.message(BOB_JID, age=4, sent=False, sender="4915550101:12@s.whatsapp.net")
+    contacts = world.contacts(card("Bob Sample", numbers=(BOB,)))
+
+    status, output = suggest(world, contacts, yes=True)
+
+    assert status == 0
+    assert sorted(line.split("\t")[0] for line in world.labels()) == [
+        BOB,
+        "4915550101:12@s.whatsapp.net",
+        BOB_JID,
+    ]
+    assert f" u1  whatsapp {carol_jid} (number +4915550102)\n" in output  # a line of her own
+    assert LID not in output.split("not on a card")[1]
+
+
 def test_both_keys_of_a_signal_conversation_are_labeled_with_the_person_on_the_card(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -17,7 +17,7 @@ from glovebox.chatdb import ChatDbBlocked, ChatDbError, open_read_only
 from glovebox.labels import sender_identity
 from glovebox.suggest import lid_map
 from glovebox.suggest.config import SourceConfig
-from glovebox.suggest.events import Event, Links, SourceRead, SuggestError
+from glovebox.suggest.events import Event, Links, SourceRead, SuggestError, spelled_number
 
 CHANNEL = "whatsapp"
 DIRECT_SUFFIX = "@s.whatsapp.net"
@@ -71,19 +71,23 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
         raise SuggestError("the WhatsApp database cannot be opened: check its path") from None
     except ChatDbError:
         raise SuggestError("the WhatsApp database could not be read") from None
-    chat_lids = {event.identity for event in events if event.identity.endswith(LID_SUFFIX)}
+    chats = {event.identity for event in events}
+    chat_lids = {identity for identity in chats if identity.endswith(LID_SUFFIX)}
     joined = (
         lid_map.read_lid_map(source.path().parent / lid_map.SESSION_FILE, chat_lids)
         if chat_lids
         else lid_map.LidMap({})
     )
     numbers = dict(joined.numbers)
-    for chat, others in senders.items():
-        number = numbers.get(chat) or Links().number_of(chat)
-        if number is not None:
-            # An ID the chat records beside its own is that chat's number, unless it spells it.
-            numbers.update({o: number for o in others if Links().number_of(o) is None})
     hidden = {lid: HIDDEN_LID for lid in chat_lids if lid not in numbers}
+    for chat, others in senders.items():
+        number = numbers.get(chat) or spelled_number(chat)
+        if number is not None:
+            # An ID the chat records beside its own is that chat's number, unless it spells one
+            # or is a chat of its own.
+            for other in others - chats:
+                if spelled_number(other) is None:
+                    numbers[other] = number
     links = Links(numbers, {chat: frozenset(others) for chat, others in senders.items()}, hidden)
     note = _note_of(len(chat_lids), len(chat_lids) - len(hidden), joined.problem, len(other_chats))
     return SourceRead(CHANNEL, events, time.monotonic() - started, known, links=links, note=note)
