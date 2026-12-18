@@ -179,6 +179,15 @@ def test_a_sender_id_takes_the_number_of_its_chat_only_if_that_number_survives_t
         assert both.number_of(OTHER_LID) is None
 
 
+def test_an_id_that_is_a_chat_of_its_own_in_any_source_takes_no_number_from_another() -> None:
+    recording = Links({LID: "+4915550101"}, {LID: frozenset({OTHER_LID})}, chats=frozenset({LID}))
+    own_chat = Links(chats=frozenset({OTHER_LID}))
+
+    for order in ((recording, own_chat), (own_chat, recording)):
+        assert merged(order).number_of(OTHER_LID) is None
+        assert merged(order).numbers == {LID: "+4915550101"}
+
+
 def test_two_chats_that_record_one_id_under_different_numbers_leave_it_without_a_number(
     tmp_path: Path,
 ) -> None:

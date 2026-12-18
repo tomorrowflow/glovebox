@@ -104,10 +104,10 @@ def _links_of(
     those it gives two numbers (conflicting, for the merge with other stores), and the other IDs
     each chat records. Those take their chat's number in `merged`, once it is settled."""
     return Links(
-        joined.numbers,
-        {chat: frozenset(others) for chat, others in senders.items()},
-        frozenset(chats),
-        {lid: HIDDEN_LID for lid in chat_lids if lid not in joined.numbers},
+        numbers=joined.numbers,
+        same_chat={chat: frozenset(others) for chat, others in senders.items()},
+        chats=frozenset(chats),
+        hidden={lid: HIDDEN_LID for lid in chat_lids if lid not in joined.numbers},
         conflicting=joined.conflicting,
     )
 
