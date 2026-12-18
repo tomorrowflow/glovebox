@@ -356,7 +356,7 @@ def test_find_chooses_by_number_or_by_the_name_of_a_card_before_the_cut(world: W
     three_numbers(world)
     contacts = world.contacts(
         card("Tobias 🙂", numbers=("+49 155 5010 2",)),  # a name that is no valid label
-        card("Carol Berg", numbers=("+49 155 5010 3",)),  # on no card as a person? it is one
+        card("Carol Berg", numbers=("+49 155 5010 3",)),  # a person, so not listed
     )
 
     _, by_name = suggest(world, contacts, find="tobias")

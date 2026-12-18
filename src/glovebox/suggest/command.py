@@ -270,8 +270,8 @@ def _print_unmatched(
             print(line, file=out)
     if len(candidates) > len(listed):
         rest = len(candidates) - len(listed)
-        raise_it = f"--more N lists up to {MAX_MORE}, " if more < MAX_MORE else ""
-        print(f"  {rest} more not shown: {raise_it}--find TEXT narrows the list", file=out)
+        raise_more = f"--more N lists up to {MAX_MORE}, " if more < MAX_MORE else ""
+        print(f"  {rest} more not shown: {raise_more}--find TEXT narrows the list", file=out)
     if not terminal:
         print("no question is asked: one is asked on a terminal, and not with --yes", file=out)
     return listed

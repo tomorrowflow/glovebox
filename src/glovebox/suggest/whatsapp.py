@@ -64,9 +64,12 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
                     events.append(Event(identity, CHANNEL, "sent" if sent else "received", when))
                     if not sent and isinstance(sender, str):
                         other = sender_identity(sender)
-                        if other is not None and other != identity:
-                            if other.endswith(PERSONAL_SUFFIXES):
-                                senders[identity].add(other)
+                        if (
+                            other is not None
+                            and other != identity
+                            and other.endswith(PERSONAL_SUFFIXES)
+                        ):
+                            senders[identity].add(other)
     except ChatDbBlocked:
         raise SuggestError("the WhatsApp database cannot be opened: check its path") from None
     except ChatDbError:
