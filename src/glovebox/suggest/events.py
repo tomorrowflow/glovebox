@@ -26,13 +26,16 @@ class Links:
     """What the sources record about which identities are one person, beyond the events: the
     IDs of one one-to-one chat, and the numbers a store ties an ID to."""
 
-    # An identity a source recorded for a chat -> the E.164 number it stands for, where the
-    # store says so (a LID of a number chat, a LID the session's map joins, a Signal `serviceId`
-    # beside its conversation's number). A number or a WhatsApp number ID needs no entry.
+    # A chat's own identity -> the E.164 number a store ties it to (a LID the session's map
+    # joins). A number or a WhatsApp number ID needs no entry. The other IDs of a chat take the
+    # number of the chat once the sources are merged (`merged`), never before: a chat whose own
+    # number is disputed gives none to them.
     numbers: Mapping[str, str] = field(default_factory=dict)
     # A chat's own identity (the one its events carry) -> the other identities the store records
     # for that same chat: the sender IDs of its received messages, both keys of a Signal row.
     same_chat: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # The identities that carry events, each a chat of its own: one is never another chat's alias.
+    chats: frozenset[str] = frozenset()
     # An identity with no number to join it by -> why, in the words of the plan.
     hidden: Mapping[str, str] = field(default_factory=dict)
     # Identities that the store records for more than one chat. Which person they are is a guess,
@@ -70,25 +73,47 @@ def settled(claims: Iterable[tuple[str, str]]) -> tuple[dict[str, str], frozense
 
 def merged(links: Iterable[Links]) -> Links:
     """The links of several sources as one. An identity that the sources tie to different
-    numbers is tied to none, whatever the order of the sources."""
+    numbers is tied to none, whatever the order of the sources. The other IDs of a chat take the
+    number of that chat only after this has settled: a chat left without a number gives none."""
     claims: list[tuple[str, str]] = []
     same_chat: dict[str, frozenset[str]] = {}
     hidden: dict[str, str] = {}
+    chats: set[str] = set()
     conflicting: set[str] = set()
     for one in links:
         claims += one.numbers.items()
         for identity, others in one.same_chat.items():
             same_chat[identity] = same_chat.get(identity, frozenset()) | others
         hidden.update(one.hidden)
+        chats |= one.chats
         conflicting |= one.conflicting
     numbers, disagreed = settled(claims)
     conflicting |= disagreed
     for identity in conflicting:
         numbers.pop(identity, None)
+    aliases = [
+        (alias, number)
+        for chat, others in same_chat.items()
+        if (number := spelled_number(chat) or numbers.get(chat)) is not None
+        for alias in others - chats
+        if spelled_number(alias) is None
+    ]
+    alias_numbers, alias_disagreed = settled(aliases)
+    numbers.update(alias_numbers)
+    conflicting |= alias_disagreed
+    for identity in conflicting:
+        numbers.pop(identity, None)
         hidden[identity] = HIDDEN_CONFLICT
     recorded = Counter(other for others in same_chat.values() for other in others)
-    ambiguous = frozenset(other for other, chats in recorded.items() if chats > 1)
-    return Links(numbers, same_chat, hidden, ambiguous, frozenset(conflicting))
+    ambiguous = frozenset(other for other, count in recorded.items() if count > 1)
+    return Links(
+        numbers,
+        same_chat,
+        chats=frozenset(chats),
+        hidden=hidden,
+        ambiguous=ambiguous,
+        conflicting=frozenset(conflicting),
+    )
 
 
 @dataclass(frozen=True)

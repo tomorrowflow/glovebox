@@ -167,6 +167,18 @@ def test_a_lid_that_two_stores_tie_to_different_numbers_has_no_number_in_either_
         assert both.hidden == {LID: "number hidden (conflicting numbers)"}
 
 
+def test_a_sender_id_takes_the_number_of_its_chat_only_if_that_number_survives_the_merge() -> None:
+    recording = Links({LID: "+4915550101"}, {LID: frozenset({OTHER_LID})}, chats=frozenset({LID}))
+    disputing = Links({LID: "+4915550102"}, chats=frozenset({LID}))
+
+    assert merged([recording]).numbers == {LID: "+4915550101", OTHER_LID: "+4915550101"}
+    for order in ((recording, disputing), (disputing, recording)):
+        both = merged(order)
+        assert both.numbers == {}  # neither the chat nor its sender ID has a number
+        assert both.conflicting == {LID}
+        assert both.number_of(OTHER_LID) is None
+
+
 def test_two_chats_that_record_one_id_under_different_numbers_leave_it_without_a_number(
     tmp_path: Path,
 ) -> None:
@@ -174,10 +186,10 @@ def test_two_chats_that_record_one_id_under_different_numbers_leave_it_without_a
     wacli.message(BOB, age=1, sent=False, sender=OTHER_LID)
     wacli.message("4915550102@s.whatsapp.net", age=2, sent=False, sender=OTHER_LID)
 
-    read = read_whatsapp(wacli)
+    links = merged([read_whatsapp(wacli).links])
 
-    assert read.links.numbers == {}
-    assert read.links.conflicting == {OTHER_LID}
+    assert links.numbers == {}
+    assert links.conflicting == {OTHER_LID}
 
 
 def test_a_session_that_is_not_a_file_joins_nothing(tmp_path: Path) -> None:
@@ -289,7 +301,7 @@ def test_the_received_sender_ids_of_a_chat_are_the_other_ids_it_records(tmp_path
 
     assert read.links.same_chat == {BOB: frozenset({"4915550101:12@s.whatsapp.net", LID})}
     # The LID of a number chat is that chat's number; the device spells its own.
-    assert read.links.numbers == {LID: BOB_NUMBER}
+    assert merged([read.links]).numbers == {LID: BOB_NUMBER}
 
 
 def test_a_sender_id_that_is_a_chat_of_its_own_is_not_taken_for_the_number_of_this_one(
@@ -304,7 +316,7 @@ def test_a_sender_id_that_is_a_chat_of_its_own_is_not_taken_for_the_number_of_th
 
     read = read_whatsapp(wacli)
 
-    assert read.links.numbers == {LID: "+4915550102", OTHER_LID: BOB_NUMBER}
+    assert merged([read.links]).numbers == {LID: "+4915550102", OTHER_LID: BOB_NUMBER}
 
 
 def test_a_chat_under_an_id_of_no_person_is_skipped_and_counted(tmp_path: Path) -> None:
@@ -359,7 +371,7 @@ def test_both_keys_of_a_signal_conversation_are_one_chat(
 
     assert [e.identity for e in read.events] == [BOB_NUMBER]
     assert read.links.same_chat == {BOB_NUMBER: frozenset({service_id})}
-    assert read.links.numbers == {service_id: BOB_NUMBER}
+    assert merged([read.links]).numbers == {service_id: BOB_NUMBER}
     assert read.links.hidden == {}
 
 

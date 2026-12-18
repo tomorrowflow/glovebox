@@ -420,6 +420,42 @@ def test_a_lid_that_two_stores_tie_to_two_cards_belongs_to_neither(
 
 
 @pytest.mark.parametrize("reversed_order", [False, True])
+def test_a_sender_id_takes_no_number_from_a_chat_whose_own_number_another_store_disputes(
+    world: World, reversed_order: bool
+) -> None:
+    alias = "55555555555555@lid"
+    stores = []
+    for name, number in (("a", "4915550101"), ("b", "4915550102")):
+        folder = world.tmp_path / name
+        folder.mkdir()
+        wacli = Wacli(folder / "wacli.db")
+        Session(folder / "session.db").link("98765432101234", number)
+        for age in (0, 1, 2):
+            wacli.message(LID, age=age, sent=True)
+        # Only the first store records the sender ID in the chat; the other has it as a chat.
+        if name == "a":
+            wacli.message(LID, age=3, sent=False, sender=alias)
+        else:
+            for age in (0, 1, 2):
+                wacli.message(alias, age=age, sent=True)
+            wacli.message(alias, age=3, sent=False)
+        stores.append({"kind": "whatsapp", "path": str(wacli.path)})
+    world.config = sidecar_config(
+        world.tmp_path, world.db, *(stores[::-1] if reversed_order else stores)
+    )
+    contacts = world.contacts(
+        card("Alice Ahn", numbers=(BOB,)), card("Bea Berg", numbers=("+4915550102",))
+    )
+
+    status, output = suggest(world, contacts, yes=True)
+
+    assert status == 0
+    assert world.labels() == []  # neither card inherited the alias's events or its ID
+    assert "cards matched: 0" in output
+    assert "IDs with conflicting numbers, left without one: 1\n" in output
+
+
+@pytest.mark.parametrize("reversed_order", [False, True])
 def test_a_lid_that_one_store_ties_to_two_numbers_is_not_joined_by_another_store(
     world: World, reversed_order: bool
 ) -> None:

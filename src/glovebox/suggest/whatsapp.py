@@ -23,8 +23,6 @@ from glovebox.suggest.events import (
     Links,
     SourceRead,
     SuggestError,
-    settled,
-    spelled_number,
 )
 
 CHANNEL = "whatsapp"
@@ -104,19 +102,13 @@ def _links_of(
 ) -> Links:
     """What the chats say of each other: the LIDs the map joined, those it did not (hidden) and
     those it gives two numbers (conflicting, for the merge with other stores), and the other IDs
-    each chat records, which are that chat's number unless they spell one or are a chat of
-    their own."""
-    claims = list(joined.numbers.items())
-    for chat, others in senders.items():
-        number = joined.numbers.get(chat) or spelled_number(chat)
-        if number is not None:
-            claims += [(o, number) for o in others - chats if spelled_number(o) is None]
-    numbers, conflicting = settled(claims)
+    each chat records. Those take their chat's number in `merged`, once it is settled."""
     return Links(
-        numbers,
+        joined.numbers,
         {chat: frozenset(others) for chat, others in senders.items()},
-        {lid: HIDDEN_LID for lid in chat_lids if lid not in numbers},
-        conflicting=conflicting | joined.conflicting,
+        frozenset(chats),
+        {lid: HIDDEN_LID for lid in chat_lids if lid not in joined.numbers},
+        conflicting=joined.conflicting,
     )
 
 
