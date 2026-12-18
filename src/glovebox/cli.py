@@ -30,7 +30,7 @@ from glovebox.sources import (
 )
 from glovebox.store import Store
 from glovebox.suggest import command as suggest
-from glovebox.suggest.command import DEFAULT_TOP, MAX_TOP
+from glovebox.suggest.command import DEFAULT_MORE, DEFAULT_TOP, MAX_MORE, MAX_TOP
 from glovebox.suggest.events import SuggestError
 from glovebox.vcard import parse_cards
 
@@ -135,6 +135,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="read a number without a country code as dialed in this region, such as DE",
     )
     contact_suggest.add_argument(
+        "--more",
+        type=int,
+        default=DEFAULT_MORE,
+        metavar="N",
+        help=(
+            "how many identities that are on no card to list, and ask about on a terminal "
+            f"(default {DEFAULT_MORE}, at most {MAX_MORE}, 0 leaves the section out)"
+        ),
+    )
+    contact_suggest.add_argument(
+        "--find",
+        metavar="TEXT",
+        help=(
+            "list only the identities on no card whose ID or number, or the name of a card that "
+            "holds the number, has TEXT in it; it changes nothing that --top and --yes write"
+        ),
+    )
+    contact_suggest.add_argument(
         "--yes", action="store_true", help="write without asking after showing the plan"
     )
 
@@ -227,6 +245,8 @@ def run(
                 now=Settings.from_env(env).clock()(),
                 out=out,
                 stdin=stdin,
+                more=args.more,
+                find=args.find,
             )
         settings = Settings.from_env(env)
         if args.command in ("classification", "answered"):

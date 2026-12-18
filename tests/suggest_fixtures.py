@@ -37,6 +37,13 @@ create table messages (
     display_text text, media_type text, media_caption text, filename text, mime_type text
 );
 """
+SESSION_SCHEMA = """
+create table whatsmeow_device (jid text, noise_key text, identity_key text);
+create table whatsmeow_contacts (
+    our_jid text, their_jid text, first_name text, full_name text, push_name text
+);
+create table whatsmeow_lid_map (lid text primary key, pn text unique not null);
+"""
 # What the readers must never select.
 CHAT_CONTENT_COLUMNS = ("text", "attributedBody")
 WACLI_CONTENT_COLUMNS = ("text", "display_text", "media_caption", "sender_name", "chat_name")
@@ -119,7 +126,8 @@ class Wacli:
     def _open(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, isolation_level=None)
 
-    def message(self, chat_jid: str, *, age: int, sent: bool) -> None:
+    def message(self, chat_jid: str, *, age: int, sent: bool, sender: str | None = None) -> None:
+        """One message in the chat; its sender is the chat itself unless `sender` says otherwise."""
         self._count += 1
         with self._open() as database:
             database.execute(
@@ -130,7 +138,7 @@ class Wacli:
                     chat_jid,
                     SENTINEL,
                     f"w{self._count}",
-                    chat_jid,
+                    sender or chat_jid,
                     SENTINEL,
                     int(at_age(age).timestamp()),
                     int(sent),
@@ -144,6 +152,44 @@ class Wacli:
         with self._open() as database:
             for column in WACLI_CONTENT_COLUMNS:
                 database.execute(f"alter table messages drop column {column}")
+
+
+class Session:
+    """A whatsmeow `session.db`, with fictional content: the LID map the sidecar may read, and
+    tables that hold the session itself, whose every column carries the sentinel, so that a test
+    can prove none of them is ever read. The table and column names are from memory of
+    whatsmeow's store (`GLB-2.00`), not checked against a real file."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        with self._open() as database:
+            database.executescript(SESSION_SCHEMA)
+            database.execute("insert into whatsmeow_device values (?, ?, ?)", (SENTINEL,) * 3)
+            database.execute(
+                "insert into whatsmeow_contacts values (?, ?, ?, ?, ?)", (SENTINEL,) * 5
+            )
+
+    def _open(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.path, isolation_level=None)
+
+    def link(self, lid: str, number: str) -> None:
+        """The LID `lid` (without its `@lid`) is the phone `number` (digits, no `+`)."""
+        with self._open() as database:
+            database.execute("insert into whatsmeow_lid_map values (?, ?)", (lid, number))
+
+    def forget_the_map(self) -> None:
+        with self._open() as database:
+            database.execute("drop table whatsmeow_lid_map")
+
+
+def snapshot(folder: Path) -> dict[str, tuple[bytes, int]]:
+    """Every file of `folder` with its bytes and modification time: equal before and after a
+    read means the read changed nothing and left nothing beside it."""
+    return {
+        entry.name: (entry.read_bytes(), entry.stat().st_mtime_ns)
+        for entry in sorted(folder.iterdir())
+        if entry.is_file()
+    }
 
 
 def card(name: str, *, emails: tuple[str, ...] = (), numbers: tuple[str, ...] = ()) -> list[str]:

@@ -340,7 +340,7 @@ def test_a_whatsapp_id_is_derived_from_a_number_only_if_it_occurs_in_wacli(
     ]
 
 
-def test_whatsapp_groups_never_count_and_chats_under_other_ids_are_only_counted(
+def test_whatsapp_groups_never_count_and_a_chat_under_a_lid_is_an_identity_of_its_own(
     tmp_path: Path,
 ) -> None:
     db = tmp_path / "glovebox.db"
@@ -361,7 +361,9 @@ def test_whatsapp_groups_never_count_and_chats_under_other_ids_are_only_counted(
 
     assert plan_rows(result) == []
     assert "unmatched messenger IDs: 1" in result.stdout
-    assert "source 1 (whatsapp): 3 events dated" in result.stdout
+    # Three in Ella's chat and four in the LID chat; the group's give none.
+    assert "source 1 (whatsapp): 7 events dated" in result.stdout
+    assert "LID map unavailable (session.db not found beside wacli.db)" in result.stdout
 
 
 def test_top_limits_the_plan_to_the_best_and_shows_the_score_at_the_cut_line(
