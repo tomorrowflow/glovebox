@@ -1,8 +1,8 @@
 """Synthetic inputs of `glovebox label suggest`: a vCard, a Messages database and a wacli store.
 
 Everything is fictional. The databases hold a sentinel in every column that carries message
-content, so that a test can prove no reader ever takes one. The message `text` columns of the
-real databases are the ones named in `CONTENT_COLUMNS`.
+content or the name of a contact, so that a test can prove no reader ever takes one. The message
+`text` columns of the real databases are the ones named in `CONTENT_COLUMNS`.
 """
 
 import json

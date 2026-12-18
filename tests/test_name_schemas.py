@@ -83,8 +83,9 @@ def test_a_signal_conversation_has_the_sentinel_in_every_name_and_the_names_it_i
     )
     assert ella[:4] == (SENTINEL,) * 4
     assert json.loads(ella[4]) == {
-        **dict.fromkeys((*NAME_COLUMNS, *JSON_NAME_KEYS), SENTINEL),
+        **dict.fromkeys(JSON_NAME_KEYS, SENTINEL),
         "serviceId": None,
+        "pni": None,
         "e164": "+4915550101",
     }
     assert bob[1] == "O'Neil" and bob[0] == SENTINEL

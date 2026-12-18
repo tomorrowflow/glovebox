@@ -115,7 +115,7 @@ WhatsApp may record a chat under a LID (`98765432101234@lid`) instead of the num
 
 `label suggest` reads no name from a messenger. This part records what the stores hold, who wrote each field and which spellings are still to be checked on the real stores, for the ticket that will read a name (`docs/prd/label-suggestions-unmatched.md`, tickets 3 and 4, GLB-2.03). Two kinds of evidence are kept apart, and neither holds a value or an ID of a real store.
 
-**Public schema evidence** is the text of a published schema. The worker sessions of this repository have no web access, so the operator's admin session fetched each text and relayed it on 2026-12-18.
+**Public schema evidence** is the text of a published schema. The session that wrote this had no web access, so the operator fetched each text and relayed it on 2026-12-18.
 
 - WhatsApp (wacli v0.26.1 `contacts`, whatsmeow's `whatsmeow_contacts` and `whatsmeow_lid_map`): `docs/whatsapp.md`, "The names the stores hold".
 - Signal Desktop, `signalapp/Signal-Desktop@2ad75a9dd52da7ff64b042232400183c406ed4a3`, `DATABASE_SCHEMA.md`:
@@ -132,7 +132,7 @@ WhatsApp may record a chat under a LID (`98765432101234@lid`) instead of the num
 
   Further name attributes of a conversation live only inside its `json` column (`ts/model-types.std.ts` of the same commit, lines 451 to 481): `name`, `systemGivenName`, `systemFamilyName`, `systemNickname`, `nicknameGivenName`, `nicknameFamilyName`, `profileFamilyName`, `serviceId`, `pni` and `e164`. The Signal fixture of `tests/signal_desktop_fixtures.py` creates this table, and `tests/test_name_schemas.py` compares it with the block above.
 
-**Who wrote each Signal field.** As on the WhatsApp side, the authorship is the admin session's reading, **not confirmed against the Signal sources** by this session, and a field that proves to be something else moves toward "contact-chosen" or "never read", never the other way without the operator.
+**Who wrote each Signal field.** As on the WhatsApp side, the authorship is the reading the operator relayed, **not confirmed against the Signal sources**, and a field that proves to be something else moves toward "contact-chosen" or "never read", never the other way without the operator.
 
 | Field | What it holds | Authorship | Use by a later reader |
 |---|---|---|---|
@@ -147,8 +147,9 @@ The nickname and the system parts are not columns, so a query that names columns
 
 | Finding | Status | Query |
 |---|---|---|
-| `contacts` of the real `wacli.db` is the pinned DDL | reported: yes, column for column, `user_version` 0, plus three `retrieval_contacts_*` triggers (admin session, 2026-12-18) | `sqlite3 -readonly wacli.db ".schema contacts"` |
-| `session.db` holds `whatsmeow_lid_map (lid, pn)` and `whatsmeow_contacts` as recorded | reported: yes (admin session, 2026-12-18) | `sqlite3 -readonly session.db ".schema whatsmeow_lid_map" ".schema whatsmeow_contacts"` |
+| `contacts` of the real `wacli.db` is the pinned DDL | reported: yes, column for column, `user_version` 0, plus three `retrieval_contacts_*` triggers (operator, 2026-12-18) | `sqlite3 -readonly wacli.db ".schema contacts"` |
+| The whole `.schema` of the real `wacli.db`, not only `contacts` | **open** beyond `contacts` (`messages` is the check of "Check the layout" in `docs/whatsapp.md`) | `sqlite3 -readonly wacli.db ".schema"` |
+| `session.db` holds `whatsmeow_lid_map (lid, pn)` and `whatsmeow_contacts` as recorded | reported: yes (operator, 2026-12-18) | `sqlite3 -readonly session.db ".schema whatsmeow_lid_map" ".schema whatsmeow_contacts"` |
 | The column list of Signal Desktop's `conversations` | **open** | `select group_concat(name, ', ') from pragma_table_info('conversations');` |
 | `sender_jid` of a received message of a one-to-one WhatsApp chat is its `chat_jid`: yes or no, for number chats and for LID chats | **open** | `sqlite3 -readonly wacli.db "select substr(chat_jid, instr(chat_jid, '@')), case when sum(sender_jid <> chat_jid) = 0 then 'yes' else 'no' end from messages where from_me = 0 and sender_jid is not null and (chat_jid like '%@s.whatsapp.net' or chat_jid like '%@lid') group by 1;"` |
 | `PNI:` rows occur in Signal Desktop's private conversations: yes or no | **open** | `select case when count(*) > 0 then 'yes' else 'no' end from conversations where type = 'private' and upper(serviceId) like 'PNI:%';` |

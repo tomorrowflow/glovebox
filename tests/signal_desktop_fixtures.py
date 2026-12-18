@@ -10,7 +10,8 @@ The database is a real SQLCipher database, written and read through the `sqlciph
 `tests/fake_desktop_tools.py` records and passes on to the real one. There is no substitute format:
 a test that needs a database is marked `requires_sqlcipher` and is skipped, with the reason shown,
 where the command is not installed. Every `messages` row holds `SENTINEL` in `body` and in `json`,
-the columns the source must never select.
+the columns the source must never select, and so does every name of a conversation, in its columns
+and in its `json`.
 """
 
 import json
@@ -41,8 +42,8 @@ ENCRYPTED_KEY = (
 OTHER_KEY = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
 # `conversations` is the DDL of Signal-Desktop's `DATABASE_SCHEMA.md` (`docs/contact-labels.md`,
-# "Names the messengers hold"), as the operator's admin session relayed it; `messages` holds only
-# the columns the source reads and the two that carry the text.
+# "Names the messengers hold"), as the operator relayed it; `messages` holds only the columns the
+# source reads and the two that carry the text.
 SCHEMA = """
 create table conversations (
     id string primary key asc, json text, active_at integer, type string, members text,
@@ -55,10 +56,12 @@ create table messages (
     id text primary key, conversationId text, type text, sent_at integer, body text, json text
 );
 """
-# The name columns of `conversations`, and the name attributes that live only inside its `json`
-# (`ts/model-types.std.ts`): no reader selects one yet (GLB-2.03).
+# The name columns of `conversations`, and the name keys of its `json` as the operator relayed them
+# from `ts/model-types.std.ts`: no reader selects one yet (GLB-2.03).
 NAME_COLUMNS = ("name", "profileName", "profileFamilyName", "profileFullName")
 JSON_NAME_KEYS = (
+    "name",
+    "profileFamilyName",
     "systemGivenName",
     "systemFamilyName",
     "systemNickname",
@@ -169,7 +172,14 @@ class SignalDesktop:
         selects one."""
         held = {key: SENTINEL for key in (*NAME_COLUMNS, *JSON_NAME_KEYS)} | dict(names or {})
         assert held.keys() <= {*NAME_COLUMNS, *JSON_NAME_KEYS}, "not a name of a conversation"
-        document = json.dumps({**held, "serviceId": service_id, "e164": e164})
+        document = json.dumps(
+            {
+                **{key: held[key] for key in JSON_NAME_KEYS},
+                "serviceId": service_id,
+                "pni": None,
+                "e164": e164,
+            }
+        )
         columns = ("id", "type", "e164", "serviceId", "json", *NAME_COLUMNS)
         values = (name, type, e164, service_id, document, *(held[one] for one in NAME_COLUMNS))
         self._run(
