@@ -59,6 +59,63 @@ The reader opens the file with SQLite `mode=ro`, never `immutable=1`: the databa
 
 **`lharries/whatsapp-mcp` (fixture layout only)**: `<store>/messages.db` has `messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type, ...)`, with `timestamp` the text the Go SQLite driver writes for a `time.Time` (`2026-01-05 18:00:00.123456789+01:00`; [driver v1.14.24](https://github.com/mattn/go-sqlite3/blob/v1.14.24/sqlite3.go)); `<store>/whatsapp.db` has `whatsmeow_device`, and no row there is `blocked`. This layout is the only one in which the gate reads a session file, and only for that row.
 
+### The names the stores hold (schema evidence; nothing reads a name yet)
+
+The gate never selects a name (above), and `label suggest` reads none yet: this records what the stores hold so that a later reader names exactly the right columns (`docs/prd/label-suggestions-unmatched.md`, ticket 3, GLB-2.03). It is schema only: no value and no ID of a real store is in this repository.
+
+**Where it comes from.** The DDL is that of the pinned commit, `internal/store/schema.sql` lines 13 to 22 ([source](https://github.com/openclaw/wacli/blob/83869f1e16c4e5224b6eca7c470d2afa7ff5595b/internal/store/schema.sql#L13-L22)); the session that wrote this had no web access, so the operator fetched it and relayed it on 2026-12-18. The operator also ran `.schema contacts` on the live `wacli.db` of the gate host and reports that it matches column for column (`user_version` 0), with three `retrieval_contacts_*` triggers besides, which hold no name and which no reader touches. `tests/test_name_schemas.py` compares the block below with the `contacts` table of the builder in `tests/suggest_fixtures.py`.
+
+```sql
+CREATE TABLE IF NOT EXISTS contacts (
+    jid TEXT PRIMARY KEY,
+    phone TEXT,
+    push_name TEXT,
+    full_name TEXT,
+    first_name TEXT,
+    business_name TEXT,
+    system_name TEXT,
+    updated_at INTEGER NOT NULL
+);
+```
+
+**Who wrote each column.** Authorship says whose words a name is, and a later reader shows it beside the name: the operator's own (the phone's address book), or the contact's (attacker-writable text, which the label rule does not make safe). It does not decide how a name is accepted: that is one rule for both, below. The column is the operator's reading of wacli and whatsmeow; the session that wrote this could not read those sources, so it is **not confirmed against them**, and a column that turns out to be something else moves to "contact-chosen" or "never read", never the other way without the operator.
+
+| Column | What it holds | Authorship | Shown beside the name |
+|---|---|---|---|
+| `jid` | the contact's ID, the key | not a name | none |
+| `phone` | a number wacli holds for the ID; its spelling is not verified | not a name | none |
+| `full_name`, `first_name` | the name in the phone's address book, synced to linked devices through app state | the operator's own | `your phone's contacts` |
+| `push_name` | the name the contact set in their WhatsApp profile | contact-chosen | `chosen by the contact` |
+| `business_name` | the name a WhatsApp business set for itself | contact-chosen | `chosen by the contact` |
+| `system_name` | not established | **unknown** | never read |
+| `updated_at` | when the row was written | not a name | none |
+
+**How a name is accepted** is one rule for every column above, no matter who wrote it. For a name the contact chose it is the operator's decision of 2026-12-18 (`docs/prd/label-suggestions-unmatched.md`, "What is decided", item 2), and the spec proposes the same for the operator's own (open question 2). A later reader checks the name against the label rule first and shows only one that passes. It never writes a name automatically, in bulk or through `--yes`. A name becomes a label only when the operator explicitly confirms that one contact, and what is stored is then an operator label. How the confirmation is given is for the ticket that reads names; this survey fixes none, and reads no name.
+
+`messages.chat_name`, `messages.sender_name` and `chats.name` are not in this table on purpose: they are wacli's rendered names, a contact name where it has one and otherwise a push name, so the author of one cannot be told, and they stay never read.
+
+**`session.db`, schema only.** The operator also reports the live `session.db` of the gate host (the `label suggest` exception above reads only the map):
+
+```sql
+CREATE TABLE whatsmeow_lid_map (
+	lid TEXT PRIMARY KEY,
+	pn  TEXT UNIQUE NOT NULL
+);
+CREATE TABLE whatsmeow_contacts (
+	our_jid        TEXT,
+	their_jid      TEXT,
+	first_name     TEXT,
+	full_name      TEXT,
+	push_name      TEXT,
+	business_name  TEXT,
+	redacted_phone TEXT,
+	PRIMARY KEY (our_jid, their_jid),
+	FOREIGN KEY (our_jid) REFERENCES whatsmeow_device(jid) ON DELETE CASCADE ON UPDATE CASCADE
+);
+```
+
+That settles the shape of the LID map: one `pn` for each `lid`, and one `lid` for each `pn`, in the table and the two columns `lid_map.py` reads. What the two columns hold (the user part of an ID, or the whole ID) is not part of a schema and stays as the reader checks it, value by value. `whatsmeow_contacts` has the same name columns as wacli's `contacts` and the same authors, but it is outside the exception: the authorizer of the LID map reads two columns of one table and nothing else, and a name is read from `wacli.db` alone, if at all.
+
 ## What an item is
 
 - Only **received** messages are items (`from_me` is `0`). A NULL or other flag does not establish that a message was received, so such a row is skipped and counted. The operator's own messages (`1`) are never items, and so are status updates and broadcast lists (chats ending `@broadcast`).
@@ -87,7 +144,7 @@ WhatsApp may record a one-to-one chat under a LID (`<digits>@lid`) and not under
 - **Only when needed.** The file is opened only if `wacli.db` has a one-to-one chat under an `@lid` ID of the window, and the query names only those LIDs.
 - **Opening method.** A SQLite URI of the form `file:<path>?mode=ro&immutable=1`: read-only, never created, and with `immutable=1` SQLite takes no lock and writes no journal, WAL or shared-memory file, so the read leaves the file, the directory and the live bridge as they were (a test compares every byte, modification time and directory entry of the store before and after, with the bridge's WAL mode and its files in place). The price is that a mapping the live bridge committed and has not yet checkpointed into the main file is not seen: its LID stays an unresolved candidate. SQLite documents the result as undefined if the file changes while it is open, so the file's size and modification time are compared before and after the read, and a read during which they changed joins nothing (`session.db changed while it was read`). The connection is also `query_only` and no wacli or whatsmeow client is started or attached (a test makes starting any process fail).
 - **Only the map.** The authorizer allows `SELECT` and a read of the columns `lid` and `pn` of the table `whatsmeow_lid_map` and denies every other read, so the keys, the identity and the contact tables of the session cannot be read through that connection (a test records every action SQLite asks the authorizer about, over a `session.db` that holds a sentinel in every other column, and asserts that only those two columns are read). The values are used in memory for the run and kept nowhere.
-- **Fail closed, retain the candidate.** No `session.db`, a file that is not a regular file or not a database, a table or column other than the ones named, a `pn` that is not, as a whole value, the digits of an E.164 number or `<digits>@s.whatsapp.net` (a LID in the `pn` column is no number), and a LID that the map gives two numbers all join nothing (so does one that two stores tie to different numbers, in either order, and one that a map gives two numbers is not joined by another store's map either), and the LID chat stays a candidate of its own, marked `number hidden (LID)`, with the source line saying `LID map unavailable (…)` in fixed words where the file or its shape is the problem (a row with a value that is not well formed is skipped on its own, and the source line then counts that LID chat as not joined; a LID with conflicting numbers, in one map or between two stores, is marked `number hidden (conflicting numbers)` and counted on its own line of the plan, in place of `number hidden (LID)`). The table and column names (`whatsmeow_lid_map (lid, pn)`, each holding the user part of an ID) are from memory of whatsmeow's store and have **not been checked against a real `session.db`**: the operator's check (schema only) is ticket 3 of the spec (`docs/prd/label-suggestions-unmatched.md`), and until it is done a real store may well fail closed here.
+- **Fail closed, retain the candidate.** No `session.db`, a file that is not a regular file or not a database, a table or column other than the ones named, a `pn` that is not, as a whole value, the digits of an E.164 number or `<digits>@s.whatsapp.net` (a LID in the `pn` column is no number), and a LID that the map gives two numbers all join nothing (so does one that two stores tie to different numbers, in either order, and one that a map gives two numbers is not joined by another store's map either), and the LID chat stays a candidate of its own, marked `number hidden (LID)`, with the source line saying `LID map unavailable (…)` in fixed words where the file or its shape is the problem (a row with a value that is not well formed is skipped on its own, and the source line then counts that LID chat as not joined; a LID with conflicting numbers, in one map or between two stores, is marked `number hidden (conflicting numbers)` and counted on its own line of the plan, in place of `number hidden (LID)`). The table and its two columns (`whatsmeow_lid_map (lid, pn)`) match the schema of the live `session.db` of the gate host, which the operator reported on 2026-12-18 (schema only, "The names the stores hold" above). What a `lid` or a `pn` holds, the user part of an ID or the whole ID, is not part of a schema, and each value is checked as described.
 
 ## Freshness: what the gate can and cannot see
 

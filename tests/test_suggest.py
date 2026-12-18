@@ -426,6 +426,7 @@ def test_no_message_text_is_ever_selected(tmp_path: Path) -> None:
     for age in (0, 1, 2):
         wacli.message("491701111111@s.whatsapp.net", age=age, sent=True)
     wacli.message("491701111111@s.whatsapp.net", age=3, sent=False)
+    wacli.contact("491701111111@s.whatsapp.net")
     contacts = address_book(tmp_path, card("Ella Aaltonen", numbers=("+49 170 1111111",)))
     since = at_age(2000)
     sources = (

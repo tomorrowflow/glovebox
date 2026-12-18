@@ -10,7 +10,8 @@ The database is a real SQLCipher database, written and read through the `sqlciph
 `tests/fake_desktop_tools.py` records and passes on to the real one. There is no substitute format:
 a test that needs a database is marked `requires_sqlcipher` and is skipped, with the reason shown,
 where the command is not installed. Every `messages` row holds `SENTINEL` in `body` and in `json`,
-the columns the source must never select.
+the columns the source must never select, and so does every name of a conversation, in its columns
+and in its `json`.
 """
 
 import json
@@ -18,6 +19,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -39,14 +41,34 @@ ENCRYPTED_KEY = (
 )
 OTHER_KEY = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
+# `conversations` is the DDL of Signal-Desktop's `DATABASE_SCHEMA.md` (`docs/contact-labels.md`,
+# "Names the messengers hold"), as the operator relayed it; `messages` holds only the columns the
+# source reads and the two that carry the text.
 SCHEMA = """
 create table conversations (
-    id text primary key, type text, e164 text, serviceId text, name text, profileName text
+    id string primary key asc, json text, active_at integer, type string, members text,
+    name text, profileName text, profileFamilyName text, profileFullName text,
+    e164 text, serviceId text, groupId text, profileLastFetchedAt integer,
+    expireTimerVersion integer not null default 1, bubbleColorPreset text,
+    customChatColorId integer references customChatColors (id) on delete set null
 );
 create table messages (
     id text primary key, conversationId text, type text, sent_at integer, body text, json text
 );
 """
+# The name columns of `conversations`, and the name keys of its `json` as the operator relayed them
+# from `ts/model-types.std.ts`: no reader selects one yet (GLB-2.03).
+NAME_COLUMNS = ("name", "profileName", "profileFamilyName", "profileFullName")
+JSON_NAME_KEYS = (
+    "name",
+    "profileName",
+    "profileFamilyName",
+    "systemGivenName",
+    "systemFamilyName",
+    "systemNickname",
+    "nicknameGivenName",
+    "nicknameFamilyName",
+)
 REPO = Path(__file__).resolve().parent.parent
 
 
@@ -144,11 +166,26 @@ class SignalDesktop:
         type: str = "private",
         e164: str | None = None,
         service_id: str | None = None,
+        names: Mapping[str, str] | None = None,
     ) -> None:
+        """A conversation. Every name column and every name key of its `json` holds the sentinel
+        unless `names` gives it (`profileName="Ella P"`), so that a test can tell a reader that
+        selects one."""
+        held = {key: SENTINEL for key in (*NAME_COLUMNS, *JSON_NAME_KEYS)} | dict(names or {})
+        assert held.keys() <= {*NAME_COLUMNS, *JSON_NAME_KEYS}, "not a name of a conversation"
+        document = json.dumps(
+            {
+                **{key: held[key] for key in JSON_NAME_KEYS},
+                "serviceId": service_id,
+                "pni": None,
+                "e164": e164,
+            }
+        )
+        columns = ("id", "type", "e164", "serviceId", "json", *NAME_COLUMNS)
+        values = (name, type, e164, service_id, document, *(held[one] for one in NAME_COLUMNS))
         self._run(
-            "insert into conversations (id, type, e164, serviceId, name, profileName) values "
-            f"({sql_text(name)}, {sql_text(type)}, {sql_text(e164)}, {sql_text(service_id)}, "
-            f"{sql_text(SENTINEL)}, {sql_text(SENTINEL)});"
+            f"insert into conversations ({', '.join(columns)}) "
+            f"values ({', '.join(sql_text(value) for value in values)});"
         )
 
     def message(self, conversation: str, *, type: str, age: int) -> None:
@@ -164,6 +201,12 @@ class SignalDesktop:
     def without_content_columns(self) -> None:
         """Drop the columns a message's text lives in: a query that names one fails."""
         self._run("alter table messages drop column body;\nalter table messages drop column json;")
+
+    def without_name_columns(self) -> None:
+        """Drop the name columns of `conversations` and its `json`, where the other names are: a
+        query that names one fails, and a source that needs none still reads."""
+        dropped = ("json", *NAME_COLUMNS)
+        self._run("\n".join(f"alter table conversations drop column {one};" for one in dropped))
 
     def build(self) -> None:
         """Make the database now, with the schema the fixture was given and the real `sqlcipher`.

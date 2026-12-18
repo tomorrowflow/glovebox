@@ -353,8 +353,9 @@ def test_no_message_text_is_in_the_events_the_output_or_the_temporary_folder(
     assert SENTINEL not in result.stdout + result.stderr
     assert not any(call["sentinel_in_folder"] for call in desktop.calls("sqlcipher"))
 
-    # The same run over a database with no column a message's text could be read from.
+    # The same run over a database with no column a message's text or a name could be read from.
     desktop.without_content_columns()
+    desktop.without_name_columns()
     assert len(read(desktop, monkeypatch).events) == 4
     assert suggest(db, contacts, config, desktop, scratch).returncode == 0
 

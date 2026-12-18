@@ -44,7 +44,7 @@ A **live address-book source stays out**: no CardDAV or iCloud account is read b
 
 **An exception to "no part of Glovebox opens `session.db`", for this command only.** To say which number a WhatsApp `@lid` chat is, the sidecar reads the LID map of whatsmeow's `session.db` (operator's answer of 2026-12-18 to open question 5 of the spec). The file holds the session keys, so the read is bounded: it happens only when `wacli.db` has a LID chat; the file is opened as a SQLite URI with `mode=ro&immutable=1` (no creation, no lock, no journal, WAL or shared-memory file written) on a `query_only` connection whose authorizer allows a read of the two columns `lid` and `pn` of the map and nothing else; no whatsmeow or wacli client is started or attached; what is read lives in memory for the run. A map that is unavailable, not in the expected form or ambiguous fails closed: the LID chat stays a candidate of its own. The gate (`server.py`, the source registry, the read path) still never opens `session.db` ([whatsapp guide](../whatsapp.md)).
 
-**Non-claim.** The map says which number whatsmeow tied to a LID; the sidecar does not know that the tie is right, and the operator's typed label is what they vouch for. The table and column names are from memory of whatsmeow and have not been checked against a real file.
+**Non-claim.** The map says which number whatsmeow tied to a LID; the sidecar does not know that the tie is right, and the operator's typed label is what they vouch for. The table and column names match the schema of the live file (the operator's report of 2026-12-18, schema only; `docs/whatsapp.md`), and what a value holds is checked at every read.
 
 ## Considered Options
 
