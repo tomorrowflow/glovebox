@@ -97,7 +97,7 @@ def _note_of(lids: int, joined: int, problem: str | None, other_chats: int) -> s
             f"LID map unavailable ({problem}): {_chats(lids, 'LID ')} not joined to a number"
         )
     elif lids:
-        parts.append(f"LID map: {joined} of {_chats(lids, 'LID ')} joined to a number")
+        parts.append(f"LID map joined {joined} of {lids} LID chats to a number")
     if other_chats:
         parts.append(f"{_chats(other_chats)} under another kind of ID skipped")
     return "; ".join(parts) or None

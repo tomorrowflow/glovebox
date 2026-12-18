@@ -7,7 +7,6 @@ and numbers are fictional; the databases come from `tests/suggest_fixtures.py`.
 """
 
 import sqlite3
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -15,6 +14,7 @@ import pytest
 from glovebox.suggest import lid_map, signal_desktop, whatsapp
 from glovebox.suggest.config import SourceConfig
 from glovebox.suggest.events import SourceRead
+from tests.signal_desktop_fixtures import CANNED_SIGNAL, canned_signal, millis
 from tests.suggest_fixtures import SENTINEL, Session, Wacli, at_age, snapshot
 
 BOB = "4915550101@s.whatsapp.net"
@@ -61,7 +61,7 @@ def test_the_lid_map_of_session_db_joins_a_lid_chat_to_its_number(tmp_path: Path
 
     assert read.links.numbers == {LID: BOB_NUMBER, OTHER_LID: "+4915550102"}
     assert read.links.hidden == {"77777777777777@lid": "number hidden (LID)"}
-    assert read.note == "LID map: 2 of 3 LID chats joined to a number"
+    assert read.note == "LID map joined 2 of 3 LID chats to a number"
 
 
 def test_a_row_of_the_map_that_is_no_number_is_left_out(tmp_path: Path) -> None:
@@ -218,40 +218,23 @@ def test_a_chat_under_an_id_of_no_person_is_skipped_and_counted(tmp_path: Path) 
     assert read.note == "2 chats under another kind of ID skipped"
 
 
-def canned_signal(
-    monkeypatch: pytest.MonkeyPatch, rows: list[list[str]]
-) -> Callable[[], SourceRead]:
-    """Signal Desktop read over rows made up here, with no Keychain and no `sqlcipher`."""
-    schema = [["messages", column] for column in signal_desktop.REQUIRED_COLUMNS["messages"]] + [
-        ["conversations", column] for column in signal_desktop.REQUIRED_COLUMNS["conversations"]
-    ]
-    monkeypatch.setattr(signal_desktop, "_key_of", lambda home: "k")
-    monkeypatch.setattr(signal_desktop, "_copy_database", lambda folder, scratch: scratch / "db")
-    monkeypatch.setattr(
-        signal_desktop,
-        "_sqlcipher",
-        lambda database, key, sql: schema if "pragma_table_info" in sql else rows,
-    )
-    config = SourceConfig("signal_desktop", {"path": "/nowhere"})
-    return lambda: signal_desktop.read_events(config, at_age(2000))
-
-
-def millis(age: int) -> str:
-    return str(int(at_age(age).timestamp() * 1000))
+def read_canned_signal(monkeypatch: pytest.MonkeyPatch, rows: list[list[str]]) -> SourceRead:
+    canned_signal(monkeypatch, rows)
+    return signal_desktop.read_events(SourceConfig(*CANNED_SIGNAL), at_age(2000))
 
 
 def test_a_signal_chat_with_a_hidden_number_gives_events_under_its_service_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     hidden = "0c0ffee0-aaaa-4bbb-8ccc-0123456789ab"
-    read = canned_signal(
+    read = read_canned_signal(
         monkeypatch,
         [
             ["hidden", "outgoing", millis(1), "", hidden.upper()],  # Signal's spelling is not ours
             ["hidden", "incoming", millis(2), "", hidden.upper()],
             ["bob", "outgoing", millis(3), BOB_NUMBER, ""],
         ],
-    )()
+    )
 
     assert [(e.identity, e.direction) for e in read.events] == [
         (hidden, "sent"),
@@ -266,9 +249,9 @@ def test_both_keys_of_a_signal_conversation_are_one_chat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service_id = "0c0ffee0-aaaa-4bbb-8ccc-0123456789ab"
-    read = canned_signal(
+    read = read_canned_signal(
         monkeypatch, [["bob", "incoming", millis(1), BOB_NUMBER, service_id.upper()]]
-    )()
+    )
 
     assert [e.identity for e in read.events] == [BOB_NUMBER]
     assert read.links.same_chat == {BOB_NUMBER: frozenset({service_id})}
@@ -279,7 +262,7 @@ def test_both_keys_of_a_signal_conversation_are_one_chat(
 def test_a_pni_row_is_skipped_and_counted_and_a_pni_beside_a_number_is_not_a_second_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    read = canned_signal(
+    read = read_canned_signal(
         monkeypatch,
         [
             ["pni", "outgoing", millis(1), "", "PNI:0c0ffee0-aaaa-4bbb-8ccc-0123456789ab"],
@@ -287,7 +270,7 @@ def test_a_pni_row_is_skipped_and_counted_and_a_pni_beside_a_number_is_not_a_sec
             ["bob", "outgoing", millis(3), BOB_NUMBER, "pni:0c0ffee0-aaaa-4bbb-8ccc-012345678"],
             ["nothing", "outgoing", millis(3), "", ""],
         ],
-    )()
+    )
 
     assert [e.identity for e in read.events] == [BOB_NUMBER]
     assert read.links.same_chat == {}

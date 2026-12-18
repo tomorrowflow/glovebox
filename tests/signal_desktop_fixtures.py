@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from glovebox.suggest import signal_desktop
 from tests.suggest_fixtures import SENTINEL, at_age
 
 requires_sqlcipher = pytest.mark.skipif(
@@ -47,6 +48,30 @@ create table messages (
 );
 """
 REPO = Path(__file__).resolve().parent.parent
+
+
+CANNED_SIGNAL = ("signal_desktop", {"path": "/nowhere"})  # `SourceConfig` arguments
+
+
+def canned_signal(monkeypatch: pytest.MonkeyPatch, rows: list[list[str]]) -> None:
+    """Make the `signal_desktop` source read `rows` (conversation, message type, `sent_at` in
+    milliseconds, `e164`, `serviceId`) instead of a database: no Keychain, no `sqlcipher`. The
+    tests of the real database, which need the tool, are those that use `SignalDesktop`."""
+    schema = [["messages", column] for column in signal_desktop.REQUIRED_COLUMNS["messages"]] + [
+        ["conversations", column] for column in signal_desktop.REQUIRED_COLUMNS["conversations"]
+    ]
+    monkeypatch.setattr(signal_desktop, "_key_of", lambda home: "k")
+    monkeypatch.setattr(signal_desktop, "_copy_database", lambda folder, scratch: scratch / "db")
+    monkeypatch.setattr(
+        signal_desktop,
+        "_sqlcipher",
+        lambda database, key, sql: schema if "pragma_table_info" in sql else rows,
+    )
+
+
+def millis(age: int) -> str:
+    """`sent_at` of a message `age` days before the pinned clock."""
+    return str(int(at_age(age).timestamp() * 1000))
 
 
 def sql_text(value: str | None) -> str:
