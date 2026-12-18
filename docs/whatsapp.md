@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS contacts (
 | `system_name` | not established | **unknown** | never read |
 | `updated_at` | when the row was written | not a name | none |
 
-**How a name is accepted** is the operator's decision of 2026-12-18 (`docs/prd/label-suggestions-unmatched.md`, "What is decided", item 2), the same for every column above and no matter who wrote it. A later reader checks the name against the label rule first and shows only one that passes. It never writes a name automatically, in bulk or through `--yes`. A name becomes a label only when the operator explicitly confirms that one contact, and what is stored is then an operator label. How the confirmation is given is for the ticket that reads names; this survey fixes none, and reads no name.
+**How a name is accepted** is one rule for every column above, no matter who wrote it. For a name the contact chose it is the operator's decision of 2026-12-18 (`docs/prd/label-suggestions-unmatched.md`, "What is decided", item 2), and the spec proposes the same for the operator's own (open question 2). A later reader checks the name against the label rule first and shows only one that passes. It never writes a name automatically, in bulk or through `--yes`. A name becomes a label only when the operator explicitly confirms that one contact, and what is stored is then an operator label. How the confirmation is given is for the ticket that reads names; this survey fixes none, and reads no name.
 
 `messages.chat_name`, `messages.sender_name` and `chats.name` are not in this table on purpose: they are wacli's rendered names, a contact name where it has one and otherwise a push name, so the author of one cannot be told, and they stay never read.
 
