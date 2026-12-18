@@ -2,13 +2,15 @@
 the labels the operator confirms.
 
 The plan goes to the operator's terminal and nowhere else: names, addresses and numbers appear
-only there. The existing labels are read from the gate's database opened read-only, and the
-write goes through `label_import.write_labels`, after an interactive "yes" or `--yes`.
+only there. The existing labels are read from the gate's database opened read-only. The list
+within `--top` is written after an interactive "yes" or `--yes`; the identities on no card are
+asked about one line at a time, on a terminal only, and everything confirmed is written at the
+end through `label_import.write_labels`, in one transaction that only adds.
 """
 
 import shlex
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from datetime import datetime, timedelta
 from functools import partial
@@ -18,20 +20,25 @@ from typing import TextIO
 from glovebox.access import Access
 from glovebox.label_import import shown, write_labels
 from glovebox.suggest import imap, imessage, o365, signal_desktop, whatsapp
+from glovebox.suggest.ask import InputEnded, Question, ask
 from glovebox.suggest.config import SourceConfig, load_config
-from glovebox.suggest.events import SourceRead, SuggestError
+from glovebox.suggest.events import Links, SourceRead, SuggestError, merged
 from glovebox.suggest.numbers import country_code
 from glovebox.suggest.people import (
+    card_names,
     people_of,
     resolve,
     with_whatsapp_ids,
     without_unmatched_rewrites,
 )
-from glovebox.suggest.ranking import Ranked, rank
+from glovebox.suggest.ranking import Ranked, in_window, rank
+from glovebox.suggest.unmatched import Candidate, Unmatched, unmatched
 from glovebox.vcard import Card, parse_cards
 
 DEFAULT_TOP = 100
 MAX_TOP = 250
+DEFAULT_MORE = 50
+MAX_MORE = 250
 Reader = Callable[[SourceConfig, datetime], SourceRead]
 # What each kind needs of its entry in the config, checked for every source before any is read:
 # a source that cannot be read fails alone, but an entry that is wrong is the operator's to fix.
@@ -54,6 +61,8 @@ def run(
     now: datetime,
     out: TextIO,
     stdin: TextIO,
+    more: int = DEFAULT_MORE,
+    find: str | None = None,
 ) -> int:
     contacts = contacts.expanduser()  # a quoted `~/…` reaches us unexpanded, as in the docs
     config = load_config(config_path)
@@ -64,10 +73,17 @@ def run(
         CHECKS[source.kind](source)
     if top < 1:
         raise SuggestError("--top is at least 1")
+    if more < 0:
+        raise SuggestError("--more is 0 or more")
+    if find is not None and not find.strip():
+        raise SuggestError("--find needs some text to look for")
     code = country_code(region) if region is not None else None
     if top > MAX_TOP:
         print(f"--top is capped at {MAX_TOP}", file=out)
         top = MAX_TOP
+    if more > MAX_MORE:
+        print(f"--more is capped at {MAX_MORE}", file=out)
+        more = MAX_MORE
     cards = _cards_of(contacts)
     labels = _existing_labels(config.gate_db)
     window = timedelta(days=365 * config.window_years)
@@ -84,27 +100,37 @@ def run(
     reads = [_read(readers, source, now - window) for source in config.sources]
 
     events = [event for read in reads for event in read.events]
+    links = merged(read.links for read in reads)
     known_ids = frozenset(known for read in reads for known in read.known_ids)
     found_identities = known_ids | {event.identity for event in events}
+    found_identities |= {number for event in events if (number := links.number_of(event.identity))}
     resolution = resolve(
         without_unmatched_rewrites(with_whatsapp_ids(people, known_ids), found_identities), labels
     )
-    ranked, matched = rank(resolution.people, events, now, window)
+    on_cards = {identity for person in resolution.people for identity in person.matching}
+    ranked, unowned = rank(
+        resolution.people,
+        in_window(events, now, window),
+        now,
+        links,
+        labels.keys() | resolution.shared | on_cards,
+    )
     eligible = [entry for entry in ranked if entry.eligible]
     proposals = [entry for entry in eligible if not entry.person.labeled]
     chosen = proposals[:top]
     already = [entry for entry in eligible if entry.person.labeled]
+    found = unmatched(unowned, links, labels, resolution.shared, card_names(cards, code), now)
 
     for line in _plan_lines(chosen, proposals, top, already):
         print(line, file=out)
     print("", file=out)
     counts = [
         ("cards read", len(cards)),
-        ("cards matched", matched),
+        ("cards matched", len(ranked)),
         ("cards skipped (unreadable, or the name is not a valid label)", skipped),
         ("already labeled", f"{resolution.already_labeled} identities"),
         ("duplicate identities dropped", resolution.duplicates),
-        ("unmatched messenger IDs", sum(read.unmatched for read in reads)),
+        ("unmatched messenger IDs", found.identities),
     ]
     for name, count in counts:
         print(f"{name}: {count}", file=out)
@@ -116,12 +142,21 @@ def run(
         _print_cleanup(contacts, config.sources, gate_logins, out)
         return 1
 
-    selected = [
-        (entry.person.label, tuple(identity.value for identity in entry.person.unlabeled))
-        for entry in chosen
-    ]
-    identities = sum(len(values) for _, values in selected)
-    status = _confirmed_write(config.gate_db, selected, len(chosen), identities, yes, out, stdin)
+    terminal = not yes and _is_terminal(stdin, out)
+    shown_candidates = _print_unmatched(found, more, find, code, terminal, out)
+    selected = [(entry.person.label, _identities_of(entry)) for entry in chosen]
+    status = _confirm_and_write(
+        config.gate_db,
+        selected,
+        [Question(f"u{place}", c.identities) for place, c in enumerate(shown_candidates, start=1)]
+        if terminal
+        else [],
+        labels,
+        links,
+        yes,
+        out,
+        stdin,
+    )
     _print_cleanup(contacts, config.sources, gate_logins, out)
     return status
 
@@ -139,29 +174,131 @@ def _print_cleanup(
                 print(f"to delete the Office 365 login: rm {shlex.quote(str(login))}", file=out)
 
 
-def _confirmed_write(
+def _is_terminal(stdin: TextIO, out: TextIO) -> bool:
+    """Whether a person is typing and reading: only then is a line of the plan asked about."""
+    return stdin.isatty() and out.isatty()
+
+
+def _identities_of(entry: Ranked) -> tuple[str, ...]:
+    """What a label for the person is written under: the card's identities that have none, and
+    the other IDs their chats record."""
+    return tuple(identity.value for identity in entry.person.unlabeled) + entry.chat_ids
+
+
+def _confirm_and_write(
     gate_db: Path,
-    selected: Sequence[tuple[str, Sequence[str]]],
-    people: int,
-    identities: int,
+    selected: Sequence[tuple[str, tuple[str, ...]]],
+    questions: Sequence[Question],
+    labels: Mapping[str, str],
+    links: Links,
     yes: bool,
     out: TextIO,
     stdin: TextIO,
 ) -> int:
-    if not identities:
-        print("nothing to write", file=out)
-        return 0
-    if not yes:
-        out.write(f"write {identities} label(s) for {people} contact(s)? [y/N] ")
-        out.flush()
-        if stdin.readline().strip().lower() not in ("y", "yes"):
-            print("nothing written", file=out)
-            return 1
-    written = write_labels(Access(gate_db), selected, insert_only=True)
+    """Ask what is to be asked, then write everything confirmed in one transaction. `selected`
+    is the list within `--top`, which the bulk question (or `--yes`) confirms; `questions` are
+    the lines of the plan that are asked one at a time. The status is 1 when the operator was
+    asked and confirmed nothing, and when they interrupt or the input ends, which writes nothing;
+    0 when something was written or there was nothing to propose."""
+    confirmed: list[tuple[str, tuple[str, ...]]] = []
+    asked = False
+
+    def named_elsewhere(label: str) -> int:
+        """How many other contacts have `label`: in the gate (a number and its WhatsApp ID are
+        one contact), and among the people just confirmed."""
+        in_gate = {links.number_of(i) or i for i, held in labels.items() if held == label}
+        return len(in_gate) + sum(1 for held, _ in confirmed if held == label)
+
+    try:
+        identities = sum(len(values) for _, values in selected)
+        if identities and yes:
+            confirmed = list(selected)
+        elif identities:
+            out.write(f"write {identities} label(s) for {len(selected)} contact(s)? [y/N] ")
+            out.flush()
+            asked = True
+            if stdin.readline().strip().lower() in ("y", "yes"):
+                confirmed = list(selected)
+        if questions:
+            print("", file=out)
+            asked = True
+            confirmed += ask(questions, named_elsewhere, out, stdin)
+            if confirmed:
+                count = sum(len(values) for _, values in confirmed)
+                print(f"confirmed: {count} label(s) for {len(confirmed)} contact(s)", file=out)
+    except InputEnded:
+        print("input ended: nothing written", file=out)
+        return 1
+    except KeyboardInterrupt:
+        print("\ninterrupted: nothing written", file=out)
+        return 1
+    if not confirmed:
+        print("nothing written" if asked else "nothing to write", file=out)
+        return 1 if asked else 0
+    count = sum(len(values) for _, values in confirmed)
+    written = write_labels(Access(gate_db), confirmed, insert_only=True)
     print(f"wrote {written} label(s)", file=out)
-    if written < identities:
-        print(f"{identities - written} already labeled meanwhile, left as they are", file=out)
+    if written < count:
+        print(f"{count - written} already labeled meanwhile, left as they are", file=out)
     return 0
+
+
+def _print_unmatched(
+    found: Unmatched,
+    more: int,
+    find: str | None,
+    code: str | None,
+    terminal: bool,
+    out: TextIO,
+) -> list[Candidate]:
+    """The section "not on a card", cut at `more` lines after `find` has chosen; the candidates
+    it shows, which are the ones that are asked about on a terminal."""
+    if more == 0 or not found.candidates:
+        return []
+    candidates = found.candidates
+    title = "not on a card"
+    if find is not None:
+        candidates = [c for c in candidates if c.matches(find, code)]
+        title += f', matching "{shown(find.strip())}"'
+        if not candidates:
+            print(f"{title}: none of {len(found.candidates)}", file=out)
+            return []
+    listed = candidates[:more]
+    print(f"{title} ({len(listed)} shown of {len(candidates)}):", file=out)
+    for place, candidate in enumerate(listed, start=1):
+        for line in _candidate_lines(f"u{place}", candidate):
+            print(line, file=out)
+    if len(candidates) > len(listed):
+        rest = len(candidates) - len(listed)
+        raise_it = f"--more N lists up to {MAX_MORE}, " if more < MAX_MORE else ""
+        print(f"  {rest} more not shown: {raise_it}--find TEXT narrows the list", file=out)
+    if not terminal:
+        print("no question is asked: one is asked on a terminal, and not with --yes", file=out)
+    return listed
+
+
+def _candidate_lines(tag: str, candidate: Candidate) -> list[str]:
+    """Two lines of the plan for one candidate: its identities with the sources that recorded
+    them, and the days, the last one, whether anything came back, the score and, for a
+    candidate that is not eligible, which rule it misses."""
+    who = ", ".join(
+        f"{','.join(candidate.channels[identity])} {shown(identity)}"
+        for identity in candidate.identities
+    )
+    if candidate.number is None:
+        number = candidate.hidden
+    elif candidate.number not in candidate.identities:
+        number = f"number {candidate.number}"
+    else:
+        number = None
+    standing = candidate.standing
+    detail = (
+        f"     {standing.contact_days} contact days, last {standing.last_contact}, "
+        f"received: {'yes' if standing.received else 'no'}, score {standing.score:.2f}"
+    )
+    if (reason := standing.ineligible_reason) is not None:
+        detail += f"   not eligible: {reason}"
+    return [f" {tag}  {who}{f' ({number})' if number else ''}", detail]
 
 
 def _plan_lines(
@@ -175,7 +312,7 @@ def _plan_lines(
             f"{entry.score:.2f}",
             f"{entry.contact_days} contact days",
             ",".join(entry.channels),
-            f"{len(entry.person.unlabeled)} identities",
+            f"{len(_identities_of(entry))} identities",
         ]
         rewritten = [shown(i.value) for i in entry.person.unlabeled if i.kind == "rewritten"]
         derived = [shown(i.value) for i in entry.person.unlabeled if i.kind == "whatsapp"]
@@ -183,6 +320,8 @@ def _plan_lines(
             fields.append(f"rewritten: {', '.join(rewritten)}")
         if derived:
             fields.append(f"whatsapp: {', '.join(derived)}")
+        if entry.chat_ids:
+            fields.append(f"chat IDs: {', '.join(shown(i) for i in entry.chat_ids)}")
         lines.append("\t".join(fields))
     if len(proposals) > len(chosen):
         lines.append(
@@ -234,11 +373,7 @@ def _source_line(
         first = min(event.when for event in read.events).date()
         last = max(event.when for event in read.events).date()
         held += f" dated {first} to {last}"
-    chats = (
-        f", {read.matched} conversations with a number, {read.unmatched} unmatched (no number)"
-        if read.matched is not None
-        else ""
-    )
+    chats = f", {read.note}" if read.note else ""
     return (
         f"{who}: {held}, scanned {since.date()} to {until.date()}{chats}, "
         f"read in {read.seconds:.1f} s"

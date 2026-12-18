@@ -131,7 +131,8 @@ def test_one_to_one_chats_give_events_with_the_direction_of_each_message(
         (ELLA, "signal", "received", at_age(2)),
     ]
     assert result.kind == "signal_desktop"
-    assert (result.matched, result.unmatched) == (1, 0)
+    assert result.note == "1 conversations with a number, 0 with the number hidden"
+    assert result.links.same_chat == {ELLA: frozenset({"aci-ella"})}
 
 
 @requires_sqlcipher
@@ -145,11 +146,12 @@ def test_a_group_never_counts(
 
     result = read(desktop, monkeypatch)
 
-    assert result.events == [] and (result.matched, result.unmatched) == (0, 0)
+    assert result.events == []
+    assert result.note == "0 conversations with a number, 0 with the number hidden"
 
 
 @requires_sqlcipher
-def test_a_chat_with_a_hidden_number_is_counted_as_unmatched_and_gives_no_event(
+def test_a_chat_with_a_hidden_number_gives_events_under_its_service_id(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
 ) -> None:
     desktop = SignalDesktop(tmp_path)
@@ -161,8 +163,9 @@ def test_a_chat_with_a_hidden_number_is_counted_as_unmatched_and_gives_no_event(
 
     result = read(desktop, monkeypatch)
 
-    assert [event.identity for event in result.events] == [TOM]
-    assert (result.matched, result.unmatched) == (1, 1)
+    assert sorted(event.identity for event in result.events) == [TOM] + ["aci-hidden"] * 3
+    assert result.links.hidden == {"aci-hidden": "number hidden"}
+    assert result.note == "1 conversations with a number, 1 with the number hidden"
 
 
 @requires_sqlcipher
@@ -400,8 +403,8 @@ def test_signal_days_add_to_the_ranking_and_the_summary_reports_the_counts_only(
     assert result.returncode == 0, result.stderr
     rows = [line.split("\t") for line in result.stdout.splitlines() if line[:1].isdigit()]
     assert [row[1] for row in rows] == ["Ella Aaltonen"]  # Tom never wrote back
-    assert "source 1 (signal_desktop): 7 events dated" in result.stdout
-    assert "2 conversations with a number, 1 unmatched (no number)" in result.stdout
+    assert "source 1 (signal_desktop): 8 events dated" in result.stdout
+    assert "2 conversations with a number, 1 with the number hidden" in result.stdout
     assert "unmatched messenger IDs: 1" in result.stdout
 
 

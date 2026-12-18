@@ -33,10 +33,13 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from glovebox.label_import import E164
 from glovebox.labels import sender_identity
 from glovebox.suggest.config import SourceConfig
-from glovebox.suggest.events import Event, SourceRead, SuggestError
+from glovebox.suggest.events import Event, Links, SourceRead, SuggestError
 
 KIND = "signal_desktop"
 CHANNEL = "signal"
+HIDDEN_NUMBER = "number hidden"
+# A `serviceId` that stands for a phone number (a PNI), in the spelling of `sender_identity`.
+PNI_PREFIX = "pni:"
 KEYCHAIN_ITEM = "Signal Safe Storage"
 SCHEMA_NOT_RECOGNIZED = "Signal Desktop schema not recognized, skipped"
 # Chromium's macOS safeStorage: v10 + AES-128-CBC, key = PBKDF2-HMAC-SHA1(password, "saltysalt",
@@ -56,10 +59,10 @@ SCHEMA_QUERY = (
     "select 'messages', name from pragma_table_info('messages') "
     "union all select 'conversations', name from pragma_table_info('conversations');"
 )
-# Only the columns that name a chat, its number, the direction and the time. `sent_at` is
-# milliseconds; incoming and outgoing are the only message types that are a message.
+# Only the columns that name a chat, its number and `serviceId`, the direction and the time.
+# `sent_at` is milliseconds; incoming and outgoing are the only message types that are a message.
 EVENTS_QUERY = """
-select m.conversationId, m.type, m.sent_at, c.e164
+select m.conversationId, m.type, m.sent_at, c.e164, c.serviceId
 from messages m join conversations c on c.id = m.conversationId
 where c.type = 'private' and m.type in ('incoming', 'outgoing') and m.sent_at >= {since};
 """
@@ -107,10 +110,7 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
         rows = _sqlcipher(database, key, EVENTS_QUERY.format(since=int(since.timestamp() * 1000)))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    events, matched, unmatched = _events_of(rows)
-    return SourceRead(
-        KIND, events, time.monotonic() - started, unmatched=unmatched, matched=matched
-    )
+    return _read_of(rows, time.monotonic() - started)
 
 
 def _key_of(home: Path) -> str:
@@ -196,25 +196,52 @@ def _columns(rows: list[list[str]]) -> dict[str, set[str]]:
     return columns
 
 
-def _events_of(rows: list[list[str]]) -> tuple[list[Event], int, int]:
-    """The events, and the number of chats that have a number to match against an address book
-    and that have none: a chat whose `e164` is empty (Signal hides the number and holds a
-    `serviceId` only) cannot be matched. A row whose time cannot be read counts for nothing."""
+def _read_of(rows: list[list[str]], seconds: float) -> SourceRead:
+    """The events of the one-to-one chats. A chat with a number is that number (E.164), and its
+    `serviceId` is the other key Signal records for it. A chat whose `e164` is empty (Signal hides
+    the number) is its `serviceId`, with no number to join it by. A `PNI:` ID stands for a number
+    and never for a sender, so a chat that has only one is skipped and counted, as is one with no
+    usable ID at all. A row whose time cannot be read counts for nothing."""
     events: list[Event] = []
-    matched: set[str] = set()
-    unmatched: set[str] = set()
+    numbers: dict[str, str] = {}
+    same_chat: dict[str, frozenset[str]] = {}
+    hidden: dict[str, str] = {}
+    with_number: set[str] = set()
+    hidden_chats: set[str] = set()
+    skipped: set[str] = set()
     for row in rows:
-        if len(row) != 4:
+        if len(row) != 5:
             continue
-        chat, kind, sent_at, number = row
+        chat, kind, sent_at, number, service = row
         try:
             when = datetime.fromtimestamp(int(sent_at) / 1000, UTC)
         except (ValueError, OverflowError, OSError):
             continue
-        identity = sender_identity(number) if E164.fullmatch(number) else None
-        if identity is None:
-            unmatched.add(chat)
+        service_id = _service_id(service)
+        if E164.fullmatch(number) and (identity := sender_identity(number)) is not None:
+            with_number.add(chat)
+            if service_id is not None and service_id != identity:
+                same_chat[identity] = frozenset({service_id})
+                numbers[service_id] = identity
+        elif service_id is not None:
+            identity = service_id
+            hidden_chats.add(chat)
+            hidden[identity] = HIDDEN_NUMBER
+        else:
+            skipped.add(chat)
             continue
-        matched.add(chat)
         events.append(Event(identity, CHANNEL, DIRECTIONS[kind], when))
-    return events, len(matched), len(unmatched)
+    note = (
+        f"{len(with_number)} conversations with a number, "
+        f"{len(hidden_chats)} with the number hidden"
+    )
+    if skipped:
+        note += f", {len(skipped)} skipped (PNI or no usable ID)"
+    return SourceRead(KIND, events, seconds, links=Links(numbers, same_chat, hidden), note=note)
+
+
+def _service_id(value: str) -> str | None:
+    """The `serviceId` of a conversation as the sidecar spells an identity, if it is one that
+    can stand for a sender: not empty, not a `PNI:`."""
+    identity = sender_identity(value) if value else None
+    return None if identity is None or identity.startswith(PNI_PREFIX) else identity

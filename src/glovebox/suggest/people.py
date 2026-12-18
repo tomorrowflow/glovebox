@@ -50,8 +50,12 @@ class Resolved:
 @dataclass(frozen=True)
 class Resolution:
     people: list[Resolved]
-    duplicates: int  # identities on two or more cards, dropped from all
+    shared: frozenset[str]  # identities on two or more cards, dropped from all
     already_labeled: int  # identities left alone because they have a label
+
+    @property
+    def duplicates(self) -> int:
+        return len(self.shared)
 
 
 def people_of(cards: Sequence[Card], country_code: str | None) -> tuple[list[Person], int]:
@@ -77,6 +81,23 @@ def people_of(cards: Sequence[Card], country_code: str | None) -> tuple[list[Per
         if found:
             people.append(Person(name, tuple(found.values())))
     return people, skipped
+
+
+def card_names(cards: Sequence[Card], country_code: str | None) -> dict[str, tuple[str, ...]]:
+    """The names on every card that holds an identity, the cards that were skipped included, for
+    `--find` to match by name. They are never shown or offered as a label: a skipped card's name
+    is no valid label, or the card could not be read with confidence."""
+    names: dict[str, list[str]] = {}
+    for card in cards:
+        if not card.name:
+            continue
+        name = normalized_label(card.name)
+        values = [address_identity(email)[0] for email in card.emails]
+        values += [card_number_identity(number, country_code)[0] for number in card.numbers]
+        for identity in values:
+            if identity is not None and name not in names.setdefault(identity, []):
+                names[identity].append(name)
+    return {identity: tuple(found) for identity, found in names.items()}
 
 
 def whatsapp_id(number: str) -> str:
@@ -143,4 +164,4 @@ def resolve(people: Sequence[Person], labels: Mapping[str, str]) -> Resolution:
                     tuple(identity for identity in kept if identity.value not in labeled),
                 )
             )
-    return Resolution(resolved, len(shared), len(labeled))
+    return Resolution(resolved, frozenset(shared), len(labeled))
