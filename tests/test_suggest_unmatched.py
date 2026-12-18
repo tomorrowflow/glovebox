@@ -128,6 +128,7 @@ def test_a_lid_that_the_map_gives_two_numbers_joins_nothing(tmp_path: Path) -> N
 
     assert read.links.numbers == {}
     assert read.links.hidden == {LID: "number hidden (LID)"}
+    assert read.links.conflicting == {LID}  # kept, so that no other store can join it
 
 
 def test_a_read_during_which_the_file_changed_joins_nothing(

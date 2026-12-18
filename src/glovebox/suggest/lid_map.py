@@ -56,6 +56,8 @@ CHANGED = "session.db changed while it was read"
 class LidMap:
     numbers: dict[str, str]  # the LID's identity (`<lid>@lid`) -> its E.164 number
     problem: str | None = None  # why nothing was joined, fixed text, if that is so
+    # LIDs the map gives two numbers: no join, and no other store may join them either.
+    conflicting: frozenset[str] = frozenset()
 
 
 def authorize(action: int, first: str | None, second: str | None, *_: str | None) -> int:
@@ -104,7 +106,8 @@ def read_lid_map(session: Path, lids: Collection[str]) -> LidMap:
         return LidMap({}, UNREADABLE)
     if (after.st_mtime_ns, after.st_size) != (before.st_mtime_ns, before.st_size):
         return LidMap({}, CHANGED)
-    return LidMap(settled(claims)[0])  # a LID that is two numbers is no join at all
+    numbers, conflicting = settled(claims)  # a LID that is two numbers is no join at all
+    return LidMap(numbers, conflicting=conflicting)
 
 
 def _rows(database: sqlite3.Connection, lids: list[str]) -> Iterator[tuple[str, str]]:

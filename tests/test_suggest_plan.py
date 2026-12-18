@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -397,6 +398,42 @@ def test_a_lid_that_two_stores_tie_to_two_cards_belongs_to_neither(
         folder.mkdir()
         wacli = Wacli(folder / "wacli.db")
         Session(folder / "session.db").link("98765432101234", number)
+        for age in (0, 1, 2):
+            wacli.message(LID, age=age, sent=True)
+        wacli.message(LID, age=3, sent=False)
+        stores.append({"kind": "whatsapp", "path": str(wacli.path)})
+    world.config = sidecar_config(
+        world.tmp_path, world.db, *(stores[::-1] if reversed_order else stores)
+    )
+    contacts = world.contacts(
+        card("Alice Ahn", numbers=(BOB,)), card("Bea Berg", numbers=("+4915550102",))
+    )
+
+    status, output = suggest(world, contacts, yes=True)
+
+    assert status == 0
+    assert world.labels() == []  # neither card was given the chat's days or its LID
+    assert "cards matched: 0" in output
+    assert "IDs the sources tie to different numbers, left without one: 1\n" in output
+    assert f"whatsapp {LID} (number hidden (the stores disagree))" in output
+
+
+@pytest.mark.parametrize("reversed_order", [False, True])
+def test_a_lid_that_one_store_ties_to_two_numbers_is_not_joined_by_another_store(
+    world: World, reversed_order: bool
+) -> None:
+    stores = []
+    for name, numbers in (("a", ("4915550101", "4915550102")), ("b", ("4915550101",))):
+        folder = world.tmp_path / name
+        folder.mkdir()
+        wacli = Wacli(folder / "wacli.db")
+        with closing(sqlite3.connect(folder / "session.db")) as database:  # no key: may repeat
+            database.execute("create table whatsmeow_lid_map (lid text, pn text)")
+            database.executemany(
+                "insert into whatsmeow_lid_map values ('98765432101234', ?)",
+                [(number,) for number in numbers],
+            )
+            database.commit()
         for age in (0, 1, 2):
             wacli.message(LID, age=age, sent=True)
         wacli.message(LID, age=3, sent=False)

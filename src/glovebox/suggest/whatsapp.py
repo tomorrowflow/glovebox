@@ -89,7 +89,7 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
         if chat_lids
         else lid_map.LidMap({})
     )
-    links = _links_of(chats, chat_lids, joined.numbers, senders)
+    links = _links_of(chats, chat_lids, joined, senders)
     note = _note_of(
         len(chat_lids), len(chat_lids) - len(links.hidden), joined.problem, len(other_chats)
     )
@@ -99,15 +99,16 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
 def _links_of(
     chats: set[str],
     chat_lids: set[str],
-    joined: Mapping[str, str],
+    joined: lid_map.LidMap,
     senders: Mapping[str, set[str]],
 ) -> Links:
-    """What the chats say of each other: the LIDs the map joined, those it did not (hidden), and
-    the other IDs each chat records, which are that chat's number unless they spell one or are a
-    chat of their own."""
-    claims = list(joined.items())
+    """What the chats say of each other: the LIDs the map joined, those it did not (hidden) and
+    those it gives two numbers (conflicting, for the merge with other stores), and the other IDs
+    each chat records, which are that chat's number unless they spell one or are a chat of
+    their own."""
+    claims = list(joined.numbers.items())
     for chat, others in senders.items():
-        number = joined.get(chat) or spelled_number(chat)
+        number = joined.numbers.get(chat) or spelled_number(chat)
         if number is not None:
             claims += [(o, number) for o in others - chats if spelled_number(o) is None]
     numbers, conflicting = settled(claims)
@@ -115,7 +116,7 @@ def _links_of(
         numbers,
         {chat: frozenset(others) for chat, others in senders.items()},
         {lid: HIDDEN_LID for lid in chat_lids if lid not in numbers},
-        conflicting=conflicting,
+        conflicting=conflicting | joined.conflicting,
     )
 
 
