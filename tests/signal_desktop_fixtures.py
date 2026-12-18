@@ -61,6 +61,7 @@ create table messages (
 NAME_COLUMNS = ("name", "profileName", "profileFamilyName", "profileFullName")
 JSON_NAME_KEYS = (
     "name",
+    "profileName",
     "profileFamilyName",
     "systemGivenName",
     "systemFamilyName",

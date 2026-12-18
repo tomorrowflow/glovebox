@@ -130,7 +130,7 @@ WhatsApp may record a chat under a LID (`98765432101234@lid`) instead of the num
   )
   ```
 
-  Further name attributes of a conversation live only inside its `json` column (`ts/model-types.std.ts` of the same commit, lines 451 to 481): `name`, `systemGivenName`, `systemFamilyName`, `systemNickname`, `nicknameGivenName`, `nicknameFamilyName`, `profileFamilyName`, `serviceId`, `pni` and `e164`. The Signal fixture of `tests/signal_desktop_fixtures.py` creates this table, and `tests/test_name_schemas.py` compares it with the block above.
+  Further name attributes of a conversation live only inside its `json` column (`ts/model-types.std.ts` of the same commit, lines 451 to 481): `name`, `systemGivenName`, `systemFamilyName`, `systemNickname`, `nicknameGivenName`, `nicknameFamilyName`, `profileName`, `profileFamilyName`, `serviceId`, `pni` and `e164`. So `name`, `profileName` and `profileFamilyName` are each both a column and a key of `json`; the nickname and system names are keys only. The Signal fixture of `tests/signal_desktop_fixtures.py` creates this table, and `tests/test_name_schemas.py` compares it with the block above.
 
 **Who wrote each Signal field.** As on the WhatsApp side, the authorship is the reading the operator relayed, **not confirmed against the Signal sources**, and a field that proves to be something else moves toward "contact-chosen" or "never read", never the other way without the operator.
 
@@ -139,7 +139,7 @@ WhatsApp may record a chat under a LID (`98765432101234@lid`) instead of the num
 | `name` (column, and a key of `json`) | the contact's name from the phone's contacts, synced by Signal | the operator's own | a suggestion, one contact at a time |
 | `systemGivenName`, `systemFamilyName`, `systemNickname` (only in `json`) | the parts of the phone's contact card | the operator's own | the same |
 | `nicknameGivenName`, `nicknameFamilyName` (only in `json`) | the operator's own nickname for the contact, set inside Signal | the operator's own | the same |
-| `profileName`, `profileFamilyName`, `profileFullName` (columns; `profileFamilyName` is also a key of `json`) | the name the contact set in their Signal profile | contact-chosen | a hint; the operator types the label |
+| `profileName`, `profileFamilyName`, `profileFullName` (columns; `profileName` and `profileFamilyName` are also keys of `json`) | the name the contact set in their Signal profile | contact-chosen | a hint; the operator types the label |
 
 The nickname and the system parts are not columns, so a query that names columns cannot reach them. A reader could take one key out of `json` in SQL (`json_extract(json, '$.nicknameGivenName')`), so that only that value comes back and the rest of the column is not read into the program, but whether that fits the rule "name exactly these columns" is for the ticket that reads names to decide, with the operator. Until then only `name` and the three profile columns are plain columns. The source's schema check (above) still requires only the event columns, so a Signal Desktop that lacks a name column still gives its events.
 

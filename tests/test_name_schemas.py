@@ -62,14 +62,34 @@ def test_the_signal_builder_has_the_conversations_table_the_guide_records() -> N
     assert shape(database, "conversations") == recorded("contact-labels.md", "conversations")
 
 
-def test_a_signal_conversation_has_the_sentinel_in_every_name_and_the_names_it_is_given(
+def in_memory_signal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The builder's statements, run in memory: they need no SQLCipher.
+) -> tuple[SignalDesktop, sqlite3.Connection]:
+    """The builder's statements, run in memory: they need no SQLCipher."""
     database = sqlite3.connect(":memory:")
     database.executescript(SIGNAL_SCHEMA)
     desktop = SignalDesktop(tmp_path)
     monkeypatch.setattr(desktop, "_run", database.executescript)
+    return desktop, database
+
+
+def test_a_signal_profile_name_is_in_its_column_and_in_the_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desktop, database = in_memory_signal(tmp_path, monkeypatch)
+    desktop.conversation("bob", names={"profileName": "Bobby P"})
+
+    column, document = database.execute(
+        "select profileName, json from conversations where id = 'bob'"
+    ).fetchone()
+    assert column == "Bobby P"
+    assert json.loads(document)["profileName"] == "Bobby P"
+
+
+def test_a_signal_conversation_has_the_sentinel_in_every_name_and_the_names_it_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desktop, database = in_memory_signal(tmp_path, monkeypatch)
     desktop.conversation("ella", e164="+4915550101")
     desktop.conversation("bob", names={"profileName": "O'Neil", "nicknameGivenName": "Bobby"})
 
