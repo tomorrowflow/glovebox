@@ -84,22 +84,26 @@ def suggest(
     terminal: bool = False,
     out: io.StringIO | None = None,
     stdin: io.StringIO | None = None,
-    **options: object,
+    yes: bool = False,
+    more: int = command.DEFAULT_MORE,
+    find: str | None = None,
+    region: str | None = None,
 ) -> tuple[int, str]:
     """Run the command as `command.run`, on a terminal or not, and return its status and what it
-    printed. `options` are `yes`, `more`, `find`, `region`, `top`."""
+    printed."""
     out = out or (Terminal() if terminal else io.StringIO())
     stdin = stdin or (Terminal(typed) if terminal else io.StringIO(typed))
     status = command.run(
         contacts,
         world.config,
-        top=int(options.pop("top", 100)),  # type: ignore[call-overload]
-        region=options.pop("region", None),  # type: ignore[arg-type]
-        yes=bool(options.pop("yes", False)),
+        top=command.DEFAULT_TOP,
+        region=region,
+        yes=yes,
         now=NOW_AT,
         out=out,
         stdin=stdin,
-        **options,  # type: ignore[arg-type]
+        more=more,
+        find=find,
     )
     return status, out.getvalue()
 
@@ -268,6 +272,35 @@ def test_the_other_ids_of_a_chat_are_labeled_with_a_person_from_a_card_even_unde
         "4915550999@s.whatsapp.net",
         LID,
     ]
+
+
+def test_a_sender_id_that_is_on_a_card_is_no_other_id_of_a_chat_on_no_card(world: World) -> None:
+    for age in (0, 1, 2):
+        world.wacli.message(LID, age=age, sent=True)
+    world.wacli.message(LID, age=3, sent=False, sender="4915550777@s.whatsapp.net")
+    contacts = world.contacts(card("Dan Dunn", numbers=("+4915550777",)))
+
+    status, output = suggest(world, contacts, terminal=True, typed="Tobias\n")
+
+    assert status == 0
+    assert f"\nu1 {LID}: label?" in output  # one identity: no "(+1 more)"
+    assert world.labels() == [f"{LID}\tTobias"]
+
+
+def test_a_sender_id_that_spells_the_number_of_another_card_is_not_added_to_a_person(
+    world: World,
+) -> None:
+    for age in (0, 1, 2):
+        world.wacli.message(BOB_JID, age=age, sent=True)
+    world.wacli.message(BOB_JID, age=3, sent=False, sender="4915550777@s.whatsapp.net")
+    contacts = world.contacts(
+        card("Bob Sample", numbers=(BOB,)), card("Dan Dunn", numbers=("+4915550777",))
+    )
+
+    status, _ = suggest(world, contacts, yes=True)
+
+    assert status == 0
+    assert world.labels() == [f"{BOB}\tBob Sample", f"{BOB_JID}\tBob Sample"]
 
 
 def test_an_id_that_two_chats_record_is_the_other_id_of_neither(world: World) -> None:
@@ -498,21 +531,32 @@ class Interrupted(Terminal):
         return line
 
 
-def test_an_interrupt_or_the_end_of_the_input_writes_nothing_not_even_the_bulk_answer(
+def test_an_interrupt_writes_nothing_not_even_the_bulk_answer_or_a_label_already_typed(
     world: World,
 ) -> None:
     three_numbers(world)
     converse(world.messages, ELLA, sent=[0, 1, 2], received=[3])
 
-    interrupted, interrupted_output = suggest(
-        world, world.contacts(), out=Terminal(), stdin=Interrupted("y\nBob\n")
+    status, output = suggest(
+        world, world.contacts(), out=Terminal(), stdin=Interrupted("y\nBob Sample\n")
     )
-    ended, ended_output = suggest(world, world.contacts(), terminal=True, typed="y\nBob\n")
 
-    assert (interrupted, ended) == (1, 1)
-    assert "interrupted: nothing written" in interrupted_output
-    assert "input ended: nothing written" in ended_output
+    assert status == 1
+    assert "interrupted: nothing written" in output
     assert world.labels() == []
+
+
+def test_the_end_of_the_input_stops_the_questions_as_q_does_and_keeps_what_was_confirmed(
+    world: World,
+) -> None:
+    three_numbers(world)
+    converse(world.messages, ELLA, sent=[0, 1, 2], received=[3])
+
+    status, output = suggest(world, world.contacts(), terminal=True, typed="y\nBob Sample\n")
+
+    assert status == 0
+    assert "wrote 2 label(s)" in output
+    assert world.labels() == [f"{BOB}\tBob Sample", f"{ELLA}\tElla Aaltonen"]
 
 
 class RacingTerminal(Terminal):

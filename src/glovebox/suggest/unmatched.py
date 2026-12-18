@@ -54,24 +54,25 @@ class Candidate:
 @dataclass(frozen=True)
 class Unmatched:
     candidates: list[Candidate]  # at least one contact day; the eligible first, best score first
-    identities: int  # every unmatched identity in the window, with a contact day or not
+    count: int  # every unmatched identity in the window, with a contact day or not
 
 
-def unmatched(
+def find_unmatched(
     unowned: Iterable[Event],
     links: Links,
     labels: Mapping[str, str],
-    shared: Collection[str],
+    on_cards: Collection[str],
     names: Mapping[str, Sequence[str]],
     now: datetime,
 ) -> Unmatched:
-    """The candidates among the events that belong to no card, and how many identities they
-    hold in all."""
+    """The candidates among the events that belong to no person, and how many identities they
+    hold in all. `on_cards` is every identity that is on a card, those that two cards share
+    included: none is a candidate, and none is the other ID of one."""
     groups: defaultdict[str, list[Event]] = defaultdict(list)
     event_identities: set[str] = set()
     for event in unowned:
         number = links.number_of(event.identity)
-        if event.identity in shared or number in shared:
+        if event.identity in on_cards or number in on_cards:
             continue
         groups[number or event.identity].append(event)
         event_identities.add(event.identity)
@@ -82,8 +83,9 @@ def unmatched(
             channels[event.identity].add(event.channel)
             others = links.same_chat.get(event.identity, frozenset())
             for other in others - event_identities - links.ambiguous:
-                channels[other].add(event.channel)
-        identities = sorted(i for i in channels if i not in labels and i not in shared)
+                if links.number_of(other) not in on_cards:  # a number on a card is that person's
+                    channels[other].add(event.channel)
+        identities = sorted(i for i in channels if i not in labels and i not in on_cards)
         standing = standing_of(events, now)
         if not identities or standing.contact_days == 0:
             continue

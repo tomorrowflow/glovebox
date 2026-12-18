@@ -20,7 +20,7 @@ from typing import TextIO
 from glovebox.access import Access
 from glovebox.label_import import shown, write_labels
 from glovebox.suggest import imap, imessage, o365, signal_desktop, whatsapp
-from glovebox.suggest.ask import InputEnded, Question, ask
+from glovebox.suggest.ask import Question, ask
 from glovebox.suggest.config import SourceConfig, load_config
 from glovebox.suggest.events import Links, SourceRead, SuggestError, merged
 from glovebox.suggest.numbers import country_code
@@ -32,7 +32,7 @@ from glovebox.suggest.people import (
     without_unmatched_rewrites,
 )
 from glovebox.suggest.ranking import Ranked, in_window, rank
-from glovebox.suggest.unmatched import Candidate, Unmatched, unmatched
+from glovebox.suggest.unmatched import Candidate, Unmatched, find_unmatched
 from glovebox.vcard import Card, parse_cards
 
 DEFAULT_TOP = 100
@@ -107,19 +107,15 @@ def run(
     resolution = resolve(
         without_unmatched_rewrites(with_whatsapp_ids(people, known_ids), found_identities), labels
     )
-    on_cards = {identity for person in resolution.people for identity in person.matching}
+    on_cards = resolution.shared.union(*(person.matching for person in resolution.people))
     ranked, unowned = rank(
-        resolution.people,
-        in_window(events, now, window),
-        now,
-        links,
-        labels.keys() | resolution.shared | on_cards,
+        resolution.people, in_window(events, now, window), now, links, labels.keys() | on_cards
     )
     eligible = [entry for entry in ranked if entry.eligible]
     proposals = [entry for entry in eligible if not entry.person.labeled]
     chosen = proposals[:top]
     already = [entry for entry in eligible if entry.person.labeled]
-    found = unmatched(unowned, links, labels, resolution.shared, card_names(cards, code), now)
+    found = find_unmatched(unowned, links, labels, on_cards, card_names(cards, code), now)
 
     for line in _plan_lines(chosen, proposals, top, already):
         print(line, file=out)
@@ -130,7 +126,7 @@ def run(
         ("cards skipped (unreadable, or the name is not a valid label)", skipped),
         ("already labeled", f"{resolution.already_labeled} identities"),
         ("duplicate identities dropped", resolution.duplicates),
-        ("unmatched messenger IDs", found.identities),
+        ("unmatched messenger IDs", found.count),
     ]
     for name, count in counts:
         print(f"{name}: {count}", file=out)
@@ -143,20 +139,10 @@ def run(
         return 1
 
     terminal = not yes and _is_terminal(stdin, out)
-    shown_candidates = _print_unmatched(found, more, find, code, terminal, out)
+    listed = _print_unmatched(found, more, find, code, terminal, out)
     selected = [(entry.person.label, _identities_of(entry)) for entry in chosen]
-    status = _confirm_and_write(
-        config.gate_db,
-        selected,
-        [Question(f"u{place}", c.identities) for place, c in enumerate(shown_candidates, start=1)]
-        if terminal
-        else [],
-        labels,
-        links,
-        yes,
-        out,
-        stdin,
-    )
+    questions = listed if terminal else []
+    status = _confirm_and_write(config.gate_db, selected, questions, labels, links, yes, out, stdin)
     _print_cleanup(contacts, config.sources, gate_logins, out)
     return status
 
@@ -198,19 +184,13 @@ def _confirm_and_write(
     """Ask what is to be asked, then write everything confirmed in one transaction. `selected`
     is the list within `--top`, which the bulk question (or `--yes`) confirms; `questions` are
     the lines of the plan that are asked one at a time. The status is 1 when the operator was
-    asked and confirmed nothing, and when they interrupt or the input ends, which writes nothing;
-    0 when something was written or there was nothing to propose."""
+    asked and confirmed nothing, and when they interrupt, which writes nothing; 0 when something
+    was written or there was nothing to propose. The end of the input stops the questions as `q`
+    does, and keeps what was confirmed."""
     confirmed: list[tuple[str, tuple[str, ...]]] = []
     asked = False
-
-    def named_elsewhere(label: str) -> int:
-        """How many other contacts have `label`: in the gate (a number and its WhatsApp ID are
-        one contact), and among the people just confirmed."""
-        in_gate = {links.number_of(i) or i for i, held in labels.items() if held == label}
-        return len(in_gate) + sum(1 for held, _ in confirmed if held == label)
-
     try:
-        identities = sum(len(values) for _, values in selected)
+        identities = _identity_count(selected)
         if identities and yes:
             confirmed = list(selected)
         elif identities:
@@ -222,25 +202,43 @@ def _confirm_and_write(
         if questions:
             print("", file=out)
             asked = True
-            confirmed += ask(questions, named_elsewhere, out, stdin)
+            confirmed += ask(
+                questions,
+                lambda label: _named_elsewhere(label, labels, links, confirmed),
+                out,
+                stdin,
+            )
             if confirmed:
-                count = sum(len(values) for _, values in confirmed)
-                print(f"confirmed: {count} label(s) for {len(confirmed)} contact(s)", file=out)
-    except InputEnded:
-        print("input ended: nothing written", file=out)
-        return 1
+                summary = f"{_identity_count(confirmed)} label(s) for {len(confirmed)} contact(s)"
+                print(f"confirmed: {summary}", file=out)
     except KeyboardInterrupt:
         print("\ninterrupted: nothing written", file=out)
         return 1
     if not confirmed:
         print("nothing written" if asked else "nothing to write", file=out)
         return 1 if asked else 0
-    count = sum(len(values) for _, values in confirmed)
+    count = _identity_count(confirmed)
     written = write_labels(Access(gate_db), confirmed, insert_only=True)
     print(f"wrote {written} label(s)", file=out)
     if written < count:
         print(f"{count - written} already labeled meanwhile, left as they are", file=out)
     return 0
+
+
+def _identity_count(pairs: Sequence[tuple[str, tuple[str, ...]]]) -> int:
+    return sum(len(identities) for _, identities in pairs)
+
+
+def _named_elsewhere(
+    label: str,
+    labels: Mapping[str, str],
+    links: Links,
+    confirmed: Sequence[tuple[str, tuple[str, ...]]],
+) -> int:
+    """How many other contacts have `label`: in the gate, where a number and its WhatsApp ID are
+    one contact and an address and a number of one person are two, and among those confirmed."""
+    in_gate = {links.number_of(i) or i for i, held in labels.items() if held == label}
+    return len(in_gate) + sum(1 for held, _ in confirmed if held == label)
 
 
 def _print_unmatched(
@@ -250,9 +248,9 @@ def _print_unmatched(
     code: str | None,
     terminal: bool,
     out: TextIO,
-) -> list[Candidate]:
-    """The section "not on a card", cut at `more` lines after `find` has chosen; the candidates
-    it shows, which are the ones that are asked about on a terminal."""
+) -> list[Question]:
+    """The section "not on a card", cut at `more` lines after `find` has chosen, and a question
+    for each candidate it shows: they are asked about on a terminal."""
     if more == 0 or not found.candidates:
         return []
     candidates = found.candidates
@@ -264,9 +262,10 @@ def _print_unmatched(
             print(f"{title}: none of {len(found.candidates)}", file=out)
             return []
     listed = candidates[:more]
+    questions = [Question(f"u{place}", c.identities) for place, c in enumerate(listed, start=1)]
     print(f"{title} ({len(listed)} shown of {len(candidates)}):", file=out)
-    for place, candidate in enumerate(listed, start=1):
-        for line in _candidate_lines(f"u{place}", candidate):
+    for question, candidate in zip(questions, listed, strict=True):
+        for line in _candidate_lines(question.tag, candidate):
             print(line, file=out)
     if len(candidates) > len(listed):
         rest = len(candidates) - len(listed)
@@ -274,7 +273,7 @@ def _print_unmatched(
         print(f"  {rest} more not shown: {raise_more}--find TEXT narrows the list", file=out)
     if not terminal:
         print("no question is asked: one is asked on a terminal, and not with --yes", file=out)
-    return listed
+    return questions
 
 
 def _candidate_lines(tag: str, candidate: Candidate) -> list[str]:

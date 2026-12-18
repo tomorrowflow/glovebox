@@ -6,6 +6,7 @@ whatsmeow's `session.db`, which is read for those two columns and nothing else. 
 and numbers are fictional; the databases come from `tests/suggest_fixtures.py`.
 """
 
+import os
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -94,6 +95,30 @@ def test_a_lid_that_the_map_gives_two_numbers_joins_nothing(tmp_path: Path) -> N
 
     assert read.links.numbers == {}
     assert read.links.hidden == {LID: "number hidden (LID)"}
+
+
+def test_a_read_during_which_the_file_changed_joins_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wacli = Wacli(tmp_path / "wacli.db")
+    session = Session(tmp_path / "session.db")
+    session.link("98765432101234", "4915550101")
+    wacli.message(LID, age=1, sent=True)
+    original = lid_map.authorize
+
+    def touching(action: int, first: str | None, second: str | None, *rest: str | None) -> int:
+        os.utime(session.path, ns=(1, 1))  # the live bridge checkpoints while we read
+        return original(action, first, second, *rest)
+
+    monkeypatch.setattr(lid_map, "authorize", touching)
+
+    read = read_whatsapp(wacli)
+
+    assert read.links.numbers == {}
+    assert read.note == (
+        "LID map unavailable (session.db changed while it was read): "
+        "1 LID chat not joined to a number"
+    )
 
 
 def test_a_session_that_is_not_a_file_joins_nothing(tmp_path: Path) -> None:

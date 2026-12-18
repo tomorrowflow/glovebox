@@ -33,10 +33,6 @@ class Reply(Enum):
     STOP = "stop"
 
 
-class InputEnded(Exception):
-    """The input ended before the operator answered: they have not confirmed anything more."""
-
-
 @dataclass(frozen=True)
 class Question:
     tag: str  # the line's name in the plan: `u1`
@@ -52,7 +48,7 @@ def ask(
     """The labels the operator typed, each with the identities of its line, in the order of the
     lines. `named_elsewhere(label)` is how many other contacts already have the label (in the
     gate, or in the bulk answer), and the labels typed here are counted on top of it. Asking
-    stops at `q`; `InputEnded` if the input does."""
+    stops at `q` or where the input ends."""
     chosen: list[tuple[str, tuple[str, ...]]] = []
     for question in questions:
         label = _answer(question, out, stdin)
@@ -80,7 +76,7 @@ def _answer(question: Question, out: TextIO, stdin: TextIO) -> Reply | str:
         out.flush()
         line = stdin.readline()
         if not line:
-            raise InputEnded
+            return Reply.STOP
         answer = line.rstrip("\r\n")
         if not answer:
             return Reply.SKIP

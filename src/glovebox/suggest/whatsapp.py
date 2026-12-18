@@ -11,6 +11,7 @@ other IDs the store records for it. A LID chat is joined to its number by the LI
 
 import time
 from collections import defaultdict
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from glovebox.chatdb import ChatDbBlocked, ChatDbError, open_read_only
@@ -81,19 +82,32 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
         if chat_lids
         else lid_map.LidMap({})
     )
-    numbers = dict(joined.numbers)
-    hidden = {lid: HIDDEN_LID for lid in chat_lids if lid not in numbers}
+    links = _links_of(chats, chat_lids, joined.numbers, senders)
+    note = _note_of(
+        len(chat_lids), len(chat_lids) - len(links.hidden), joined.problem, len(other_chats)
+    )
+    return SourceRead(CHANNEL, events, time.monotonic() - started, known, links=links, note=note)
+
+
+def _links_of(
+    chats: set[str],
+    chat_lids: set[str],
+    joined: Mapping[str, str],
+    senders: Mapping[str, set[str]],
+) -> Links:
+    """What the chats say of each other: the LIDs the map joined, those it did not (hidden), and
+    the other IDs each chat records, which are that chat's number unless they spell one or are a
+    chat of their own."""
+    numbers = dict(joined)
     for chat, others in senders.items():
         number = numbers.get(chat) or spelled_number(chat)
         if number is not None:
-            # An ID the chat records beside its own is that chat's number, unless it spells one
-            # or is a chat of its own.
-            for other in others - chats:
-                if spelled_number(other) is None:
-                    numbers[other] = number
-    links = Links(numbers, {chat: frozenset(others) for chat, others in senders.items()}, hidden)
-    note = _note_of(len(chat_lids), len(chat_lids) - len(hidden), joined.problem, len(other_chats))
-    return SourceRead(CHANNEL, events, time.monotonic() - started, known, links=links, note=note)
+            numbers.update({o: number for o in others - chats if spelled_number(o) is None})
+    return Links(
+        numbers,
+        {chat: frozenset(others) for chat, others in senders.items()},
+        {lid: HIDDEN_LID for lid in chat_lids if lid not in joined},
+    )
 
 
 def _note_of(lids: int, joined: int, problem: str | None, other_chats: int) -> str | None:

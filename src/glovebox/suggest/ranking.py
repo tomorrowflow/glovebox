@@ -125,7 +125,9 @@ def rank(
         recorded = {event.identity for event in own}
         for identity in list(recorded):
             recorded |= links.same_chat.get(identity, frozenset()) - chats - links.ambiguous
-        chat_ids = sorted(recorded - person.matching - set(unavailable))
+        # An ID that spells a number another person has is theirs, not this person's.
+        elsewhere = {i for i in recorded if owner.get(links.number_of(i) or "", place) != place}
+        chat_ids = sorted(recorded - person.matching - set(unavailable) - elsewhere)
         ranked.append(Ranked(person, standing_of(own, now), tuple(chat_ids)))
     ranked.sort(key=lambda entry: (-entry.score, entry.person.label))
     return ranked, unowned

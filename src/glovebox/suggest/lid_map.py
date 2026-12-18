@@ -9,7 +9,8 @@ The file holds the session keys, so the exception is narrow in four ways:
 - SQLite opens it as a URI with `mode=ro&immutable=1`: it is never created, and SQLite writes no
   journal, no WAL and no shared-memory file, whatever the bridge is doing. A mapping that the live
   bridge wrote a moment ago and has not yet checkpointed is then not seen, and its LID stays
-  unresolved;
+  unresolved. SQLite leaves the result undefined if the file changes while it is open, so a read
+  during which the file's size or modification time changed joins nothing;
 - the connection is `query_only` and its authorizer allows `SELECT` and a read of the two columns
   `lid` and `pn` of the map and of nothing else, so the session itself cannot be read through it;
 - no whatsmeow or wacli client is started: the file is a SQLite file and is read as one.
@@ -41,6 +42,7 @@ LIDS_PER_QUERY = 200  # each is asked in two spellings, so 400 of SQLite's varia
 NOT_FOUND = "session.db not found beside wacli.db"
 UNREADABLE = "session.db could not be read"
 NOT_A_MAP = "session.db holds no LID map in the expected form"
+CHANGED = "session.db changed while it was read"
 
 
 @dataclass(frozen=True)
@@ -61,7 +63,8 @@ def authorize(action: int, first: str | None, second: str | None, *_: str | None
 def read_lid_map(session: Path, lids: Collection[str]) -> LidMap:
     """The numbers of the LIDs `lids` (identities, `<lid>@lid`) that the map at `session` holds."""
     try:
-        if not stat.S_ISREG(os.stat(session).st_mode):
+        before = os.stat(session)
+        if not stat.S_ISREG(before.st_mode):
             return LidMap({}, UNREADABLE)
     except FileNotFoundError:
         return LidMap({}, NOT_FOUND)
@@ -87,6 +90,14 @@ def read_lid_map(session: Path, lids: Collection[str]) -> LidMap:
         return LidMap({}, NOT_A_MAP if form else UNREADABLE)
     except sqlite3.Error:
         return LidMap({}, UNREADABLE)
+    # `immutable=1` is undefined if the file changes while it is open, so a read that a
+    # checkpoint of the live bridge could have torn is no read.
+    try:
+        after = os.stat(session)
+    except OSError:
+        return LidMap({}, UNREADABLE)
+    if (after.st_mtime_ns, after.st_size) != (before.st_mtime_ns, before.st_size):
+        return LidMap({}, CHANGED)
     # A LID that is two numbers is no join at all.
     return LidMap({lid: next(iter(numbers)) for lid, numbers in found.items() if len(numbers) == 1})
 
