@@ -8,8 +8,9 @@ narrowed in four ways:
   `encryptedKey` (Chromium's macOS scheme, `database_key`), and lives in this process's memory
   only: the tools get it on stdin, never in an argument, the environment or a file;
 - the database is read as a copy in a fresh `0700` folder, removed in a `finally`;
-- the `sqlcipher` command line is asked, after a schema check, for the chat, direction and time of
-  each one-to-one message, and for no other column: `body` and `json` are never named;
+- the `sqlcipher` command line is asked, after a schema check, for the chat, its number and
+  `serviceId`, the direction and the time of each one-to-one message, and for no other column:
+  `body` and `json` are never named;
 - a schema that is not the expected one fails closed: the source fails, and the run goes on
   without it, like any source that cannot be read.
 """

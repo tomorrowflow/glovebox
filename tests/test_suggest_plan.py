@@ -204,6 +204,21 @@ def test_a_lid_that_nothing_joins_is_marked_as_a_number_that_is_hidden(world: Wo
     ]
 
 
+def test_an_id_with_a_terminal_escape_in_it_is_never_listed_or_printed(world: World) -> None:
+    hostile = "98\x1b[2J‮765@lid"
+    for age in (0, 1, 2):
+        world.wacli.message(hostile, age=age, sent=True)
+    world.wacli.message(BOB_JID, age=0, sent=True, sender="1\x1b]0;x\x07@s.whatsapp.net")
+    world.wacli.message(BOB_JID, age=1, sent=False)
+
+    _, output = suggest(world, world.contacts())
+
+    assert "\x1b" not in output and "‮" not in output and "\x07" not in output
+    assert "1 chat under another kind of ID skipped" in output
+    assert section(output)[1].startswith(f" u1  whatsapp {BOB_JID}")
+    assert len([line for line in section(output) if line.startswith(" u")]) == 1
+
+
 def test_a_signal_chat_that_hides_its_number_is_listed_under_its_service_id(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
