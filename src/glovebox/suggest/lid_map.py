@@ -17,8 +17,8 @@ The file holds the session keys, so the exception is narrow in four ways:
 
 Anything unsafe or unavailable (no file, a file that is not a database, a map that is not in the
 expected form, a LID with two numbers, a value that is no number) joins nothing: the chat stays an
-unresolved LID candidate. The table and column names are from memory of whatsmeow's store and not
-checked against a real file, so a different shape fails closed.
+unresolved LID candidate. The table and column names match the schema of a live file (reported by
+the operator, 2026-12-18), and a different shape fails closed.
 """
 
 import os

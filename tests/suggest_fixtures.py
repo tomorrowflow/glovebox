@@ -36,17 +36,28 @@ create table messages (
     sender_name text, ts integer not null, from_me integer not null, text text,
     display_text text, media_type text, media_caption text, filename text, mime_type text
 );
+create table contacts (
+    jid text primary key, phone text, push_name text, full_name text, first_name text,
+    business_name text, system_name text, updated_at integer not null
+);
 """
+# `contacts` is the pinned wacli v0.26.1 DDL (`docs/whatsapp.md`, "The names the stores hold"); the
+# live `session.db` tables below are as the operator reported their schema.
 SESSION_SCHEMA = """
-create table whatsmeow_device (jid text, noise_key text, identity_key text);
+create table whatsmeow_device (jid text primary key, noise_key text, identity_key text);
 create table whatsmeow_contacts (
-    our_jid text, their_jid text, first_name text, full_name text, push_name text
+    our_jid text, their_jid text, first_name text, full_name text, push_name text,
+    business_name text, redacted_phone text,
+    primary key (our_jid, their_jid),
+    foreign key (our_jid) references whatsmeow_device(jid) on delete cascade on update cascade
 );
 create table whatsmeow_lid_map (lid text primary key, pn text unique not null);
 """
 # What the readers must never select.
 CHAT_CONTENT_COLUMNS = ("text", "attributedBody")
 WACLI_CONTENT_COLUMNS = ("text", "display_text", "media_caption", "sender_name", "chat_name")
+# The names a contact has in `wacli.db`: no reader selects one yet (GLB-2.03).
+WACLI_NAME_COLUMNS = ("push_name", "full_name", "first_name", "business_name", "system_name")
 
 
 def at_age(days: int) -> datetime:
@@ -148,17 +159,32 @@ class Wacli:
                 ),
             )
 
+    def contact(self, jid: str, **names: str) -> None:
+        """A row of `contacts` for `jid`. Every name column holds the sentinel unless `names`
+        gives it (`push_name="Ella P"`), so that a test can tell a reader that selects one."""
+        row = {column: names.pop(column, SENTINEL) for column in WACLI_NAME_COLUMNS}
+        assert not names, f"not name columns of contacts: {sorted(names)}"
+        with self._open() as database:
+            database.execute(
+                f"insert into contacts (jid, phone, {', '.join(row)}, updated_at)"
+                f" values (?, ?, {', '.join('?' * len(row))}, ?)",
+                (jid, jid.split("@")[0], *row.values(), int(NOW_AT.timestamp())),
+            )
+
     def without_content_columns(self) -> None:
+        """Drop every column a message's text lives in, and the table of names: a query that
+        names one fails."""
         with self._open() as database:
             for column in WACLI_CONTENT_COLUMNS:
                 database.execute(f"alter table messages drop column {column}")
+            database.execute("drop table contacts")
 
 
 class Session:
     """A whatsmeow `session.db`, with fictional content: the LID map the sidecar may read, and
     tables that hold the session itself, whose every column carries the sentinel, so that a test
-    can prove none of them is ever read. The table and column names are from memory of
-    whatsmeow's store (`GLB-2.00`), not checked against a real file."""
+    can prove none of them is ever read. The tables are as the operator reported the schema of a
+    live file (`docs/whatsapp.md`, "The names the stores hold")."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -166,7 +192,7 @@ class Session:
             database.executescript(SESSION_SCHEMA)
             database.execute("insert into whatsmeow_device values (?, ?, ?)", (SENTINEL,) * 3)
             database.execute(
-                "insert into whatsmeow_contacts values (?, ?, ?, ?, ?)", (SENTINEL,) * 5
+                "insert into whatsmeow_contacts values (?, ?, ?, ?, ?, ?, ?)", (SENTINEL,) * 7
             )
 
     def _open(self) -> sqlite3.Connection:
