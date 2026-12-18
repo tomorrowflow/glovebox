@@ -134,12 +134,14 @@ WhatsApp may record a chat under a LID (`98765432101234@lid`) instead of the num
 
 **Who wrote each Signal field.** As on the WhatsApp side, the authorship is the reading the operator relayed, **not confirmed against the Signal sources**, and a field that proves to be something else moves toward "contact-chosen" or "never read", never the other way without the operator.
 
-| Field | What it holds | Authorship | Use by a later reader |
+| Field | What it holds | Authorship | Shown beside the name |
 |---|---|---|---|
-| `name` (column, and a key of `json`) | the contact's name from the phone's contacts, synced by Signal | the operator's own | a suggestion, one contact at a time |
-| `systemGivenName`, `systemFamilyName`, `systemNickname` (only in `json`) | the parts of the phone's contact card | the operator's own | the same |
-| `nicknameGivenName`, `nicknameFamilyName` (only in `json`) | the operator's own nickname for the contact, set inside Signal | the operator's own | the same |
-| `profileName`, `profileFamilyName`, `profileFullName` (columns; `profileName` and `profileFamilyName` are also keys of `json`) | the name the contact set in their Signal profile | contact-chosen | a hint; the operator types the label |
+| `name` (column, and a key of `json`) | the contact's name from the phone's contacts, synced by Signal | the operator's own | `your phone's contacts` |
+| `systemGivenName`, `systemFamilyName`, `systemNickname` (only in `json`) | the parts of the phone's contact card | the operator's own | `your phone's contacts` |
+| `nicknameGivenName`, `nicknameFamilyName` (only in `json`) | the operator's own nickname for the contact, set inside Signal | the operator's own | `your phone's contacts` |
+| `profileName`, `profileFamilyName`, `profileFullName` (columns; `profileName` and `profileFamilyName` are also keys of `json`) | the name the contact set in their Signal profile | contact-chosen | `chosen by the contact` |
+
+Authorship says whose words a name is and is shown beside it; the operator's own is a name the operator or their phone wrote, the contact's is attacker-writable text that the label rule does not make safe. It does not decide how a name is accepted. **How a name is accepted** is the operator's decision of 2026-12-18 (`docs/prd/label-suggestions-unmatched.md`, "What is decided", item 2), the same for every field here, for WhatsApp's too (`docs/whatsapp.md`, "The names the stores hold"): a later reader checks the name against the label rule first and shows only one that passes; it never writes a name automatically, in bulk or through `--yes`; a name becomes a label only when the operator explicitly confirms that one contact, and what is stored is then an operator label. How the confirmation is given is for the ticket that reads names; this survey fixes none, and reads no name.
 
 The nickname and the system parts are not columns, so a query that names columns cannot reach them. A reader could take one key out of `json` in SQL (`json_extract(json, '$.nicknameGivenName')`), so that only that value comes back and the rest of the column is not read into the program, but whether that fits the rule "name exactly these columns" is for the ticket that reads names to decide, with the operator. Until then only `name` and the three profile columns are plain columns. The source's schema check (above) still requires only the event columns, so a Signal Desktop that lacks a name column still gives its events.
 

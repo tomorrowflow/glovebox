@@ -78,17 +78,19 @@ CREATE TABLE IF NOT EXISTS contacts (
 );
 ```
 
-**Who wrote each column.** Authorship decides what a reader may do with a name (the two classes of the spec: the operator's phone contacts, accepted one contact at a time, and a name the contact chose, which is attacker-writable and is only ever retyped). The column is the operator's reading of wacli and whatsmeow; the session that wrote this could not read those sources, so it is **not confirmed against them**, and a column that turns out to be something else moves to "contact-chosen" or "never read", never the other way without the operator.
+**Who wrote each column.** Authorship says whose words a name is, and a later reader shows it beside the name: the operator's own (the phone's address book), or the contact's (attacker-writable text, which the label rule does not make safe). It does not decide how a name is accepted: that is one rule for both, below. The column is the operator's reading of wacli and whatsmeow; the session that wrote this could not read those sources, so it is **not confirmed against them**, and a column that turns out to be something else moves to "contact-chosen" or "never read", never the other way without the operator.
 
-| Column | What it holds | Authorship | Use by a later reader |
+| Column | What it holds | Authorship | Shown beside the name |
 |---|---|---|---|
 | `jid` | the contact's ID, the key | not a name | none |
 | `phone` | a number wacli holds for the ID; its spelling is not verified | not a name | none |
-| `full_name`, `first_name` | the name in the phone's address book, synced to linked devices through app state | the operator's own | a suggestion, one contact at a time |
-| `push_name` | the name the contact set in their WhatsApp profile | contact-chosen | a hint; the operator types the label |
-| `business_name` | the name a WhatsApp business set for itself | contact-chosen | a hint; the operator types the label |
+| `full_name`, `first_name` | the name in the phone's address book, synced to linked devices through app state | the operator's own | `your phone's contacts` |
+| `push_name` | the name the contact set in their WhatsApp profile | contact-chosen | `chosen by the contact` |
+| `business_name` | the name a WhatsApp business set for itself | contact-chosen | `chosen by the contact` |
 | `system_name` | not established | **unknown** | never read |
 | `updated_at` | when the row was written | not a name | none |
+
+**How a name is accepted** is the operator's decision of 2026-12-18 (`docs/prd/label-suggestions-unmatched.md`, "What is decided", item 2), the same for every column above and no matter who wrote it. A later reader checks the name against the label rule first and shows only one that passes. It never writes a name automatically, in bulk or through `--yes`. A name becomes a label only when the operator explicitly confirms that one contact, and what is stored is then an operator label. How the confirmation is given is for the ticket that reads names; this survey fixes none, and reads no name.
 
 `messages.chat_name`, `messages.sender_name` and `chats.name` are not in this table on purpose: they are wacli's rendered names, a contact name where it has one and otherwise a push name, so the author of one cannot be told, and they stay never read.
 
