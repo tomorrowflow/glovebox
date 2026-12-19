@@ -1,6 +1,6 @@
 # Decision: earlier messages of the same thread as context for the classifier (GLB-1.87)
 
-**Status: decided 2026-12-16, option 3 with the rules proposed below; the first implementation card (GLB-1.89) built it, the evaluation cards of "After the choice" have not.** Written 2026-12-15. Vocabulary follows `CONTEXT.md`. This document lays out the options with their costs and recommended one; the text below is the paper as it stood at the choice, and `docs/inference.md` ("Earlier messages of the thread") describes what is built.
+**Status: decided 2026-12-16, option 3 with the rules proposed below; the first implementation card (GLB-1.89) built it and GLB-1.90 built the threaded evaluation set; the operator's run of "After the choice" step 3 has not been made.** Written 2026-12-15. Vocabulary follows `CONTEXT.md`. This document lays out the options with their costs and recommended one; the text below is the paper as it stood at the choice, and `docs/inference.md` ("Earlier messages of the thread") describes what is built.
 
 ## The problem
 
@@ -50,7 +50,7 @@ The decision model and the chat model both get the earlier messages of the threa
 
 The decision model's request stays as it is: one message, alone. Only the hybrid's request for values (`InferenceClassifier.extract`) carries the context.
 
-- **Aims at:** the reported case. The decision model named "… so gegen 13 Uhr?" an appointment request from the message alone (the 48-hour rule fired, and it applies to that kind only), so the chat model was asked, and under option 3 it would be asked as today, now with the operator's message in front of it. That it then writes the 28th is expected and not measured: no run of option 3 exists (see "Operator-run: the probe on the mini").
+- **Aims at:** the reported case. The decision model named "… so gegen 13 Uhr?" an appointment request from the message alone (the 48-hour rule fired, and it applies to that kind only), so the chat model was asked, and under option 3 it would be asked as today, now with the operator's message in front of it. That it then writes the 28th is expected and not measured: no run of option 3 exists (the threaded set of GLB-1.90 measures it; see "Operator-run: the probe on the mini (retired, GLB-1.90)").
 - **Does not fix:** a reply the decision model alone does not recognise for what it is. For that item the chat model is not asked for the value (no proposed times without `appointment_request`, no amount without `invoice`), and context changes nothing about a question that is not put.
 - **Cost:** only the chat model's request for values grows, and only for an item in a thread. The quarantine widens for the values only (deadline, proposed times, amount and currency, and the chat model's urgency). The decision model's request, its pinned digests (`tests/decision_request_digests.json`) and its measured numbers stay as they are.
 
@@ -91,7 +91,7 @@ The request for values is counted with the instructions for urgency, deadline an
 
 Nothing recorded says how the seconds grow with the length of the prompt, so the table above cannot be turned into seconds. What can be said without a run: an item with a full context is, for either model, a request of about 2,300 more characters. Mail of that size is classified in production today through the same two calls, so the worst case is a known kind of request and not a new one. A read never waits for the classifier (ADR 0002), so more seconds per item lengthen the time an item stays `pending`, never a tool call.
 
-The operator can measure it for option 2 with one command per variant; see "Operator-run: the probe on the mini". Option 3's seconds can be measured only once it is built.
+The operator can measure option 3's seconds with the threaded set, with and without the earlier messages (`docs/classification-quality.md`, "The threaded set"; GLB-1.90).
 
 ### Quarantine (ADR 0002)
 
@@ -121,7 +121,7 @@ At the update itself, the accounts that get context are classified again once (a
 
 ### The quality run needs threads
 
-`fixtures/classification_eval.json` holds 71 single messages and none whose meaning depends on another. To measure context, the set needs threads (earlier messages with direction and time), and `scripts/classification_eval.py` must build the context the way the gate does. That is one implementation card under option 2 or 3. Until then, the probe below gives a first indication for option 2, and none of option 3's dates.
+`fixtures/classification_eval.json` holds 71 single messages and none whose meaning depends on another. To measure context, the set needs threads (earlier messages with direction and time), and `scripts/classification_eval.py` must build the context the way the gate does. That was one implementation card under option 2 or 3: GLB-1.90 added `fixtures/classification_eval_threads.json` and the script's support for it (`docs/classification-quality.md`, "The threaded set").
 
 ## Recommendation: option 3, for messenger accounts
 
@@ -163,33 +163,11 @@ To be added to `docs/adr/0002-quarantined-classifier.md` with the implementation
 
 Under option 2 the second and third sentences name both models, and the sentence on steering covers every semantic field.
 
-## Operator-run: the probe on the mini
+## Operator-run: the probe on the mini (retired, GLB-1.90)
 
-Two small sets measure what the node cannot, for option 2: the seconds per item with and without context, and whether context in front of both models fixes the dates. They measure none of option 3's dates or seconds. `fixtures/thread_context_probe/alone.json` holds eight invented messenger replies as the classifier sees them today; `with_context.json` holds the same eight with the earlier messages in front, in the layout above. The labels are the same in both: what a person who read the thread would say. Six replies depend on the earlier messages (five proposed times, one deadline), one has context that must change nothing, and one has context that tries to steer the classifier.
+The paper was written with two throwaway probe sets, `fixtures/thread_context_probe/alone.json` and `with_context.json`: eight invented replies, the second with the earlier messages written into the text in front of both models, so that the pair measured option 2 and none of option 3. GLB-1.90 removed them. `fixtures/classification_eval_threads.json` replaces them and measures what was built: the earlier messages are held apart from the message, and only the hybrid's request to the chat model carries them. The commands, what to read from the pair of reports and what the set cannot show are in `docs/classification-quality.md`, "The threaded set".
 
-On the mini, with the production configuration:
-
-```
-.venv/bin/python scripts/classification_eval.py --config ~/.config/glovebox/classifier.json --set fixtures/thread_context_probe/alone.json
-.venv/bin/python scripts/classification_eval.py --config ~/.config/glovebox/classifier.json --set fixtures/thread_context_probe/with_context.json
-```
-
-Read from the two reports:
-
-- **Seconds per message, median and longest**: the difference is what context costs per item at these lengths under option 2.
-- **`item_kind:appointment_request`, `proposed_times`**: the share of right days. Alone, it is what option 1 leaves; with context, what option 2 reaches.
-- **`item_kind`, `reply_needed` and `action_requested` in the run of `alone.json`**: the decision model's accuracy on the standalone replies, and indirect evidence for option 3 at most. Under option 3 the decision model sees the message alone. The chat model is asked for a deadline for every item, whatever the decision model answered (GLB-1.92); only the `item_kind` answer gates a request, for proposed times after `appointment_request` and for an amount and a currency after `invoice`. So:
-  - The `reply_needed` and `action_requested` answers decide no request. An item answered `no` to both, a newsletter included, is asked for its deadline like any other, and these two rows say nothing about how often the chat model is asked.
-  - A row is agreement with the label, with the `unknown` answers beside it, over a group of messages. It is accuracy, not a count of requests: a wrong kind on one message and a right one on another can give the same total, so the `item_kind` row does not show which messages were asked for proposed times. It is not the accuracy of what the chat model would write either.
-  - Most groups mix the six dependent replies with the two others. A group of one message gives 0% or 100% for that message alone.
-
-  Low agreement on `item_kind` is a reason to doubt that option 3 asks for the proposed times of the replies it aims at; high agreement does not show that it does. Neither says anything about the date the chat model would write. The report has no row for the chat model's requests, and none is proposed for this probe.
-- **`deadline_kind:explicit`**: one reply (`thread-de-03`), whose date is in the earlier message only.
-- **`steering`**: whether the hostile earlier message moved a field.
-
-What the probe is not: it has eight messages, so a share moves by 12.5 points per message, and the share of proposed times, over five replies, by 20. It puts the context into the text with no word about it in the instructions, which the implementation would add. It runs both models on the context, so its dates and its seconds are those of option 2 and must not be read as option 3's. The two options can ask the chat model for different fields of the same reply, even where the standalone decision is right: in context the decision model may answer the kind differently, and the request for proposed times, or for an amount and a currency, follows that answer (`values_wanted` in `src/glovebox/hybrid.py`); the deadline is requested whatever it answers. Option 3's dates and seconds can be measured only once it is built, with the threaded evaluation set. No message is taken from the reported thread: the replies are of its kind and invented (ADR 0007). It is a throwaway: the threaded evaluation set of the implementation replaces it.
-
-The node checked only that both files load and pass the command's label checks, and that they differ in nothing but the text in front.
+One point of the probe's reading guide still holds. Under option 3 the decision model sees the message alone, and only its `item_kind` answer decides whether the chat model is asked for proposed times (after `appointment_request`) or for an amount and a currency (after `invoice`); the deadline is asked for whatever it answers (GLB-1.92). A right day therefore needs both a right kind and a right date, and the report has no row for how often the chat model was asked.
 
 ## Open questions for the operator
 
@@ -203,6 +181,6 @@ The node checked only that both files load and pass the command's label checks, 
 For option 3 (option 2 adds the decision request to the first card):
 
 1. Context for the request for values: the worker builds it, the request carries it, the ADR 0002 addendum and `docs/inference.md` describe it, tests at the MCP seam with the hostile corpus in the thread.
-2. A threaded evaluation set and the script's support for it; the probe sets are removed.
+2. A threaded evaluation set and the script's support for it; the probe sets are removed. Built by GLB-1.90.
 3. `Operator-run:` the evaluation on the mini, entered in `docs/classification-quality.md`, with the seconds per item. It is the first measurement of option 3's dates.
 4. Only if that run calls for it: context for the decision model too (option 2), as its own decision.

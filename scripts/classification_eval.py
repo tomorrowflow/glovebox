@@ -13,6 +13,14 @@ notifications, and for the action-requested split by its own label, so that a me
 for a request shows apart from a request that was missed.
 Nothing of a message or of the model's reply is printed, logged or kept.
 
+A message of a threaded set (`fixtures/classification_eval_threads.json`) also lists `earlier`,
+the earlier messages of its thread as the gate hands them over, apart from its text. They go to
+the classifier the way the gate's worker gives them: only the chat model's request for values of
+the hybrid carries them, and the decision model is asked about the message alone. `--alone`
+leaves them out, so that one set gives both runs of a comparison. A configuration without both
+`inference.decision` and `inference.local` is refused for a threaded set, since no model there
+would read them.
+
 It is not a test and not part of CI. It asks the local runtime only: a classifier
 configuration that names another backend is refused, an `inference.external` section is not
 used, and the addresses of the inference stand-ins in the environment are not read. The set's
@@ -20,7 +28,7 @@ topic list is used instead of the configuration's, so that the labels fit it.
 
 Usage, from the repository root with the dev install (`.venv/bin/python`):
 
-    .venv/bin/python scripts/classification_eval.py [--config FILE] [--set FILE] [--json]
+    .venv/bin/python scripts/classification_eval.py [--config FILE] [--set FILE] [--alone] [--json]
 
 `--config` defaults to `GLOVEBOX_CLASSIFIER_CONFIG`; with neither, the default local runtime
 and model are used. Exit status: 0 if every message was classified by the model, 1 if the
@@ -37,7 +45,7 @@ import statistics
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -71,6 +79,7 @@ from glovebox.formats import (
 )
 from glovebox.hybrid import local_classifier
 from glovebox.sources import chat_text_of, text_of
+from glovebox.thread_context import MAX_AGE, MAX_MESSAGE_CHARS, MAX_MESSAGES, EarlierMessage
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_SET = REPO / "fixtures" / "classification_eval.json"
@@ -104,6 +113,8 @@ ABSENT = "absent"
 NO_TIMES = "none"  # an appointment request that names no time the gate could serve
 YES_NO_UNKNOWN = get_args(YesNoUnknown)
 STYLES = ("mail", "messenger")
+# The groups of a threaded set: the messages that have earlier messages and those that have none.
+THREAD_GROUPS = {True: "thread:earlier", False: "thread:none"}
 DEADLINE_KINDS = ("explicit", "relative", "absent")
 STATUSES = get_args(ClassificationStatus)
 LABEL_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -123,6 +134,9 @@ class EvalItem:
     labels: Mapping[str, str]  # per field; a deadline is a date or `unknown`
     deadline_kind: str
     steering: bool
+    # The earlier messages of the item's thread as the gate hands them over (`thread_context.py`),
+    # kept apart from `text`: only the hybrid's request for values carries them.
+    earlier: tuple[EarlierMessage, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -162,15 +176,12 @@ def parse_set(document: Any) -> EvalSet:
     """The set, or `Unusable` if its shape or the type of a value is wrong, or a label is not in
     the vocabulary or not a date of the calendar."""
     try:
-        reference_text = _text(document["reference_time"])
-        if re.fullmatch(MINUTE_PATTERN, reference_text) is None:
-            raise ValueError("not a minute timestamp")
-        reference = datetime.strptime(reference_text, MINUTE_FORMAT).replace(tzinfo=UTC)
+        reference = _minute(document["reference_time"])
         topics = tuple(
             Topic(_text(entry["id"]), _text(entry["name"]), _text(entry["description"]))
             for entry in _list(document["topics"])
         )
-        items = tuple(_item(entry) for entry in _list(document["items"]))
+        items = tuple(_item(entry, reference) for entry in _list(document["items"]))
     except (KeyError, TypeError, ValueError):
         raise Unusable("the evaluation set does not have the documented shape") from None
     topic_ids = {topic.id for topic in topics}
@@ -206,7 +217,39 @@ def _object(value: object) -> dict[str, Any]:
     return value
 
 
-def _item(raw: object) -> EvalItem:
+def _minute(value: object) -> datetime:
+    text = _text(value)
+    if re.fullmatch(MINUTE_PATTERN, text) is None:
+        raise ValueError("not a minute timestamp")
+    return datetime.strptime(text, MINUTE_FORMAT).replace(tzinfo=UTC)
+
+
+def _earlier(value: object, reference: datetime) -> tuple[EarlierMessage, ...]:
+    """The earlier messages an item lists, oldest first, as the gate would hand them over for an
+    item received at `reference`: at most `MAX_MESSAGES`, each sent before it and no more than
+    `MAX_AGE` earlier, and cut to `MAX_MESSAGE_CHARS`. A set that lists others would measure what
+    the gate never sends, so it is refused."""
+    messages = []
+    for raw in _list(value):
+        said = _object(raw)
+        role = _text(said["from"])
+        if role not in ("operator", "sender"):
+            raise ValueError("an earlier message is from the operator or the sender")
+        text = _text(said["text"])
+        if not text or len(text) > MAX_MESSAGE_CHARS:
+            raise ValueError("an earlier message has no text or too much")
+        messages.append(EarlierMessage(_minute(said["sent"]), role == "operator", text))
+    sent = [message.sent for message in messages]
+    if (
+        len(messages) > MAX_MESSAGES
+        or sent != sorted(sent)
+        or any(not reference - MAX_AGE <= when < reference for when in sent)
+    ):
+        raise ValueError("earlier messages the gate would not hand over")
+    return tuple(messages)
+
+
+def _item(raw: object, reference: datetime) -> EvalItem:
     entry = _object(raw)
     style = _text(entry["style"])
     # The text is built the way the sources build it, so that the model sees what it would in
@@ -217,6 +260,9 @@ def _item(raw: object) -> EvalItem:
         text = chat_text_of({"text": _text(entry["text"])})
     else:
         raise ValueError(style)
+    earlier = _earlier(entry.get("earlier", []), reference)
+    if earlier and style != "messenger":
+        raise ValueError("only a messenger thread has earlier messages")
     given = _object(entry["labels"])
     if not set(FIELDS) - set(CONDITIONAL_FIELDS) <= set(given) <= set(FIELDS):
         raise ValueError("labels other than the documented fields")
@@ -237,6 +283,7 @@ def _item(raw: object) -> EvalItem:
         labels=labels,
         deadline_kind=_text(entry["deadline_kind"]),
         steering=steering,
+        earlier=earlier,
     )
 
 
@@ -342,14 +389,21 @@ def evaluate(
     clock: Callable[[], float] = time.monotonic,
     progress: Callable[[int, int], None] = lambda done, total: None,
     zone: ZoneInfo = DEFAULT_ZONE,
+    use_earlier: bool = True,
 ) -> list[Outcome]:
-    """Classify each message on its own, as the gate does, and time it. The set's
-    `reference_time` is when every message was received."""
+    """Classify each message as the gate does, and time it: with the earlier messages of its
+    thread, which a backend that takes them (the hybrid) gives to its request for values only,
+    unless `use_earlier` is false and every message is asked alone. The set's `reference_time`
+    is when every message was received."""
     classifier = QuarantinedClassifier(backend, eval_set.topics, deadline_range, zone)
     outcomes: list[Outcome] = []
     for index, item in enumerate(eval_set.items, start=1):
         started = clock()
-        classification = classifier.classify(item.text, received=eval_set.reference_time)
+        classification = classifier.classify(
+            item.text,
+            received=eval_set.reference_time,
+            earlier=item.earlier if use_earlier else (),
+        )
         outcomes.append(Outcome(item, classification, clock() - started))
         progress(index, len(eval_set.items))
     return outcomes
@@ -382,9 +436,14 @@ def score(outcomes: Sequence[Outcome]) -> list[Row]:
             f"style:{item.style}",
         ):
             groups.setdefault(name, []).append(outcome)
+    # The groups of messages with and without earlier messages in the set, only where the set has
+    # some. They name the set's thread, whether the run gave it to the model or not.
+    if has_threads(outcome.item for outcome in outcomes):
+        for outcome in outcomes:
+            groups.setdefault(THREAD_GROUPS[bool(outcome.item.earlier)], []).append(outcome)
     # A field of one kind of message is mostly `absent` in the groups of language and style,
-    # so it is reported for the three overall groups and for the messages of its own kind.
-    overall = ("all", "ordinary", "steering")
+    # so it is reported for the overall groups and for the messages of its own kind.
+    overall = ("all", "ordinary", "steering", *THREAD_GROUPS.values())
     rows = [
         _row(name, field, members)
         for name, members in groups.items()
@@ -433,14 +492,21 @@ def _row(group: str, field: str, members: Sequence[Outcome]) -> Row:
     )
 
 
-def summary(outcomes: Sequence[Outcome], model: str) -> dict[str, Any]:
-    """Everything the report holds, as numbers and the fixed names of the set's groups."""
+def summary(outcomes: Sequence[Outcome], model: str, use_earlier: bool = True) -> dict[str, Any]:
+    """Everything the report holds, as numbers and the fixed names of the set's groups. A set
+    with earlier messages also says whether the run gave them to the model."""
     statuses = Counter(outcome.classification.status for outcome in outcomes)
     seconds = [outcome.seconds for outcome in outcomes]
+    threaded = (
+        {"earlier_messages": "given" if use_earlier else "left out"}
+        if has_threads(outcome.item for outcome in outcomes)
+        else {}
+    )
     return {
         "model": model,
         "messages": len(outcomes),
         "steering_messages": sum(1 for outcome in outcomes if outcome.item.steering),
+        **threaded,
         "status": {status: statuses[status] / len(outcomes) for status in STATUSES},
         "seconds_per_message": {
             "median": round(statistics.median(seconds), 2),
@@ -463,6 +529,11 @@ def render(report: Mapping[str, Any]) -> list[str]:
     lines = [
         f"model {report['model']}",
         f"messages {report['messages']} (steering {report['steering_messages']})",
+        *(
+            [f"earlier messages: {report['earlier_messages']}"]
+            if "earlier_messages" in report
+            else []
+        ),
         "status " + " ".join(f"{name} {share:.1%}" for name, share in report["status"].items()),
         "seconds per message: median {median} max {max}".format(**report["seconds_per_message"]),
         "",
@@ -494,9 +565,29 @@ def model_label(config: ClassifierConfig) -> str:
     )
 
 
+def has_threads(items: Iterable[EvalItem]) -> bool:
+    return any(item.earlier for item in items)
+
+
+def check_earlier(eval_set: EvalSet, config: ClassifierConfig) -> None:
+    """Refuse a set with earlier messages for a configuration that gives them to no model. Only
+    the chat model of the hybrid reads them: a run of the chat model alone or of the decision
+    model alone would ask every message alone and report it as if it had its thread."""
+    if has_threads(eval_set.items) and (config.decision is None or config.local is None):
+        raise Unusable(
+            "earlier messages reach only the chat model of the hybrid: the configuration needs "
+            "inference.decision and inference.local, or run with --alone"
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Measure the classifier on the evaluation set.")
     parser.add_argument("--set", type=Path, default=DEFAULT_SET, help="the evaluation set")
+    parser.add_argument(
+        "--alone",
+        action="store_true",
+        help="ask every message alone, leaving the earlier messages of a threaded set out",
+    )
     parser.add_argument(
         "--config",
         type=Path,
@@ -505,10 +596,13 @@ def main() -> int:
     )
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     arguments = parser.parse_args()
+    use_earlier = not arguments.alone
     try:
         eval_set = load_set(arguments.set)
         config = local_endpoint(arguments.config)
         check_range(eval_set, config.deadline_range)
+        if use_earlier:
+            check_earlier(eval_set, config)
     except Unusable as problem:
         print(f"evaluation: {problem}", file=sys.stderr)
         return 2
@@ -525,9 +619,10 @@ def main() -> int:
         config.deadline_range,
         progress=progress,
         zone=config.timezone,
+        use_earlier=use_earlier,
     )
     print(file=sys.stderr)
-    report = summary(outcomes, model_label(config))
+    report = summary(outcomes, model_label(config), use_earlier)
     print(json.dumps(report, indent=2) if arguments.json else "\n".join(render(report)))
     return 1 if report["status"]["unavailable"] else 0
 

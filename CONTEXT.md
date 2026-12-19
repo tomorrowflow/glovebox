@@ -79,7 +79,7 @@ One entry of the operator-configured topic list, crossing the gate as its topic 
 _Avoid_: Category, label, folder
 
 **Evaluation set**:
-The labelled, fictional messages of `fixtures/classification_eval.json` with which the operator measures how well the classifier fills the semantic fields (`docs/classification-quality.md`). A _label_ here is the expected value of one field of one message; it is the evaluation's own term and never a semantic field or a topic.
+The labelled, fictional messages of `fixtures/classification_eval.json` with which the operator measures how well the classifier fills the semantic fields (`docs/classification-quality.md`). The threaded set `fixtures/classification_eval_threads.json` is the same kind of set whose messages carry the earlier messages of their thread. A _label_ here is the expected value of one field of one message; it is the evaluation's own term and never a semantic field or a topic.
 _Avoid_: Test set, corpus (the hostile corpus is another thing: strings that test text isolation)
 
 **Unknown**:

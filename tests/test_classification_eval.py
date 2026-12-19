@@ -12,7 +12,7 @@ import json
 import re
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler
@@ -476,8 +476,9 @@ def perfect_reply(item: Any) -> str:
 
 
 @contextmanager
-def model(reply: Any) -> Iterator[tuple[str, list[str]]]:
-    """A runtime that answers each message with `reply(item)` and records what it was asked."""
+def model(reply: Any, by_text: Mapping[str, Any] = BY_TEXT) -> Iterator[tuple[str, list[str]]]:
+    """A runtime that answers each message with `reply(item)` and records what it was asked.
+    `by_text` finds the item a request is about by the user message it carries."""
     asked: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -485,7 +486,7 @@ def model(reply: Any) -> Iterator[tuple[str, list[str]]]:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             text = request["messages"][1]["content"]
             asked.append(text)
-            body = completion(reply(BY_TEXT[text]))
+            body = completion(reply(by_text[text]))
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -729,8 +730,8 @@ def test_a_classifier_that_cannot_answer_is_counted_as_unavailable() -> None:
 DECIDED_FIELDS = ("topic", "reply_needed", "action_requested", "item_kind", "urgency")
 
 
-def decided_by_label(state: str) -> dict[str, str]:
-    return {field: BY_TEXT[state].labels[field] for field in DECIDED_FIELDS}
+def decided_by_label(state: str, by_text: Mapping[str, Any] = BY_TEXT) -> dict[str, str]:
+    return {field: by_text[state].labels[field] for field in DECIDED_FIELDS}
 
 
 def write_decision_config(tmp_path: Path, decision_url: str, chat_url: str | None) -> Path:
