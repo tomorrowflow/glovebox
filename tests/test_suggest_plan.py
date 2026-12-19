@@ -1067,6 +1067,32 @@ def test_every_name_of_a_shared_number_is_shown_with_a_key_and_q_is_never_one(
     assert world.labels() == [f"{DAVE}\t{chosen}"]
 
 
+def test_a_person_with_a_labeled_phone_is_found_by_it_and_only_the_email_is_labeled(
+    world: World,
+) -> None:
+    world.messages.message("+4915550108", age=1, sent=True)
+    operator(world.db, "label", "add", "--contact", "+4915550108", "--label", "Fay")
+    contacts = world.contacts(
+        card("Fay Fox", emails=("fay@example.test",), numbers=("+4915550108",))
+    )
+
+    _, by_phone = suggest(world, contacts, find="5550108")
+    _, by_digits = suggest(world, contacts, find="+49 155 5010 8")
+    _, nobody = suggest(world, contacts, find="nobody")
+    status, asked = suggest(world, contacts, find="5550108", terminal=True, typed="y\n")
+
+    for output in (by_phone, by_digits):
+        assert section(output, SECTION)[1] == (
+            " c1  Fay Fox  1.00  1 contact days  imessage"
+            "  not eligible: 1 of 3 contact days, nothing received"
+        )
+    assert section(nobody, SECTION) == [f'{SECTION}, matching "nobody": none of 1']
+    assert status == 0
+    assert "c1 Fay Fox, 1 identity: label? [y = Fay Fox / " in asked
+    assert "wrote 1 label(s)\n" in asked
+    assert world.labels() == ["+4915550108\tFay", "fay@example.test\tFay Fox"]
+
+
 def test_q_stops_asking_on_a_line_with_many_names(world: World) -> None:
     converse(world.messages, DAVE, sent=[0, 1, 2], received=[3])
     contacts = world.contacts(*[card(f"Dave {n:02}", numbers=(DAVE,)) for n in range(18)])

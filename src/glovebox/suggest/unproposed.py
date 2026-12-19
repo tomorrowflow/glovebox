@@ -25,13 +25,16 @@ class Unproposed:
 
     prefix: ClassVar[str] = "c"  # the tag of its lines in the plan: `c1`
     label: str  # the card's name
-    identities: tuple[str, ...]  # what a label would be written under
+    identities: tuple[str, ...]  # what a label would be written under: no label yet
+    held: tuple[str, ...]  # every identity of the card, with or without a label: found by only
     standing: Standing
     reason: str  # why the person was not proposed, in the words of the plan
 
     def matches(self, text: str, country_code: str | None) -> bool:
-        """Whether `text` names the person: part of the name, of an identity or of its digits."""
-        return find.matches(text, country_code, [self.label, *self.identities], self.identities)
+        """Whether `text` names the person: part of the name, of an identity of the card (one
+        that already has a label too) or of its digits."""
+        every = {*self.held, *self.identities}
+        return find.matches(text, country_code, [self.label, *every], every)
 
 
 @dataclass(frozen=True)
@@ -77,7 +80,8 @@ def not_proposed(ranked: Sequence[Ranked], top: int) -> list[Unproposed]:
 
 
 def _unproposed(entry: Ranked, reason: str) -> Unproposed:
-    return Unproposed(entry.person.label, entry.identities, entry.standing, reason)
+    held = tuple(sorted(entry.person.matching))
+    return Unproposed(entry.person.label, entry.identities, held, entry.standing, reason)
 
 
 def find_shared(
