@@ -43,7 +43,7 @@ from glovebox.label_import import E164
 from glovebox.labels import sender_identity
 from glovebox.suggest.config import SourceConfig
 from glovebox.suggest.events import Event, Links, SourceRead, SuggestError
-from glovebox.suggest.names import Author, Held, Kind, held
+from glovebox.suggest.names import NAMES_NOT_AVAILABLE, Author, Held, Kind, held
 
 KIND = "signal_desktop"
 CHANNEL = "signal"
@@ -87,7 +87,6 @@ NAME_KINDS: dict[str, Kind] = {
     "profileFamilyName": PROFILE_NAME,
     "profileFullName": PROFILE_NAME,
 }
-NAMES_NOT_AVAILABLE = "names not available"
 # `PRAGMA key` may print a line of its own (`ok`); the rows follow this one.
 MARKER = "glovebox-rows"
 DIRECTIONS: dict[str, Literal["sent", "received"]] = {"incoming": "received", "outgoing": "sent"}

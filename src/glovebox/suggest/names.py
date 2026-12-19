@@ -20,6 +20,9 @@ from glovebox.formats import is_label
 from glovebox.labels import normalized_label
 
 
+NAMES_NOT_AVAILABLE = "names not available"  # on a source line: the store gave no names
+
+
 class Author(Enum):
     """Whose words a field holds, in the words the plan shows beside the name."""
 

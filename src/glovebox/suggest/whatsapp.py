@@ -29,7 +29,7 @@ from glovebox.suggest.events import (
     SourceRead,
     SuggestError,
 )
-from glovebox.suggest.names import Author, Held, Kind, held
+from glovebox.suggest.names import NAMES_NOT_AVAILABLE, Author, Held, Kind, held
 
 CHANNEL = "whatsapp"
 DIRECT_SUFFIX = lid_map.NUMBER_SUFFIX
@@ -54,7 +54,6 @@ NAME_KINDS: dict[str, Kind] = {
     "push_name": Kind("WhatsApp push name", Author.CONTACT),
     "business_name": Kind("WhatsApp business name", Author.CONTACT),
 }
-NAMES_NOT_AVAILABLE = "names not available"
 JIDS_PER_QUERY = 400
 
 
