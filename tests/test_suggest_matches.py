@@ -195,7 +195,7 @@ def test_a_count_that_cannot_be_read_leaves_the_write_and_its_status_alone(
     def refuse(*_: object) -> coverage.Matches:
         raise SuggestError("the gate database cannot be read: check `gate_db`")
 
-    monkeypatch.setattr("glovebox.suggest.command.read_matches", refuse)
+    monkeypatch.setattr("glovebox.suggest.coverage.read_matches", refuse)
 
     status, output = suggest(world, world.contacts(), yes=True)
 

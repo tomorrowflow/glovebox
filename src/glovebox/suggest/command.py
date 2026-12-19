@@ -24,7 +24,6 @@ from glovebox.label_import import shown, write_labels
 from glovebox.suggest import coverage, imap, imessage, o365, signal_desktop, whatsapp
 from glovebox.suggest.ask import STOP, Question, ask
 from glovebox.suggest.config import SourceConfig, load_config
-from glovebox.suggest.coverage import read_matches
 from glovebox.suggest.events import Links, SourceRead, SuggestError, merged
 from glovebox.suggest.names import Author, Held, Hint, Hints
 from glovebox.suggest.numbers import country_code
@@ -255,7 +254,7 @@ def _confirm_and_write(
     if written < count:
         print(f"{count - written} already labeled meanwhile, left as they are", file=out)
     try:
-        report = coverage.lines(read_matches(gate_db, confirmed, labels))
+        report = coverage.lines(coverage.read_matches(gate_db, confirmed, labels))
     except SuggestError as error:  # the labels are written: a count that fails changes nothing
         report = [f"the stored items could not be counted: {error}"]
     for line in report:

@@ -5,8 +5,8 @@ and a label whose identity is not the one the gate sees for a sender matches not
 counts, in the gate's database and in one read, the items whose digest is that of each identity it
 just labeled, and as one total those of the labels that were there before.
 
-This is the second thing the sidecar reads of the gate's database beyond the labels and the names
-of the accounts' login files, and it reads the least that does it: the connection is opened
+This is a third thing the sidecar reads of the gate's database, after the labels and the names of
+the accounts' login files, and it reads the least that does it: the connection is opened
 read-only and `query_only`, and its authorizer allows `SELECT`, the `count` function and a read of
 the three columns of `contact_labels` and of `items.contact_digest`, and nothing else. What is
 printed is counts: no item, no text, no sender, no handle, and no digest.
