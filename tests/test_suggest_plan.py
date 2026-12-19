@@ -1093,6 +1093,27 @@ def test_a_person_with_a_labeled_phone_is_found_by_it_and_only_the_email_is_labe
     assert world.labels() == ["+4915550108\tFay", "fay@example.test\tFay Fox"]
 
 
+def test_find_reaches_a_person_below_the_cut_by_a_labeled_number_and_never_a_labeled_person(
+    world: World,
+) -> None:
+    converse(world.messages, "+4915550101", sent=[0, 1, 2, 3], received=[4])
+    converse(world.messages, "+4915550102", sent=[5, 6, 7], received=[8])
+    converse(world.messages, "+4915550106", sent=[1, 2, 3], received=[4])
+    for number, name in (("+4915550102", "Bea"), ("+4915550106", "Flo Fox")):
+        operator(world.db, "label", "add", "--contact", number, "--label", name)
+    contacts = world.contacts(
+        card("Ann Aho", numbers=("+4915550101",)),
+        card("Bea Berg", emails=("bea@example.test",), numbers=("+4915550102",)),
+        card("Flo Fox", numbers=("+4915550106",)),
+    )
+
+    _, by_region = suggest(world, contacts, top=1, find="01555 0102", region="DE")
+    _, labeled = suggest(world, contacts, top=1, find="0106")
+
+    assert section(by_region, SECTION)[1].endswith("eligible: rank 2, below --top 1")
+    assert section(labeled, SECTION) == [f'{SECTION}, matching "0106": none of 1']
+
+
 def test_q_stops_asking_on_a_line_with_many_names(world: World) -> None:
     converse(world.messages, DAVE, sent=[0, 1, 2], received=[3])
     contacts = world.contacts(*[card(f"Dave {n:02}", numbers=(DAVE,)) for n in range(18)])

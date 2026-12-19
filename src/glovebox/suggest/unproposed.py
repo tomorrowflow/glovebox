@@ -26,15 +26,21 @@ class Unproposed:
     prefix: ClassVar[str] = "c"  # the tag of its lines in the plan: `c1`
     label: str  # the card's name
     identities: tuple[str, ...]  # what a label would be written under: no label yet
-    held: tuple[str, ...]  # every identity of the card, with or without a label: found by only
+    # The identities of the card, with or without a label: found by, never written. The
+    # other IDs of the person's chats are in `identities` only.
+    held: tuple[str, ...]
     standing: Standing
     reason: str  # why the person was not proposed, in the words of the plan
 
+    @property
+    def every(self) -> tuple[str, ...]:
+        """All the identities of the person, labeled or to be labeled, sorted."""
+        return tuple(sorted({*self.held, *self.identities}))
+
     def matches(self, text: str, country_code: str | None) -> bool:
-        """Whether `text` names the person: part of the name, of an identity of the card (one
-        that already has a label too) or of its digits."""
-        every = {*self.held, *self.identities}
-        return find.matches(text, country_code, [self.label, *every], every)
+        """Whether `text` names the person: part of the name, of an identity (one that already
+        has a label too) or of its digits."""
+        return find.matches(text, country_code, [self.label, *self.every], self.every)
 
 
 @dataclass(frozen=True)
