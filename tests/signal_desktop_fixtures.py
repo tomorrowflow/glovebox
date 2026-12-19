@@ -10,8 +10,8 @@ The database is a real SQLCipher database, written and read through the `sqlciph
 `tests/fake_desktop_tools.py` records and passes on to the real one. There is no substitute format:
 a test that needs a database is marked `requires_sqlcipher` and is skipped, with the reason shown,
 where the command is not installed. Every `messages` row holds `SENTINEL` in `body` and in `json`,
-the columns the source must never select, and so does every name of a conversation, in its columns
-and in its `json`.
+the columns the source must never select, and so does every name of a conversation in its `json`.
+A name column of a conversation holds no name unless a test gives one.
 """
 
 import json
@@ -58,7 +58,7 @@ create table messages (
 );
 """
 # The name columns of `conversations`, and the name keys of its `json` as the operator relayed them
-# from `ts/model-types.std.ts`: no reader selects one yet (GLB-2.03).
+# from `ts/model-types.std.ts`: the source reads the four columns and no key of the `json`.
 NAME_COLUMNS = ("name", "profileName", "profileFamilyName", "profileFullName")
 JSON_NAME_KEYS = (
     "name",

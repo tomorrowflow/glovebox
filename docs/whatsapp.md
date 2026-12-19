@@ -59,9 +59,9 @@ The reader opens the file with SQLite `mode=ro`, never `immutable=1`: the databa
 
 **`lharries/whatsapp-mcp` (fixture layout only)**: `<store>/messages.db` has `messages (id, chat_jid, sender, content, timestamp, is_from_me, media_type, ...)`, with `timestamp` the text the Go SQLite driver writes for a `time.Time` (`2026-01-05 18:00:00.123456789+01:00`; [driver v1.14.24](https://github.com/mattn/go-sqlite3/blob/v1.14.24/sqlite3.go)); `<store>/whatsapp.db` has `whatsmeow_device`, and no row there is `blocked`. This layout is the only one in which the gate reads a session file, and only for that row.
 
-### The names the stores hold (schema evidence; nothing reads a name yet)
+### The names the stores hold (schema evidence)
 
-The gate never selects a name (above), and `label suggest` reads none yet: this records what the stores hold so that a later reader names exactly the right columns (`docs/prd/label-suggestions-unmatched.md`, ticket 3, GLB-2.03). It is schema only: no value and no ID of a real store is in this repository.
+The gate never selects a name (above). `glovebox label suggest` reads the columns marked "Read as" below, from `wacli.db` and for the chats of its window only, and nothing else (`docs/prd/label-suggestions-unmatched.md`, tickets 3 and 4, GLB-2.03, GLB-2.04; `src/glovebox/suggest/whatsapp.py`, `NAME_KINDS`; what it does with them is in `docs/contact-labels.md`, "Names on the plan"). This part is schema only: no value and no ID of a real store is in this repository.
 
 **Where it comes from.** The DDL is that of the pinned commit, `internal/store/schema.sql` lines 13 to 22 ([source](https://github.com/openclaw/wacli/blob/83869f1e16c4e5224b6eca7c470d2afa7ff5595b/internal/store/schema.sql#L13-L22)); the session that wrote this had no web access, so the operator fetched it and relayed it on 2026-12-18. The operator also ran `.schema contacts` on the live `wacli.db` of the gate host and reports that it matches column for column (`user_version` 0), with three `retrieval_contacts_*` triggers besides, which hold no name and which no reader touches. `tests/test_name_schemas.py` compares the block below with the `contacts` table of the builder in `tests/suggest_fixtures.py`.
 
@@ -78,19 +78,19 @@ CREATE TABLE IF NOT EXISTS contacts (
 );
 ```
 
-**Who wrote each column.** Authorship says whose words a name is, and a later reader shows it beside the name: the operator's own (the phone's address book), or the contact's (attacker-writable text, which the label rule does not make safe). It does not decide how a name is accepted: that is one rule for both, below. The column is the operator's reading of wacli and whatsmeow; the session that wrote this could not read those sources, so it is **not confirmed against them**, and a column that turns out to be something else moves to "contact-chosen" or "never read", never the other way without the operator.
+**Who wrote each column.** Authorship says whose words a name is, and the plan shows it beside the name: the operator's own (the phone's address book), or the contact's (attacker-writable text, which the label rule does not make safe). It does not decide how a name is accepted: that is one rule for both, below. The column is the operator's reading of wacli and whatsmeow; the session that wrote this could not read those sources, so it is **not confirmed against them**, and a column that turns out to be something else moves to "contact-chosen" or "never read", never the other way without the operator.
 
-| Column | What it holds | Authorship | Shown beside the name |
-|---|---|---|---|
-| `jid` | the contact's ID, the key | not a name | none |
-| `phone` | a number wacli holds for the ID; its spelling is not verified | not a name | none |
-| `full_name`, `first_name` | the name in the phone's address book, synced to linked devices through app state | the operator's own | `your phone's contacts` |
-| `push_name` | the name the contact set in their WhatsApp profile | contact-chosen | `chosen by the contact` |
-| `business_name` | the name a WhatsApp business set for itself | contact-chosen | `chosen by the contact` |
-| `system_name` | not established | **unknown** | never read |
-| `updated_at` | when the row was written | not a name | none |
+| Column | What it holds | Authorship | Shown beside the name | Read as |
+|---|---|---|---|---|
+| `jid` | the contact's ID, the key | not a name | none | the key of a row |
+| `phone` | a number wacli holds for the ID; its spelling is not verified | not a name | none | not read |
+| `full_name`, `first_name` | the name in the phone's address book, synced to linked devices through app state | the operator's own | `your phone's contacts` | `WhatsApp contact name` |
+| `push_name` | the name the contact set in their WhatsApp profile | contact-chosen | `chosen by the contact` | `WhatsApp push name` |
+| `business_name` | the name a WhatsApp business set for itself | contact-chosen | `chosen by the contact` | `WhatsApp business name` |
+| `system_name` | not established | **unknown** | never read | not read |
+| `updated_at` | when the row was written | not a name | none | not read |
 
-**How a name is accepted** is one rule for every column above, no matter who wrote it. For a name the contact chose it is the operator's decision of 2026-12-18 (`docs/prd/label-suggestions-unmatched.md`, "What is decided", item 2), and the spec proposes the same for the operator's own (open question 2). A later reader checks the name against the label rule first and shows only one that passes. It never writes a name automatically, in bulk or through `--yes`. A name becomes a label only when the operator explicitly confirms that one contact, and what is stored is then an operator label. How the confirmation is given is for the ticket that reads names; this survey fixes none, and reads no name.
+**How a name is accepted** is one rule for every column above, no matter who wrote it (`docs/prd/label-suggestions-unmatched.md`, "What is decided", item 2, and the operator's answers of 2026-12-18 to questions 1 to 3; ADR 0001, addendum GLB-2.04). `label suggest` checks the name against the label rule the moment it reads it and keeps only one that passes: a name that fails is hidden entirely, and the plan says only that a name is held. It shows the name only on a terminal, beside its author; without one it asks the database, in the name's place, whether the column holds a name. A name becomes a label only on that one contact's line, by a key the operator presses (a letter for the operator's own, `!` and a letter for the contact's) or by a label they type, never automatically, in bulk or through `--yes`; what is stored is then an operator label. Where `contacts` is not the table above, the query fails and the source line says `names not available`; the events do not depend on it.
 
 `messages.chat_name`, `messages.sender_name` and `chats.name` are not in this table on purpose: they are wacli's rendered names, a contact name where it has one and otherwise a push name, so the author of one cannot be told, and they stay never read.
 
