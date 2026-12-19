@@ -1,29 +1,29 @@
-"""The questions of `glovebox label suggest` about one line of the plan at a time (GLB-2.01).
+"""The questions of `glovebox label suggest` about one line of the plan at a time (GLB-2.01,
+GLB-2.02).
 
 One question per line of a section that the bulk question does not cover. The operator types the
-label: nothing a messenger holds is offered or copied. An answer of one character is a command
-where the line offers it (`q` here), and every such character is a valid label too, so a label
-that is one character is typed with `=` in front (`=q`); anything else is a label. A typed label
-is read in Unicode normal form C and must pass the label rule, or the line is asked again.
+label, or takes a name of a card of their own address book that the line offers (`y` for the one
+card of a person who was not proposed, a letter for each card that shares an identity): nothing a
+messenger holds is offered or copied. An answer of one character is a command where the line
+offers it (`q` everywhere), and every such character is a valid label too, so a label that is one
+character is typed with `=` in front (`=q`); anything else is a label. A typed label is read in
+Unicode normal form C and must pass the label rule, or the line is asked again.
 
 Whatever is read here lives in memory until the write, which the caller makes once, after the
 last question; nothing is written, logged or kept in a history file (the line is read from the
 input stream, never through a line editor with a history).
 """
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import TextIO
 
 from glovebox.formats import LABEL_RULE, is_label
-from glovebox.label_import import shown
 from glovebox.labels import normalized_label
 
 STOP = "q"
 ESCAPE = "="
-PROMPT = f"label? [type a label / Enter = skip / {STOP} = stop asking] "
-SHOWN_IDENTITIES = 1
 
 
 class Reply(Enum):
@@ -37,6 +37,10 @@ class Reply(Enum):
 class Question:
     tag: str  # the line's name in the plan: `u1`
     identities: tuple[str, ...]  # what a label would be written under
+    subject: str  # what the question names after the tag: an ID, a person
+    # A key the line accepts -> the label it stands for: a name of the operator's own address
+    # book, valid as a label. Never one a messenger holds.
+    offers: Mapping[str, str] = field(default_factory=dict)
 
 
 def ask(
@@ -68,11 +72,11 @@ def ask(
 
 def _answer(question: Question, out: TextIO, stdin: TextIO) -> Reply | str:
     """What the operator answered for the line: a command, or the label they typed."""
-    first = shown(question.identities[0])
-    more = len(question.identities) - SHOWN_IDENTITIES
-    heading = f"{question.tag} {first}" + (f" (+{more} more)" if more > 0 else "")
+    keys = [f"{key} = {label}" for key, label in question.offers.items()]
+    typing = "type another" if question.offers else "type a label"
+    prompt = f"label? [{' / '.join([*keys, typing, 'Enter = skip', f'{STOP} = stop asking'])}] "
     while True:
-        out.write(f"{heading}: {PROMPT}")
+        out.write(f"{question.tag} {question.subject}: {prompt}")
         out.flush()
         line = stdin.readline()
         if not line:
@@ -82,6 +86,8 @@ def _answer(question: Question, out: TextIO, stdin: TextIO) -> Reply | str:
             return Reply.SKIP
         if answer == STOP:
             return Reply.STOP
+        if answer in question.offers:
+            return question.offers[answer]
         label = normalized_label(answer.removeprefix(ESCAPE))
         if is_label(label):
             return label

@@ -10,17 +10,14 @@ under each identity a source actually recorded for the candidate, never under on
 derived.
 """
 
-import re
-import unicodedata
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
 from glovebox.label_import import E164
-from glovebox.labels import PHONE_NUMBER
+from glovebox.suggest import find
 from glovebox.suggest.events import Event, Links
-from glovebox.suggest.numbers import card_number_identity
 from glovebox.suggest.ranking import Standing, standing_of
 
 
@@ -34,21 +31,15 @@ class Candidate:
     names: tuple[str, ...]  # the names of the cards that hold the number: for `--find` only
 
     def matches(self, text: str, country_code: str | None) -> bool:
-        """Whether `text` names the candidate: part of one of its identities, of its number
-        (digits only, so `+49 155 5010` finds `+4915550101`; a number in national form is
-        rewritten as `--default-region` says) or of the name of a card that holds its number."""
-        needle = _folded(text)
-        if not needle:
-            return False
-        haystack = [*self.identities, *self.names] + ([self.number] if self.number else [])
-        if any(needle in _folded(value) for value in haystack):
-            return True
-        if not PHONE_NUMBER.fullmatch(text.strip()):
-            return False
-        rewritten, _ = card_number_identity(text, country_code)
-        digits = [d for d in (_digits(text), _digits(rewritten or "")) if d]
-        numbers = [_digits(value) for value in [*self.identities, self.number or ""]]
-        return any(wanted in number for wanted in digits for number in numbers)
+        """Whether `text` names the candidate: part of one of its identities, of its number or of
+        the name of a card that holds its number (`find.matches`)."""
+        number = [self.number] if self.number else []
+        return find.matches(
+            text,
+            country_code,
+            [*self.identities, *self.names, *number],
+            [*self.identities, *number],
+        )
 
 
 @dataclass(frozen=True)
@@ -81,13 +72,7 @@ def find_unmatched(
     candidates = []
     counted: set[str] = set()  # each identity once, aliases and chats with no sent day included
     for key, events in groups.items():
-        channels: defaultdict[str, set[str]] = defaultdict(set)
-        for event in events:
-            channels[event.identity].add(event.channel)
-            others = links.same_chat.get(event.identity, frozenset())
-            for other in others - event_identities - links.ambiguous:
-                if links.number_of(other) not in on_cards:  # a number on a card is that person's
-                    channels[other].add(event.channel)
+        channels = recorded_ids(events, links, event_identities, on_cards, key)
         identities = sorted(i for i in channels if i not in labels and i not in on_cards)
         counted.update(identities)
         standing = standing_of(events, now)
@@ -114,9 +99,23 @@ def find_unmatched(
     return Unmatched(candidates, len(counted))
 
 
-def _folded(text: str) -> str:
-    return unicodedata.normalize("NFC", text).casefold().strip()
-
-
-def _digits(text: str) -> str:
-    return re.sub(r"[^0-9]", "", text)
+def recorded_ids(
+    events: Iterable[Event],
+    links: Links,
+    chats: Collection[str],
+    on_cards: Collection[str],
+    key: str,
+) -> dict[str, set[str]]:
+    """The identity -> sources that recorded it, for the identities of `events` (one person: the
+    group `key`, a number or an ID) and the other IDs their chats record. `chats` are the
+    identities that are chats of their own: none is another chat's alias. An alias that spells
+    the number of another person on a card is theirs, not this chat's."""
+    channels: defaultdict[str, set[str]] = defaultdict(set)
+    for event in events:
+        channels[event.identity].add(event.channel)
+        others = links.same_chat.get(event.identity, frozenset())
+        for other in others - set(chats) - links.ambiguous:
+            number = links.number_of(other)
+            if number is None or number not in on_cards or number == key:
+                channels[other].add(event.channel)
+    return channels

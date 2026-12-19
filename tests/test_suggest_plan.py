@@ -1,4 +1,5 @@
-"""`glovebox label suggest`: the section "not on a card" and the questions about it (GLB-2.01).
+"""`glovebox label suggest`: the sections "not on a card" (GLB-2.01) and "on a card, not
+proposed" (GLB-2.02), and the questions about them.
 
 The commands run in this process over fake streams so that a test can be a terminal or not; one
 test runs the real command line on a pseudo-terminal. A message "N days ago" is on the morning of
@@ -90,6 +91,7 @@ def suggest(
     more: int = command.DEFAULT_MORE,
     find: str | None = None,
     region: str | None = None,
+    top: int = command.DEFAULT_TOP,
 ) -> tuple[int, str]:
     """Run the command as `command.run`, on a terminal or not, and return its status and what it
     printed."""
@@ -98,7 +100,7 @@ def suggest(
     status = command.run(
         contacts,
         world.config,
-        top=command.DEFAULT_TOP,
+        top=top,
         region=region,
         yes=yes,
         now=NOW_AT,
@@ -836,3 +838,241 @@ def test_a_chat_with_a_label_on_only_one_of_its_ids_lists_the_others(world: Worl
         f" u1  whatsapp {LID} (number +4915550101)",
     ]
     assert "unmatched messenger IDs: 1" in output
+
+
+SECTION = "on a card, not proposed"
+DAVE = "+4915550103"
+DAVE_JID = "4915550103@s.whatsapp.net"
+
+
+def seven_people(world: World) -> Path:
+    """An address book of seven people the operator wrote to, and its cards: two who are eligible
+    (`Ann`, who is the one that fits `--top 1`, and `Bea`), three who are not (`Cy`: nothing came
+    back, `Di`: two days, `Gus`: one day and nothing back), one who only wrote to the operator
+    (`Ed`) and one who has a label already (`Flo`)."""
+    converse(world.messages, "+4915550101", sent=[0, 1, 2, 3], received=[4])
+    converse(world.messages, "+4915550102", sent=[10, 11, 12], received=[13])
+    converse(world.messages, "+4915550103", sent=[5, 6, 7, 8], received=[])
+    converse(world.messages, "+4915550104", sent=[2, 3], received=[4])
+    world.messages.message("+4915550105", age=2, sent=False)
+    converse(world.messages, "+4915550106", sent=[1, 2, 3], received=[4])
+    converse(world.messages, "+4915550107", sent=[9], received=[])
+    operator(world.db, "label", "add", "--contact", "+4915550106", "--label", "Flo Fox")
+    names = ("Ann Aho", "Bea Berg", "Cy Cole", "Di Dunn", "Ed Eng", "Flo Fox", "Gus Gray")
+    return world.contacts(
+        *(card(name, numbers=(f"+491555010{place}",)) for place, name in enumerate(names, start=1))
+    )
+
+
+def two_daves(world: World, *others: list[str]) -> Path:
+    """Two cards that share a number, which the operator wrote to on three days (iMessage and
+    WhatsApp) and which wrote back, and the WhatsApp ID of the number, which the store holds."""
+    converse(world.messages, DAVE, sent=[0, 1], received=[3])
+    world.wacli.message(DAVE_JID, age=2, sent=True)
+    return world.contacts(
+        card("Dave Dunn", numbers=(DAVE,)), card("Dave Work", numbers=("+49 155 5010 3",)), *others
+    )
+
+
+def test_a_person_below_the_cut_or_not_eligible_is_listed_with_the_reason(world: World) -> None:
+    contacts = seven_people(world)
+    converse(world.messages, "+4915550199", sent=[0, 1], received=[])  # on no card
+
+    _, output = suggest(world, contacts, top=1)
+
+    assert section(output, SECTION) == [
+        f"{SECTION} (4 shown of 4):",
+        " c1  Bea Berg  2.94  3 contact days  imessage  eligible: rank 2, below --top 1",
+        " c2  Cy Cole  3.95  4 contact days  imessage  not eligible: nothing received",
+        " c3  Di Dunn  1.99  2 contact days  imessage  not eligible: 2 of 3 contact days",
+        " c4  Gus Gray  0.98  1 contact days  imessage"
+        "  not eligible: 1 of 3 contact days, nothing received",
+    ]
+    assert output.startswith("1\tAnn Aho\t")  # the list within --top is as before
+    assert "Ed Eng" not in output  # wrote to the operator, who never wrote back
+    assert "Flo Fox" not in "\n".join(section(output, SECTION))  # nothing left to label
+    assert output.index(SECTION) < output.index("not on a card")
+    assert "no question is asked: one is asked on a terminal, and not with --yes\n" in output
+
+
+@pytest.mark.parametrize(("terminal", "yes"), [(False, False), (True, True)])
+def test_the_bulk_answer_and_yes_write_the_list_within_top_and_nobody_else(
+    world: World, terminal: bool, yes: bool
+) -> None:
+    contacts = seven_people(world)
+
+    status, output = suggest(
+        world, contacts, top=1, terminal=terminal, yes=yes, typed="y\n" + "Bob\n" * 6
+    )
+
+    assert status == 0
+    assert "label?" not in output
+    assert world.labels() == ["+4915550101\tAnn Aho", "+4915550106\tFlo Fox"]
+
+
+def test_the_operator_names_a_person_not_proposed_by_y_or_by_typing_and_one_write_follows(
+    world: World,
+) -> None:
+    contacts = seven_people(world)
+    world.wacli.message("4915550102@s.whatsapp.net", age=14, sent=False, sender=LID)
+
+    status, output = suggest(world, contacts, top=1, terminal=True, typed="y\ny\nCyrus\n\n=y\n")
+
+    assert status == 0
+    assert (
+        "c1 Bea Berg, 3 identities: label? [y = Bea Berg / type another / Enter = skip"
+        " / q = stop asking] "
+    ) in output
+    assert "c4 Gus Gray, 1 identity: label? [y = Gus Gray / " in output
+    assert "  Cyrus: 1 identity\n" in output
+    assert "confirmed: 6 label(s) for 4 contact(s)\nwrote 6 label(s)\n" in output
+    assert world.labels() == [
+        "+4915550101\tAnn Aho",
+        "+4915550102\tBea Berg",
+        "+4915550103\tCyrus",
+        "+4915550106\tFlo Fox",
+        "+4915550107\ty",
+        "4915550102@s.whatsapp.net\tBea Berg",
+        f"{LID}\tBea Berg",
+    ]
+
+
+def test_stop_ends_the_lines_and_a_name_is_offered_on_its_own_line_only(world: World) -> None:
+    contacts = seven_people(world)
+
+    status, output = suggest(world, contacts, top=1, terminal=True, typed="n\nq\n")
+
+    assert status == 1
+    assert "c1 Bea Berg" in output and "c2 Cy Cole" not in output
+    assert world.labels() == ["+4915550106\tFlo Fox"]
+
+
+def test_more_cuts_each_section_and_zero_leaves_both_out(world: World) -> None:
+    contacts = seven_people(world)
+    for number in range(3):
+        world.messages.message(f"+49155501{number}", age=1, sent=True)
+
+    _, cut = suggest(world, contacts, top=1, more=2)
+    _, omitted = suggest(world, contacts, top=1, more=0)
+
+    assert section(cut, SECTION)[0] == f"{SECTION} (2 shown of 4):"
+    assert section(cut, "not on a card")[0] == "not on a card (2 shown of 3):"
+    assert cut.count("  2 more not shown: --more N lists up to 250") == 1
+    assert cut.count("  1 more not shown: --more N lists up to 250") == 1
+    assert SECTION not in omitted and "not on a card" not in omitted
+    assert "cards matched: 7" in omitted
+
+
+def test_find_chooses_the_people_by_name_or_number_and_writes_nothing_more(world: World) -> None:
+    contacts = seven_people(world)
+
+    _, by_name = suggest(world, contacts, top=1, find="cole")
+    _, by_digits = suggest(world, contacts, top=1, find="+49 155 5010 4")
+    _, by_region = suggest(world, contacts, top=1, find="01555 0104", region="DE")
+    _, nobody = suggest(world, contacts, top=1, find="nobody")
+    status, _ = suggest(world, contacts, top=1, find="Gray", yes=True)
+
+    assert section(by_name, SECTION)[0:2] == [
+        'on a card, not proposed, matching "cole" (1 shown of 1):',
+        " c1  Cy Cole  3.95  4 contact days  imessage  not eligible: nothing received",
+    ]
+    for output in (by_digits, by_region):
+        assert [line.split()[1:3] for line in section(output, SECTION)[1:]] == [["Di", "Dunn"]]
+    assert section(nobody, SECTION) == [f'{SECTION}, matching "nobody": none of 4']
+    assert status == 0
+    assert world.labels() == ["+4915550101\tAnn Aho", "+4915550106\tFlo Fox"]
+
+
+def test_a_shared_number_is_listed_once_with_the_names_of_its_cards(world: World) -> None:
+    contacts = two_daves(world, card("Eve Ek", numbers=("+4915550104",)))
+    world.wacli.message(DAVE_JID, age=4, sent=False, sender=LID)
+    converse(world.messages, "+4915550104", sent=[5], received=[])
+
+    status, output = suggest(world, contacts)
+
+    assert status == 0
+    assert section(output, SECTION) == [
+        f"{SECTION} (2 shown of 2):",
+        f" s1  {DAVE}, {DAVE_JID}, {LID}, on 2 cards",
+        "     3 contact days, last 2026-01-10, received: yes, score 2.99",
+        "     a) Dave Dunn",
+        "     b) Dave Work",
+        " c1  Eve Ek  0.99  1 contact days  imessage"
+        "  not eligible: 1 of 3 contact days, nothing received",
+    ]
+    assert "duplicate identities dropped: 2" in output
+    assert "not on a card" not in output and "unmatched messenger IDs: 0" in output
+
+
+def test_a_letter_names_a_shared_number_for_every_id_of_its_chats(world: World) -> None:
+    contacts = two_daves(world)
+    world.wacli.message(DAVE_JID, age=4, sent=False, sender=LID)
+
+    status, output = suggest(world, contacts, terminal=True, typed="b\n")
+
+    assert status == 0
+    assert (
+        f"s1 {DAVE} (+2 more): label? [a = Dave Dunn / b = Dave Work / type another"
+        " / Enter = skip / q = stop asking] "
+    ) in output
+    assert "  Dave Work: 3 identities\n" in output
+    assert world.labels() == [f"{DAVE}\tDave Work", f"{DAVE_JID}\tDave Work", f"{LID}\tDave Work"]
+
+
+def test_a_shared_number_can_be_named_by_typing_and_is_never_written_in_bulk(
+    world: World,
+) -> None:
+    contacts = two_daves(world)
+
+    piped, _ = suggest(world, contacts, typed="a\nDavid\n")
+    under_yes, _ = suggest(world, contacts, terminal=True, yes=True, typed="a\n")
+    asked, _ = suggest(world, contacts, terminal=True, typed="=a\n")
+
+    assert (piped, under_yes, asked) == (0, 0, 0)
+    assert world.labels() == [f"{DAVE}\ta", f"{DAVE_JID}\ta"]
+
+
+def test_a_name_that_two_cards_hold_is_offered_once_and_the_cards_are_all_counted(
+    world: World,
+) -> None:
+    contacts = two_daves(world, card("Dave Dunn", numbers=(DAVE,)))
+
+    status, output = suggest(world, contacts, terminal=True, typed="a\n")
+
+    assert status == 0
+    assert f" s1  {DAVE}, {DAVE_JID}, on 3 cards\n" in output
+    assert section(output, SECTION)[3:5] == ["     a) Dave Dunn", "     b) Dave Work"]
+    assert world.labels() == [f"{DAVE}\tDave Dunn", f"{DAVE_JID}\tDave Dunn"]
+
+
+def test_a_shared_number_that_does_not_qualify_is_not_listed_or_is_marked(world: World) -> None:
+    converse(world.messages, DAVE, sent=[1], received=[])
+    contacts = world.contacts(
+        card("Dave Dunn", numbers=(DAVE,)), card("Dave Work", numbers=(DAVE,))
+    )
+
+    _, unlabeled = suggest(world, contacts)
+    operator(world.db, "label", "add", "--contact", DAVE, "--label", "Dave")
+    _, labeled = suggest(world, contacts)
+
+    assert section(unlabeled, SECTION)[1:3] == [
+        f" s1  {DAVE}, on 2 cards",
+        "     1 contact days, last 2026-01-09, received: no, score 1.00"
+        "   not eligible: 1 of 3 contact days, nothing received",
+    ]
+    assert SECTION not in labeled
+
+
+def test_find_chooses_a_shared_number_by_the_name_of_a_card_that_holds_it(world: World) -> None:
+    contacts = two_daves(world)
+
+    _, by_name = suggest(world, contacts, find="work")
+    _, by_number = suggest(world, contacts, find="5010 3")
+    _, other = suggest(world, contacts, find="Ella")
+
+    for find, output in (("work", by_name), ("5010 3", by_number)):
+        assert section(output, SECTION)[:2] == [
+            f'{SECTION}, matching "{find}" (1 shown of 1):',
+            f" s1  {DAVE}, {DAVE_JID}, on 2 cards",
+        ]
+    assert section(other, SECTION) == [f'{SECTION}, matching "Ella": none of 1']
