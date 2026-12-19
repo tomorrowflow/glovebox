@@ -111,10 +111,11 @@ def recorded_ids(
     identities that are chats of their own: none is another chat's alias. An alias that spells
     the number of another person on a card is theirs, not this chat's."""
     channels: defaultdict[str, set[str]] = defaultdict(set)
+    chats = set(chats)
     for event in events:
         channels[event.identity].add(event.channel)
         others = links.same_chat.get(event.identity, frozenset())
-        for other in others - set(chats) - links.ambiguous:
+        for other in others - chats - links.ambiguous:
             number = links.number_of(other)
             if number is None or number not in on_cards or number == key:
                 channels[other].add(event.channel)

@@ -41,11 +41,6 @@ class SharedIdentity:
     cards: int  # how many cards hold them
     standing: Standing
 
-    @property
-    def reason(self) -> str | None:
-        """Which rule is not met, in the words of the plan; None for an eligible standing."""
-        return self.standing.ineligible_reason
-
     def matches(self, text: str, country_code: str | None) -> bool:
         """Whether `text` names the identities: part of one, of their digits or of the name of
         a card that holds them."""
