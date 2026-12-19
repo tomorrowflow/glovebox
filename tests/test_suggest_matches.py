@@ -14,12 +14,12 @@ from pathlib import Path
 import pytest
 
 from glovebox.access import Access
-from glovebox.label_import import write_labels
+from glovebox.label_import import write_label_identities
 from glovebox.suggest import label_matches
 from glovebox.suggest.events import SuggestError
 from tests.conftest import operator
 from tests.suggest_fixtures import card, converse
-from tests.suggest_world import ELLA, ITEM_SENTINEL, World, make_world, suggest
+from tests.suggest_world import ELLA, ITEM_SENTINEL, Terminal, World, make_world, suggest
 
 BOB = "+4915550101"
 BOB_JID = "4915550101@s.whatsapp.net"
@@ -90,22 +90,89 @@ def test_a_person_with_several_identities_counts_the_items_of_each_once(world: W
     assert counted(output)[0] == "  Ella Aaltonen: 5 items under 2 of 2 identities"
 
 
-def test_an_identity_confirmed_twice_is_counted_once_and_for_the_label_that_was_stored(
+def test_an_identity_confirmed_twice_is_written_and_counted_once_for_the_label_stored(
     world: World,
 ) -> None:
     world.store_items(BOB, 3)
     world.store_items(ELLA, 2)
     confirmed = [("Bob Sample", (BOB, BOB)), ("Bob Berg", (BOB, ELLA)), ("Ella Aaltonen", (ELLA,))]
-    write_labels(Access(world.db), confirmed, insert_only=True)
+    inserted = write_label_identities(Access(world.db), confirmed, insert_only=True)
 
-    matches = label_matches.read_matches(world.db, confirmed, {})
+    matches = label_matches.read_matches(world.db, inserted)
 
     # The first line that named an identity got it; the others only add what is still theirs.
+    assert inserted == [BOB, ELLA]
     assert [(m.label, m.identities, m.matching, m.items) for m in matches.written] == [
         ("Bob Sample", 1, 1, 3),
         ("Bob Berg", 1, 1, 2),
     ]
     assert (matches.earlier_identities, matches.earlier_items) == (0, 0)
+
+
+def test_two_contacts_confirmed_with_one_label_are_one_row_that_totals_both(world: World) -> None:
+    other = "+4915550103"
+    converse(world.messages, BOB, sent=[0, 1, 2], received=[3])
+    converse(world.messages, other, sent=[0, 1, 2], received=[3])
+    world.store_items(BOB, 2)
+    world.store_items(other, 3)
+
+    status, output = suggest(world, world.contacts(), terminal=True, typed="Dave Work\nDave Work\n")
+
+    assert status == 0
+    assert counted(output) == [
+        "  Dave Work: 5 items under 2 of 2 identities",
+        "  earlier labels: 0 identities, 0 items, 0 identities with no item",
+    ]
+    assert world.labels() == [f"{BOB}\tDave Work", f"{other}\tDave Work"]
+
+
+def test_one_label_with_a_key_that_matches_and_one_that_does_not_is_one_row(world: World) -> None:
+    other = "+4915550103"
+    converse(world.messages, BOB, sent=[0, 1, 2], received=[3])
+    converse(world.messages, other, sent=[0, 1, 2], received=[3])
+    world.store_items(BOB, 4)  # the other number has no stored item
+
+    _, output = suggest(world, world.contacts(), terminal=True, typed="Dave Work\nDave Work\n")
+
+    assert counted(output)[0] == "  Dave Work: 4 items under 1 of 2 identities"
+
+
+class RacingTerminal(Terminal):
+    """The operator's terminal where, while the plan is open, another command labels a contact."""
+
+    def __init__(self, db: Path, contact: str, label: str) -> None:
+        super().__init__()
+        self._race = (db, contact, label)
+
+    def write(self, text: str, /) -> int:
+        if text.startswith("confirmed:"):
+            db, contact, label = self._race
+            operator(db, "label", "add", "--contact", contact, "--label", label)
+        return super().write(text)
+
+
+def test_a_competing_insert_of_the_same_label_is_in_the_earlier_total_only(world: World) -> None:
+    other = "+4915550103"
+    converse(world.messages, BOB, sent=[0, 1, 2], received=[3])
+    converse(world.messages, other, sent=[0, 1, 2], received=[3])
+    world.store_items(BOB, 3)
+    world.store_items(other, 2)
+
+    # Another command labels the first number "Dave Work" before this run's write: the run's
+    # insert of that identity is skipped, though the label text is the one it confirmed.
+    status, output = suggest(
+        world,
+        world.contacts(),
+        out=RacingTerminal(world.db, BOB, "Dave Work"),
+        stdin=Terminal("Dave Work\nDave Work\n"),
+    )
+
+    assert status == 0
+    assert "wrote 1 label(s)\n1 already labeled meanwhile, left as they are\n" in output
+    assert counted(output) == [
+        "  Dave Work: 2 items under 1 of 1 identity",
+        "  earlier labels: 1 identity, 3 items, 0 identities with no item",
+    ]
 
 
 def test_the_labels_that_were_there_before_are_one_total_and_never_part_of_the_new_ones(
@@ -207,7 +274,7 @@ def test_the_count_reads_the_digests_and_the_labels_and_nothing_else_and_cannot_
     world.store_items(ELLA, 1)
     operator(world.db, "label", "add", "--contact", ELLA, "--label", "Ella Aaltonen")
 
-    assert label_matches.read_matches(world.db, [], {ELLA: "Ella Aaltonen"}).earlier_items == 1
+    assert label_matches.read_matches(world.db, []).earlier_items == 1
     with closing(sqlite3.connect(world.db)) as database:
         database.set_authorizer(label_matches.authorize)
         database.execute("select identity, label, digest from contact_labels").fetchall()

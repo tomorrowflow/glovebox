@@ -13,12 +13,11 @@ printed is counts: no item, no text, no sender, no handle, and no digest.
 """
 
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from glovebox.labels import contact_identity
 from glovebox.suggest.events import SuggestError
 
 BUSY_TIMEOUT_SECONDS = 5
@@ -41,8 +40,9 @@ UNREADABLE = "the gate database cannot be read: check `gate_db`"
 
 @dataclass(frozen=True)
 class LabelMatch:
-    """One label just written: the identities it was stored under, how many of them have a stored
-    item, and how many stored items that is in all."""
+    """One label just written, however many contacts were confirmed under it: the identities this
+    run stored it under, how many of them have a stored item, and how many stored items that is
+    in all."""
 
     label: str
     identities: int
@@ -71,34 +71,24 @@ def authorize(action: int, first: str | None, second: str | None, *_: str | None
     return sqlite3.SQLITE_DENY
 
 
-def read_matches(
-    gate_db: Path,
-    confirmed: Sequence[tuple[str, Sequence[str]]],
-    before: Mapping[str, str],
-) -> Matches:
-    """The counts for what `confirmed` (label and identities, as written) has put in the gate,
-    after the write. An identity counts for the label stored under it, and once: it was written by
-    this run if it had no label in `before` and the label stored is the one confirmed; every other
-    label in the database is an earlier one, however it got there. An item has one digest, so it
-    is in at most one identity's count."""
+def read_matches(gate_db: Path, inserted: Sequence[str]) -> Matches:
+    """The counts after a write that labeled the identities `inserted`, as its transaction
+    reports them (`Access.write_contact_labels`). Each of them is counted once, under the label
+    stored for it, and the identities of one label are one row; every other label in the database
+    is an earlier one, however it got there, including an identity that another command labeled
+    first. An item has one digest, so it is in at most one identity's count."""
     stored = _counts(gate_db)
-    placed: set[str] = set()
-    written = []
-    for label, identities in confirmed:
-        counts = []
-        for identity in identities:
-            key = contact_identity(identity)
-            if key is None or key in placed or key in before or key not in stored:
-                continue
-            if stored[key][0] == label:
-                placed.add(key)
-                counts.append(stored[key][1])
-        if counts:
-            written.append(LabelMatch(label, len(counts), sum(1 for n in counts if n), sum(counts)))
-    earlier = [items for identity, (_, items) in stored.items() if identity not in placed]
-    return Matches(
-        tuple(written), len(earlier), sum(earlier), sum(1 for items in earlier if not items)
+    by_label: dict[str, list[int]] = {}
+    for identity in dict.fromkeys(inserted):
+        if identity in stored:
+            label, items = stored[identity]
+            by_label.setdefault(label, []).append(items)
+    written = tuple(
+        LabelMatch(label, len(counts), sum(1 for n in counts if n), sum(counts))
+        for label, counts in by_label.items()
     )
+    earlier = [items for identity, (_, items) in stored.items() if identity not in inserted]
+    return Matches(written, len(earlier), sum(earlier), sum(1 for items in earlier if not items))
 
 
 def lines(matches: Matches) -> list[str]:

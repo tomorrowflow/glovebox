@@ -121,8 +121,15 @@ def write_labels(
     many identities were labeled. It is the one write path of `label import` and of
     `label suggest`; it never removes a label. `label import` may relabel; with `insert_only`,
     as `label suggest` writes, an identity that has a label when the write happens keeps it."""
+    return len(write_label_identities(access, selected, insert_only=insert_only))
+
+
+def write_label_identities(
+    access: Access, selected: Sequence[tuple[str, Sequence[str]]], *, insert_only: bool = False
+) -> list[str]:
+    """`write_labels`, returning the identities its transaction labeled instead of their number."""
     pairs = [(identity, label) for label, identities in selected for identity in identities]
-    return access.set_contact_labels(pairs, insert_only=insert_only)
+    return access.write_contact_labels(pairs, insert_only=insert_only)
 
 
 def _card_problem(card: Card) -> str | None:

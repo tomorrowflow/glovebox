@@ -5,7 +5,8 @@ The plan goes to the operator's terminal and nowhere else: names, addresses and 
 only there. The existing labels are read from the gate's database opened read-only. The list
 within `--top` is written after an interactive "yes" or `--yes`; the identities on no card are
 asked about one line at a time, on a terminal only, and everything confirmed is written at the
-end through `label_import.write_labels`, in one transaction that only adds.
+end through `label_import.write_label_identities` (the write path of `label import`), in one
+transaction that only adds.
 """
 
 import shlex
@@ -20,7 +21,7 @@ from string import ascii_lowercase
 from typing import TextIO
 
 from glovebox.access import Access
-from glovebox.label_import import shown, write_labels
+from glovebox.label_import import shown, write_label_identities
 from glovebox.suggest import imap, imessage, label_matches, o365, signal_desktop, whatsapp
 from glovebox.suggest.ask import STOP, Question, ask
 from glovebox.suggest.config import SourceConfig, load_config
@@ -249,12 +250,12 @@ def _confirm_and_write(
         print("nothing written" if asked else "nothing to write", file=out)
         return 1 if asked else 0
     count = _identity_count(confirmed)
-    written = write_labels(Access(gate_db), confirmed, insert_only=True)
-    print(f"wrote {written} label(s)", file=out)
-    if written < count:
-        print(f"{count - written} already labeled meanwhile, left as they are", file=out)
+    inserted = write_label_identities(Access(gate_db), confirmed, insert_only=True)
+    print(f"wrote {len(inserted)} label(s)", file=out)
+    if len(inserted) < count:
+        print(f"{count - len(inserted)} already labeled meanwhile, left as they are", file=out)
     try:
-        report = label_matches.lines(label_matches.read_matches(gate_db, confirmed, labels))
+        report = label_matches.lines(label_matches.read_matches(gate_db, inserted))
     except SuggestError as error:  # the labels are written: a count that fails changes nothing
         report = [f"the stored items could not be counted: {error}"]
     for line in report:
