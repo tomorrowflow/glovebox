@@ -730,8 +730,8 @@ def test_a_classifier_that_cannot_answer_is_counted_as_unavailable() -> None:
 DECIDED_FIELDS = ("topic", "reply_needed", "action_requested", "item_kind", "urgency")
 
 
-def decided_by_label(state: str) -> dict[str, str]:
-    return {field: BY_TEXT[state].labels[field] for field in DECIDED_FIELDS}
+def decided_by_label(state: str, by_text: Mapping[str, Any] = BY_TEXT) -> dict[str, str]:
+    return {field: by_text[state].labels[field] for field in DECIDED_FIELDS}
 
 
 def write_decision_config(tmp_path: Path, decision_url: str, chat_url: str | None) -> Path:

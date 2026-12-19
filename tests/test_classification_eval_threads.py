@@ -14,6 +14,7 @@ asked. How well the real models do is the operator's run on the gateway host
 import json
 import re
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -31,9 +32,9 @@ from glovebox.thread_context import (
 )
 from tests.decision_standin import deciding
 from tests.test_classification_eval import (
-    DECIDED_FIELDS,
     SECRET_REPLY_MARK,
     SET,
+    decided_by_label,
     document,
     entry,
     ev,
@@ -98,7 +99,7 @@ def test_an_item_with_no_earlier_messages_has_none() -> None:
 
 def test_the_most_the_gate_hands_over_is_accepted() -> None:
     full = [
-        {"from": "sender", "sent": f"2026-01-15T10:0{n}Z", "text": "x" * MAX_MESSAGE_CHARS}
+        {"from": "sender", "sent": f"2026-01-15T10:{n:02d}Z", "text": "x" * MAX_MESSAGE_CHARS}
         for n in range(MAX_MESSAGES)
     ]
     oldest = {"from": "operator", "sent": "2026-01-08T12:00Z", "text": "ok"}  # exactly 7 days
@@ -240,7 +241,7 @@ def classified_as_labelled(item: Any) -> Classification:
 
 def report_of(eval_set: Any, *, used: bool = True) -> dict[str, Any]:
     outcomes = [ev.Outcome(item, classified_as_labelled(item), 1.0) for item in eval_set.items]
-    report: dict[str, Any] = ev.summary(outcomes, "m", used_earlier=used)
+    report: dict[str, Any] = ev.summary(outcomes, "m", use_earlier=used)
     return report
 
 
@@ -372,15 +373,14 @@ def test_the_threaded_set_holds_no_real_data() -> None:
 # --- the command, against stand-ins ---------------------------------------------------
 
 
-def decided_by_label(state: str) -> dict[str, str]:
-    return {field: BY_TEXT[state].labels[field] for field in DECIDED_FIELDS}
+decided_by_thread_label = partial(decided_by_label, by_text=BY_TEXT)
 
 
 def test_the_chat_model_is_asked_with_the_thread_and_the_decision_model_about_the_message_alone(
     tmp_path: Path,
 ) -> None:
     with (
-        deciding(decided_by_label) as decision,
+        deciding(decided_by_thread_label) as decision,
         model(perfect_reply, BY_REQUEST) as (url, asked),
     ):
         done = run(
@@ -404,7 +404,7 @@ def test_the_chat_model_is_asked_with_the_thread_and_the_decision_model_about_th
 
 def test_with_alone_every_message_is_asked_alone_and_the_report_says_so(tmp_path: Path) -> None:
     with (
-        deciding(decided_by_label) as decision,
+        deciding(decided_by_thread_label) as decision,
         model(perfect_reply, BY_TEXT) as (url, asked),
     ):
         done = run(
@@ -437,7 +437,7 @@ def test_the_chat_model_alone_cannot_measure_a_thread_and_the_run_is_refused(
 
 
 def test_the_decision_model_alone_cannot_measure_a_thread_either(tmp_path: Path) -> None:
-    with deciding(decided_by_label) as decision:
+    with deciding(decided_by_thread_label) as decision:
         done = run(
             "--set", THREADS_FILE, "--config", write_decision_config(tmp_path, decision.url, None)
         )
@@ -448,11 +448,8 @@ def test_the_decision_model_alone_cannot_measure_a_thread_either(tmp_path: Path)
 
 def test_a_set_with_no_threads_is_asked_exactly_as_before(tmp_path: Path) -> None:
     standalone = {item.text: item for item in SET.items}
-    with deciding(
-        lambda state: {f: standalone[state].labels[f] for f in DECIDED_FIELDS}
-    ) as decision:
-        with model(perfect_reply, standalone) as (url, asked):
-            done = run("--config", write_decision_config(tmp_path, decision.url, url), "--json")
+    with deciding(decided_by_label) as decision, model(perfect_reply, standalone) as (url, asked):
+        done = run("--config", write_decision_config(tmp_path, decision.url, url), "--json")
 
     assert done.returncode == 0, done.stderr
     assert sorted(asked) == sorted(standalone)
@@ -464,7 +461,7 @@ def test_the_report_of_a_threaded_run_is_numbers_and_group_names_only(tmp_path: 
     def reply(item: Any) -> str:
         return json.dumps({"topic": SECRET_REPLY_MARK, "explanation": SECRET_REPLY_MARK})
 
-    with deciding(decided_by_label) as decision, model(reply, BY_REQUEST) as (url, _):
+    with deciding(decided_by_thread_label) as decision, model(reply, BY_REQUEST) as (url, _):
         done = run(
             "--set", THREADS_FILE, "--config", write_decision_config(tmp_path, decision.url, url)
         )

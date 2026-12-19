@@ -45,7 +45,7 @@ import statistics
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -232,13 +232,13 @@ def _earlier(value: object, reference: datetime) -> tuple[EarlierMessage, ...]:
     messages = []
     for raw in _list(value):
         said = _object(raw)
-        sender = _text(said["from"])
-        if sender not in ("operator", "sender"):
+        role = _text(said["from"])
+        if role not in ("operator", "sender"):
             raise ValueError("an earlier message is from the operator or the sender")
         text = _text(said["text"])
         if not text or len(text) > MAX_MESSAGE_CHARS:
             raise ValueError("an earlier message has no text or too much")
-        messages.append(EarlierMessage(_minute(said["sent"]), sender == "operator", text))
+        messages.append(EarlierMessage(_minute(said["sent"]), role == "operator", text))
     sent = [message.sent for message in messages]
     if (
         len(messages) > MAX_MESSAGES
@@ -438,7 +438,7 @@ def score(outcomes: Sequence[Outcome]) -> list[Row]:
             groups.setdefault(name, []).append(outcome)
     # The groups of messages with and without earlier messages in the set, only where the set has
     # some. They name the set's thread, whether the run gave it to the model or not.
-    if any(outcome.item.earlier for outcome in outcomes):
+    if has_threads(outcome.item for outcome in outcomes):
         for outcome in outcomes:
             groups.setdefault(THREAD_GROUPS[bool(outcome.item.earlier)], []).append(outcome)
     # A field of one kind of message is mostly `absent` in the groups of language and style,
@@ -492,14 +492,14 @@ def _row(group: str, field: str, members: Sequence[Outcome]) -> Row:
     )
 
 
-def summary(outcomes: Sequence[Outcome], model: str, used_earlier: bool = True) -> dict[str, Any]:
+def summary(outcomes: Sequence[Outcome], model: str, use_earlier: bool = True) -> dict[str, Any]:
     """Everything the report holds, as numbers and the fixed names of the set's groups. A set
     with earlier messages also says whether the run gave them to the model."""
     statuses = Counter(outcome.classification.status for outcome in outcomes)
     seconds = [outcome.seconds for outcome in outcomes]
     threaded = (
-        {"earlier_messages": "given" if used_earlier else "left out"}
-        if any(outcome.item.earlier for outcome in outcomes)
+        {"earlier_messages": "given" if use_earlier else "left out"}
+        if has_threads(outcome.item for outcome in outcomes)
         else {}
     )
     return {
@@ -565,12 +565,15 @@ def model_label(config: ClassifierConfig) -> str:
     )
 
 
+def has_threads(items: Iterable[EvalItem]) -> bool:
+    return any(item.earlier for item in items)
+
+
 def check_earlier(eval_set: EvalSet, config: ClassifierConfig) -> None:
     """Refuse a set with earlier messages for a configuration that gives them to no model. Only
     the chat model of the hybrid reads them: a run of the chat model alone or of the decision
     model alone would ask every message alone and report it as if it had its thread."""
-    threaded = any(item.earlier for item in eval_set.items)
-    if threaded and (config.decision is None or config.local is None):
+    if has_threads(eval_set.items) and (config.decision is None or config.local is None):
         raise Unusable(
             "earlier messages reach only the chat model of the hybrid: the configuration needs "
             "inference.decision and inference.local, or run with --alone"
@@ -593,11 +596,12 @@ def main() -> int:
     )
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     arguments = parser.parse_args()
+    use_earlier = not arguments.alone
     try:
         eval_set = load_set(arguments.set)
         config = local_endpoint(arguments.config)
         check_range(eval_set, config.deadline_range)
-        if not arguments.alone:
+        if use_earlier:
             check_earlier(eval_set, config)
     except Unusable as problem:
         print(f"evaluation: {problem}", file=sys.stderr)
@@ -615,10 +619,10 @@ def main() -> int:
         config.deadline_range,
         progress=progress,
         zone=config.timezone,
-        use_earlier=not arguments.alone,
+        use_earlier=use_earlier,
     )
     print(file=sys.stderr)
-    report = summary(outcomes, model_label(config), used_earlier=not arguments.alone)
+    report = summary(outcomes, model_label(config), use_earlier)
     print(json.dumps(report, indent=2) if arguments.json else "\n".join(render(report)))
     return 1 if report["status"]["unavailable"] else 0
 
