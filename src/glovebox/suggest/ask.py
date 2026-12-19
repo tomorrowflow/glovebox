@@ -3,7 +3,7 @@ GLB-2.02).
 
 One question per line of a section that the bulk question does not cover. The operator types the
 label, or takes a name of a card of their own address book that the line offers (`y` for the one
-card of a person who was not proposed, a letter for each card that shares an identity): nothing a
+card of a person who was not proposed, a key for each card that shares an identity): nothing a
 messenger holds is offered or copied. An answer of one character is a command where the line
 offers it (`q` everywhere), and every such character is a valid label too, so a label that is one
 character is typed with `=` in front (`=q`); anything else is a label. A typed label is read in

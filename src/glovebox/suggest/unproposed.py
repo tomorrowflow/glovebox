@@ -46,11 +46,15 @@ class SharedIdentity:
     cards: int  # how many cards hold them
     standing: Standing
 
+    @property
+    def every(self) -> tuple[str, ...]:
+        """All the identities of the line, shared or to be labeled, sorted: what it shows."""
+        return tuple(sorted({*self.held, *self.identities}))
+
     def matches(self, text: str, country_code: str | None) -> bool:
         """Whether `text` names the identities, shared or to be labeled: part of one, of their
         digits or of the name of a card that holds them."""
-        every = [*self.held, *self.identities]
-        return find.matches(text, country_code, [*every, *self.names], every)
+        return find.matches(text, country_code, [*self.every, *self.names], self.every)
 
 
 def not_proposed(ranked: Sequence[Ranked], top: int) -> list[Unproposed]:
@@ -124,7 +128,7 @@ def in_order(entries: Iterable[Unproposed | SharedIdentity]) -> list[Unproposed 
     """The eligible ones first, then the others, each group best score first."""
 
     def key(entry: Unproposed | SharedIdentity) -> tuple[bool, float, str]:
-        who = entry.label if isinstance(entry, Unproposed) else entry.identities[0]
+        who = entry.label if isinstance(entry, Unproposed) else entry.every[0]
         return (not entry.standing.eligible, -entry.standing.score, who)
 
     return sorted(entries, key=key)

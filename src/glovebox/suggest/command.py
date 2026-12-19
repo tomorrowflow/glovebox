@@ -16,12 +16,13 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
+from string import ascii_lowercase
 from typing import TextIO
 
 from glovebox.access import Access
 from glovebox.label_import import shown, write_labels
 from glovebox.suggest import imap, imessage, o365, signal_desktop, whatsapp
-from glovebox.suggest.ask import Question, ask
+from glovebox.suggest.ask import STOP, Question, ask
 from glovebox.suggest.config import SourceConfig, load_config
 from glovebox.suggest.events import Links, SourceRead, SuggestError, merged
 from glovebox.suggest.numbers import country_code
@@ -49,8 +50,8 @@ DEFAULT_MORE = 50
 MAX_MORE = 250
 ON_A_CARD = "on a card, not proposed"
 NOT_ON_A_CARD = "not on a card"
-# The letters that choose one of the cards that share an identity, without `q`, which stops.
-OFFER_LETTERS = "abcdefghijklmnoprstuvwxyz"
+# The letters that choose one of the cards that share an identity, without the one that stops.
+OFFER_LETTERS = ascii_lowercase.replace(STOP, "")
 Entry = Candidate | Unproposed | SharedIdentity
 Reader = Callable[[SourceConfig, datetime], SourceRead]
 # What each kind needs of its entry in the config, checked for every source before any is read:
@@ -382,7 +383,7 @@ def _shared_lines(tag: str, shared: SharedIdentity, offers: Mapping[str, str]) -
     shown too, marked, since it is what the operator looks the line up by."""
     who = ", ".join(
         shown(identity) + ("" if identity in shared.identities else " (labeled)")
-        for identity in sorted({*shared.held, *shared.identities})
+        for identity in shared.every
     )
     return [
         f" {tag}  {who}, on {shared.cards} cards",

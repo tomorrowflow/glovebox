@@ -1067,7 +1067,17 @@ def test_every_name_of_a_shared_number_is_shown_with_a_key_and_q_is_never_one(
     assert world.labels() == [f"{DAVE}\t{chosen}"]
 
 
-def test_a_labeled_shared_number_still_shows_and_is_found_while_an_alias_needs_a_label(
+def test_q_stops_asking_on_a_line_with_many_names(world: World) -> None:
+    converse(world.messages, DAVE, sent=[0, 1, 2], received=[3])
+    contacts = world.contacts(*[card(f"Dave {n:02}", numbers=(DAVE,)) for n in range(18)])
+
+    status, _ = suggest(world, contacts, terminal=True, typed="q\n")
+
+    assert status == 1
+    assert world.labels() == []
+
+
+def test_a_labeled_shared_number_still_shows_and_is_found_while_an_opaque_id_needs_a_label(
     world: World,
 ) -> None:
     contacts = two_daves(world)
