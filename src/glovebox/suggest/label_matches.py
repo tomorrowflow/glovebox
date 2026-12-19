@@ -40,7 +40,7 @@ UNREADABLE = "the gate database cannot be read: check `gate_db`"
 
 
 @dataclass(frozen=True)
-class Matched:
+class LabelMatch:
     """One label just written: the identities it was stored under, how many of them have a stored
     item, and how many stored items that is in all."""
 
@@ -54,7 +54,7 @@ class Matched:
 class Matches:
     """The labels written by this run, each with its count, and the total of the others."""
 
-    written: tuple[Matched, ...]
+    written: tuple[LabelMatch, ...]
     earlier_identities: int
     earlier_items: int
     earlier_unmatched: int  # the earlier identities under which no stored item sits
@@ -94,7 +94,7 @@ def read_matches(
                 placed.add(key)
                 counts.append(stored[key][1])
         if counts:
-            written.append(Matched(label, len(counts), sum(1 for n in counts if n), sum(counts)))
+            written.append(LabelMatch(label, len(counts), sum(1 for n in counts if n), sum(counts)))
     earlier = [items for identity, (_, items) in stored.items() if identity not in placed]
     return Matches(
         tuple(written), len(earlier), sum(earlier), sum(1 for items in earlier if not items)

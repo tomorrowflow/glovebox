@@ -15,7 +15,7 @@ import pytest
 
 from glovebox.access import Access
 from glovebox.label_import import write_labels
-from glovebox.suggest import coverage
+from glovebox.suggest import label_matches
 from glovebox.suggest.events import SuggestError
 from tests.conftest import operator
 from tests.suggest_fixtures import card, converse
@@ -95,17 +95,10 @@ def test_an_identity_confirmed_twice_is_counted_once_and_for_the_label_that_was_
 ) -> None:
     world.store_items(BOB, 3)
     world.store_items(ELLA, 2)
-    write_labels(
-        Access(world.db),
-        [("Bob Sample", (BOB, BOB)), ("Bob Berg", (BOB, ELLA)), ("Ella Aaltonen", (ELLA,))],
-        insert_only=True,
-    )
+    confirmed = [("Bob Sample", (BOB, BOB)), ("Bob Berg", (BOB, ELLA)), ("Ella Aaltonen", (ELLA,))]
+    write_labels(Access(world.db), confirmed, insert_only=True)
 
-    matches = coverage.read_matches(
-        world.db,
-        [("Bob Sample", (BOB, BOB)), ("Bob Berg", (BOB, ELLA)), ("Ella Aaltonen", (ELLA,))],
-        {},
-    )
+    matches = label_matches.read_matches(world.db, confirmed, {})
 
     # The first line that named an identity got it; the others only add what is still theirs.
     assert [(m.label, m.identities, m.matching, m.items) for m in matches.written] == [
@@ -119,9 +112,12 @@ def test_the_labels_that_were_there_before_are_one_total_and_never_part_of_the_n
     world: World,
 ) -> None:
     ella_and_bob(world)
-    for contact, label in (("+4915550177", "Old One"), ("old@example.test", "Old Two")):
+    for contact, label in (
+        ("+4915550177", "Old One"),
+        ("old@example.test", "Old Two"),
+        ("+4915550188", "Old Three"),
+    ):
         operator(world.db, "label", "add", "--contact", contact, "--label", label)
-    operator(world.db, "label", "add", "--contact", "+4915550188", "--label", "Old Three")
     world.store_items("+4915550177", 2)
     world.store_items("old@example.test", 4)
     world.store_items(ELLA, 1)
@@ -192,10 +188,10 @@ def test_a_count_that_cannot_be_read_leaves_the_write_and_its_status_alone(
 ) -> None:
     ella_and_bob(world)
 
-    def refuse(*_: object) -> coverage.Matches:
+    def refuse(*_: object) -> label_matches.Matches:
         raise SuggestError("the gate database cannot be read: check `gate_db`")
 
-    monkeypatch.setattr("glovebox.suggest.coverage.read_matches", refuse)
+    monkeypatch.setattr("glovebox.suggest.label_matches.read_matches", refuse)
 
     status, output = suggest(world, world.contacts(), yes=True)
 
@@ -211,9 +207,9 @@ def test_the_count_reads_the_digests_and_the_labels_and_nothing_else_and_cannot_
     world.store_items(ELLA, 1)
     operator(world.db, "label", "add", "--contact", ELLA, "--label", "Ella Aaltonen")
 
-    assert coverage.read_matches(world.db, [], {ELLA: "Ella Aaltonen"}).earlier_items == 1
+    assert label_matches.read_matches(world.db, [], {ELLA: "Ella Aaltonen"}).earlier_items == 1
     with closing(sqlite3.connect(world.db)) as database:
-        database.set_authorizer(coverage.authorize)
+        database.set_authorizer(label_matches.authorize)
         database.execute("select identity, label, digest from contact_labels").fetchall()
         database.execute("select contact_digest from items").fetchall()
         for sql in (
