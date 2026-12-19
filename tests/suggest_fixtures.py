@@ -1,8 +1,9 @@
 """Synthetic inputs of `glovebox label suggest`: a vCard, a Messages database and a wacli store.
 
 Everything is fictional. The databases hold a sentinel in every column that carries message
-content or the name of a contact, so that a test can prove no reader ever takes one. The message
-`text` columns of the real databases are the ones named in `CONTENT_COLUMNS`.
+content, and in the name columns no reader takes, so that a test can prove no reader ever takes
+one. The name columns a reader takes hold no name unless a test gives one. The message `text`
+columns of the real databases are the ones named in `CONTENT_COLUMNS`.
 """
 
 import json
@@ -56,8 +57,10 @@ create table whatsmeow_lid_map (lid text primary key, pn text unique not null);
 # What the readers must never select.
 CHAT_CONTENT_COLUMNS = ("text", "attributedBody")
 WACLI_CONTENT_COLUMNS = ("text", "display_text", "media_caption", "sender_name", "chat_name")
-# The names a contact has in `wacli.db`: no reader selects one yet (GLB-2.03).
+# The names a contact has in `wacli.db`, and the one of them whose author is not established, which
+# no reader selects (`docs/whatsapp.md`, "The names the stores hold").
 WACLI_NAME_COLUMNS = ("push_name", "full_name", "first_name", "business_name", "system_name")
+WACLI_UNREAD_NAME_COLUMNS = ("system_name",)
 
 
 def at_age(days: int) -> datetime:
@@ -160,9 +163,13 @@ class Wacli:
             )
 
     def contact(self, jid: str, **names: str) -> None:
-        """A row of `contacts` for `jid`. Every name column holds the sentinel unless `names`
-        gives it (`push_name="Ella P"`), so that a test can tell a reader that selects one."""
-        row = {column: names.pop(column, SENTINEL) for column in WACLI_NAME_COLUMNS}
+        """A row of `contacts` for `jid`. A name column a reader takes holds no name unless `names`
+        gives one (`push_name="Ella P"`); `system_name`, which no reader takes, holds the
+        sentinel, so that a test can tell a reader that selects it."""
+        row = {
+            column: names.pop(column, SENTINEL if column in WACLI_UNREAD_NAME_COLUMNS else None)
+            for column in WACLI_NAME_COLUMNS
+        }
         assert not names, f"not name columns of contacts: {sorted(names)}"
         with self._open() as database:
             database.execute(

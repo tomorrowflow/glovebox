@@ -19,6 +19,7 @@ from typing import ClassVar
 from glovebox.label_import import E164
 from glovebox.suggest import find
 from glovebox.suggest.events import Event, Links
+from glovebox.suggest.names import Held, Hints, hints_of
 from glovebox.suggest.ranking import Standing, standing_of
 
 
@@ -31,15 +32,18 @@ class Candidate:
     hidden: str | None  # why there is none, in the words of the plan
     standing: Standing
     names: tuple[str, ...]  # the names of the cards that hold the number: for `--find` only
+    hints: Hints  # the names the messengers hold for it (GLB-2.04), where a terminal asked
 
     def matches(self, text: str, country_code: str | None) -> bool:
-        """Whether `text` names the candidate: part of one of its identities, of its number or of
-        the name of a card that holds its number (`find.matches`)."""
+        """Whether `text` names the candidate: part of one of its identities, of its number, of
+        the name of a card that holds its number or of a held name that may be shown
+        (`find.matches`)."""
         number = [self.number] if self.number else []
+        named = [hint.text for hint in self.hints.offered]
         return find.matches(
             text,
             country_code,
-            [*self.identities, *self.names, *number],
+            [*self.identities, *self.names, *named, *number],
             [*self.identities, *number],
         )
 
@@ -57,12 +61,14 @@ def find_unmatched(
     on_cards: Collection[str],
     names: Mapping[str, Sequence[str]],
     now: datetime,
+    held_names: Mapping[str, Sequence[Held]],
 ) -> Unmatched:
     """The candidates among the events that belong to no person, and how many distinct
     identities there are in all: those a candidate lists and those of a chat with no contact
     day, so the count never says less than the lines do. `on_cards` is every identity that is
     on a card, those that two cards share included: none is a candidate, and none is the
-    other ID of one."""
+    other ID of one. `held_names` are the names the messengers hold under an identity, which a
+    candidate takes for every identity a source recorded for it."""
     groups: defaultdict[str, list[Event]] = defaultdict(list)
     event_identities: set[str] = set()
     for event in unowned:
@@ -95,6 +101,7 @@ def find_unmatched(
                 hidden,
                 standing,
                 tuple(held_by),
+                hints_of(name for i in channels for name in held_names.get(i, ())),
             )
         )
     candidates.sort(key=lambda c: (not c.standing.eligible, -c.standing.score, c.identities))

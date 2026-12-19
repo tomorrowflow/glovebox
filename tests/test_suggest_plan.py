@@ -7,7 +7,6 @@ the day N days before the pinned clock (`tests.conftest.NOW`). All names, IDs an
 fictional.
 """
 
-import io
 import os
 import pty
 import sqlite3
@@ -15,112 +14,34 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from contextlib import closing
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 from glovebox.access import Access
 from glovebox.label_import import write_labels
-from glovebox.suggest import command
 from glovebox.suggest.events import SuggestError
 from tests.conftest import clean_environment, operator
 from tests.signal_desktop_fixtures import CANNED_SIGNAL, canned_signal, millis
 from tests.suggest_fixtures import (
-    NOW_AT,
     Messages,
     Session,
     Wacli,
-    address_book,
     card,
     converse,
     sidecar_config,
 )
+from tests.suggest_world import ELLA, Terminal, World, make_world, section, suggest
 
-ELLA = "ella@example.test"
 BOB = "+4915550101"
 BOB_JID = "4915550101@s.whatsapp.net"
 LID = "98765432101234@lid"
 SERVICE_ID = "0c0ffee0-aaaa-4bbb-8ccc-0123456789ab"
 
 
-class Terminal(io.StringIO):
-    def isatty(self) -> bool:
-        return True
-
-
-@dataclass
-class World:
-    tmp_path: Path
-    db: Path
-    messages: Messages
-    wacli: Wacli
-    config: Path
-
-    def contacts(self, *cards: list[str]) -> Path:
-        return address_book(self.tmp_path, *(cards or (card("Ella Aaltonen", emails=(ELLA,)),)))
-
-    def labels(self) -> list[str]:
-        return operator(self.db, "label", "list").stdout.splitlines()
-
-
 @pytest.fixture
 def world(tmp_path: Path) -> World:
-    db = tmp_path / "glovebox.db"
-    operator(db, "label", "list")  # makes the gate's database
-    messages = Messages(tmp_path / "chat.db")
-    wacli = Wacli(tmp_path / "wacli.db")
-    config = sidecar_config(
-        tmp_path,
-        db,
-        {"kind": "imessage", "path": str(messages.path)},
-        {"kind": "whatsapp", "path": str(wacli.path)},
-    )
-    return World(tmp_path, db, messages, wacli, config)
-
-
-def suggest(
-    world: World,
-    contacts: Path,
-    *,
-    typed: str = "",
-    terminal: bool = False,
-    out: io.StringIO | None = None,
-    stdin: io.StringIO | None = None,
-    yes: bool = False,
-    more: int = command.DEFAULT_MORE,
-    find: str | None = None,
-    region: str | None = None,
-    top: int = command.DEFAULT_TOP,
-) -> tuple[int, str]:
-    """Run the command as `command.run`, on a terminal or not, and return its status and what it
-    printed."""
-    out = out or (Terminal() if terminal else io.StringIO())
-    stdin = stdin or (Terminal(typed) if terminal else io.StringIO(typed))
-    status = command.run(
-        contacts,
-        world.config,
-        top=top,
-        region=region,
-        yes=yes,
-        now=NOW_AT,
-        out=out,
-        stdin=stdin,
-        more=more,
-        find=find,
-    )
-    return status, out.getvalue()
-
-
-def section(output: str, title: str = "not on a card") -> list[str]:
-    """The lines of a section of the plan, its heading first."""
-    lines = output.splitlines()
-    start = next(place for place, line in enumerate(lines) if line.startswith(title))
-    end = next(
-        (place for place in range(start + 1, len(lines)) if lines[place][:1] not in ("", " ")),
-        len(lines),
-    )
-    return lines[start:end]
+    return make_world(tmp_path)
 
 
 def three_numbers(world: World) -> None:

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.signal_desktop_fixtures import JSON_NAME_KEYS, NAME_COLUMNS, SignalDesktop
+from tests.signal_desktop_fixtures import JSON_NAME_KEYS, NAME_COLUMNS, in_memory_signal
 from tests.signal_desktop_fixtures import SCHEMA as SIGNAL_SCHEMA
 from tests.suggest_fixtures import SENTINEL, Session, Wacli
 
@@ -62,17 +62,6 @@ def test_the_signal_builder_has_the_conversations_table_the_guide_records() -> N
     assert shape(database, "conversations") == recorded("contact-labels.md", "conversations")
 
 
-def in_memory_signal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[SignalDesktop, sqlite3.Connection]:
-    """The builder's statements, run in memory: they need no SQLCipher."""
-    database = sqlite3.connect(":memory:")
-    database.executescript(SIGNAL_SCHEMA)
-    desktop = SignalDesktop(tmp_path)
-    monkeypatch.setattr(desktop, "_run", database.executescript)
-    return desktop, database
-
-
 def test_a_signal_profile_name_is_in_its_column_and_in_the_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -86,7 +75,7 @@ def test_a_signal_profile_name_is_in_its_column_and_in_the_json(
     assert json.loads(document)["profileName"] == "Bobby P"
 
 
-def test_a_signal_conversation_has_the_sentinel_in_every_name_and_the_names_it_is_given(
+def test_a_signal_conversation_has_no_name_column_filled_and_the_sentinel_in_its_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     desktop, database = in_memory_signal(tmp_path, monkeypatch)
@@ -101,14 +90,14 @@ def test_a_signal_conversation_has_the_sentinel_in_every_name_and_the_names_it_i
         ).fetchone()
         for one in ("ella", "bob")
     )
-    assert ella[:4] == (SENTINEL,) * 4
+    assert ella[:4] == (None,) * 4
     assert json.loads(ella[4]) == {
         **dict.fromkeys(JSON_NAME_KEYS, SENTINEL),
         "serviceId": None,
         "pni": None,
         "e164": "+4915550101",
     }
-    assert bob[1] == "O'Neil" and bob[0] == SENTINEL
+    assert bob[1] == "O'Neil" and bob[0] is None
     assert json.loads(bob[4])["nicknameGivenName"] == "Bobby"
 
     desktop.without_name_columns()
@@ -116,7 +105,9 @@ def test_a_signal_conversation_has_the_sentinel_in_every_name_and_the_names_it_i
     assert left.isdisjoint({"json", *NAME_COLUMNS}) and {"id", "type", "e164", "serviceId"} <= left
 
 
-def test_a_wacli_contact_has_the_sentinel_in_every_name_column(tmp_path: Path) -> None:
+def test_a_wacli_contact_has_no_name_but_the_sentinel_in_the_column_no_reader_takes(
+    tmp_path: Path,
+) -> None:
     wacli = Wacli(tmp_path / "wacli.db")
     wacli.contact("491701111111@s.whatsapp.net")
 
@@ -124,7 +115,7 @@ def test_a_wacli_contact_has_the_sentinel_in_every_name_column(tmp_path: Path) -
         row = database.execute(
             "select push_name, full_name, first_name, business_name, system_name from contacts"
         ).fetchone()
-    assert row == (SENTINEL,) * 5
+    assert row == (None, None, None, None, SENTINEL)
 
 
 def test_a_wacli_contact_takes_the_names_a_test_gives_it(tmp_path: Path) -> None:
@@ -133,4 +124,4 @@ def test_a_wacli_contact_takes_the_names_a_test_gives_it(tmp_path: Path) -> None
 
     with sqlite3.connect(wacli.path) as database:
         row = database.execute("select push_name, first_name, full_name from contacts").fetchone()
-    assert row == ("Ella P", "Ella", SENTINEL)
+    assert row == ("Ella P", "Ella", None)

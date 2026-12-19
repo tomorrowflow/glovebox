@@ -10,13 +10,14 @@ The database is a real SQLCipher database, written and read through the `sqlciph
 `tests/fake_desktop_tools.py` records and passes on to the real one. There is no substitute format:
 a test that needs a database is marked `requires_sqlcipher` and is skipped, with the reason shown,
 where the command is not installed. Every `messages` row holds `SENTINEL` in `body` and in `json`,
-the columns the source must never select, and so does every name of a conversation, in its columns
-and in its `json`.
+the columns the source must never select, and so does every name of a conversation in its `json`.
+A name column of a conversation holds no name unless a test gives one.
 """
 
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -57,7 +58,7 @@ create table messages (
 );
 """
 # The name columns of `conversations`, and the name keys of its `json` as the operator relayed them
-# from `ts/model-types.std.ts`: no reader selects one yet (GLB-2.03).
+# from `ts/model-types.std.ts`: the source reads the four columns and no key of the `json`.
 NAME_COLUMNS = ("name", "profileName", "profileFamilyName", "profileFullName")
 JSON_NAME_KEYS = (
     "name",
@@ -75,20 +76,50 @@ REPO = Path(__file__).resolve().parent.parent
 CANNED_SIGNAL = ("signal_desktop", {"path": "/nowhere"})  # `SourceConfig` arguments
 
 
-def canned_signal(monkeypatch: pytest.MonkeyPatch, rows: list[list[str]]) -> None:
+def canned_signal(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[list[str]],
+    *,
+    names: list[list[str]] | None = None,
+    name_columns: tuple[str, ...] = NAME_COLUMNS,
+    asked: list[str] | None = None,
+) -> None:
     """Make the `signal_desktop` source read `rows` (conversation, message type, `sent_at` in
     milliseconds, `e164`, `serviceId`) instead of a database: no Keychain, no `sqlcipher`. The
-    tests of the real database, which need the tool, are those that use `SignalDesktop`."""
+    schema has `name_columns` of `conversations` besides the ones the events need, and the question
+    for the names is answered with `names` (`e164`, `serviceId`, then a value for each name column
+    that the schema has, or a flag where the run has no terminal). `asked` collects every query.
+    The tests of the real database, which need the tool, are those that use `SignalDesktop`."""
     schema = [["messages", column] for column in signal_desktop.REQUIRED_COLUMNS["messages"]] + [
-        ["conversations", column] for column in signal_desktop.REQUIRED_COLUMNS["conversations"]
+        ["conversations", column]
+        for column in (*signal_desktop.REQUIRED_COLUMNS["conversations"], *name_columns)
     ]
+
+    def answer(database: Path, key: str, sql: str) -> list[list[str]]:
+        if asked is not None:
+            asked.append(sql)
+        if "pragma_table_info" in sql:
+            return schema
+        if "from conversations c" not in sql:
+            return rows
+        if "is not null" in sql:  # the flags a run with no terminal asks for, as the database says
+            return [[*row[:2], *("1" if cell else "0" for cell in row[2:])] for row in names or []]
+        return list(names or [])
+
     monkeypatch.setattr(signal_desktop, "_key_of", lambda home: "k")
     monkeypatch.setattr(signal_desktop, "_copy_database", lambda folder, scratch: scratch / "db")
-    monkeypatch.setattr(
-        signal_desktop,
-        "_sqlcipher",
-        lambda database, key, sql: schema if "pragma_table_info" in sql else rows,
-    )
+    monkeypatch.setattr(signal_desktop, "_sqlcipher", answer)
+
+
+def in_memory_signal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple["SignalDesktop", sqlite3.Connection]:
+    """The builder's statements, run in memory: they need no SQLCipher."""
+    database = sqlite3.connect(":memory:")
+    database.executescript(SCHEMA)
+    desktop = SignalDesktop(tmp_path)
+    monkeypatch.setattr(desktop, "_run", database.executescript)
+    return desktop, database
 
 
 def millis(age: int) -> str:
@@ -168,21 +199,23 @@ class SignalDesktop:
         service_id: str | None = None,
         names: Mapping[str, str] | None = None,
     ) -> None:
-        """A conversation. Every name column and every name key of its `json` holds the sentinel
-        unless `names` gives it (`profileName="Ella P"`), so that a test can tell a reader that
+        """A conversation. A name column holds no name unless `names` gives one
+        (`profileName="Ella P"`), and every name key of its `json`, where the names no reader takes
+        are, holds the sentinel unless `names` gives it, so that a test can tell a reader that
         selects one."""
-        held = {key: SENTINEL for key in (*NAME_COLUMNS, *JSON_NAME_KEYS)} | dict(names or {})
-        assert held.keys() <= {*NAME_COLUMNS, *JSON_NAME_KEYS}, "not a name of a conversation"
+        given = dict(names or {})
+        assert given.keys() <= {*NAME_COLUMNS, *JSON_NAME_KEYS}, "not a name of a conversation"
+        in_json = {key: SENTINEL for key in JSON_NAME_KEYS} | given
         document = json.dumps(
             {
-                **{key: held[key] for key in JSON_NAME_KEYS},
+                **{key: in_json[key] for key in JSON_NAME_KEYS},
                 "serviceId": service_id,
                 "pni": None,
                 "e164": e164,
             }
         )
         columns = ("id", "type", "e164", "serviceId", "json", *NAME_COLUMNS)
-        values = (name, type, e164, service_id, document, *(held[one] for one in NAME_COLUMNS))
+        values = (name, type, e164, service_id, document, *(given.get(one) for one in NAME_COLUMNS))
         self._run(
             f"insert into conversations ({', '.join(columns)}) "
             f"values ({', '.join(sql_text(value) for value in values)});"

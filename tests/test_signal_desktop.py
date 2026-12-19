@@ -19,7 +19,9 @@ import pytest
 from glovebox.suggest import signal_desktop
 from glovebox.suggest.config import SourceConfig
 from glovebox.suggest.events import SourceRead, SuggestError
+from glovebox.suggest.names import Held
 from tests.conftest import operator
+from tests.hostile import CORPUS
 from tests.signal_desktop_fixtures import (
     ENCRYPTED_KEY,
     KEY,
@@ -41,6 +43,7 @@ from tests.suggest_fixtures import (
 
 ELLA = "+491701111111"
 TOM = "+491702222222"
+SERVICE_ID = "0c0ffee0-aaaa-4bbb-8ccc-0123456789ab"
 SCHEMA_NOT_RECOGNIZED = "Signal Desktop schema not recognized, skipped"
 
 
@@ -53,11 +56,13 @@ def scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folder
 
 
-def read(desktop: SignalDesktop, monkeypatch: pytest.MonkeyPatch) -> SourceRead:
+def read(
+    desktop: SignalDesktop, monkeypatch: pytest.MonkeyPatch, *, reveal: bool = False
+) -> SourceRead:
     for name, value in desktop.environment().items():
         monkeypatch.setenv(name, value)
     return signal_desktop.read_events(
-        SourceConfig("signal_desktop", {"path": str(desktop.home)}), at_age(2000)
+        SourceConfig("signal_desktop", {"path": str(desktop.home)}), at_age(2000), reveal=reveal
     )
 
 
@@ -356,8 +361,63 @@ def test_no_message_text_is_in_the_events_the_output_or_the_temporary_folder(
     # The same run over a database with no column a message's text or a name could be read from.
     desktop.without_content_columns()
     desktop.without_name_columns()
-    assert len(read(desktop, monkeypatch).events) == 4
+    without = read(desktop, monkeypatch)
+    assert len(without.events) == 4 and without.names == {}
+    assert (without.note or "").endswith(", names not available")
     assert suggest(db, contacts, config, desktop, scratch).returncode == 0
+
+
+@requires_sqlcipher
+def test_the_names_are_read_from_the_columns_of_the_conversations_of_the_window_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path
+) -> None:
+    desktop = SignalDesktop(tmp_path)
+    desktop.conversation(
+        "ella",
+        e164=ELLA,
+        service_id=SERVICE_ID,
+        names={"name": "Ella Sample", "profileName": "Elli", "nicknameGivenName": "El"},
+    )
+    desktop.conversation("tom", e164=TOM, names={"name": "Tom Old"})
+    desktop.conversation("group", type="group", names={"name": "The Group"})
+    desktop.message("ella", type="outgoing", age=1)
+    desktop.message("tom", type="outgoing", age=3000)  # before the window of the read
+    desktop.message("group", type="outgoing", age=1)
+
+    shown = read(desktop, monkeypatch, reveal=True)
+    flagged = read(desktop, monkeypatch)
+
+    expected = (
+        Held(signal_desktop.NAME_KINDS["name"], "Ella Sample"),
+        Held(signal_desktop.NAME_KINDS["profileName"], "Elli"),
+    )
+    assert shown.names == {ELLA: expected, SERVICE_ID: expected}
+    assert flagged.names == {
+        key: (
+            Held(signal_desktop.NAME_KINDS["name"], None, unread=True),
+            Held(signal_desktop.NAME_KINDS["profileName"], None, unread=True),
+        )
+        for key in (ELLA, SERVICE_ID)
+    }
+    assert SENTINEL not in repr(shown) + repr(flagged)  # the nickname and the rest of `json`
+    assert "Ella" not in repr(flagged)
+
+
+@requires_sqlcipher
+@pytest.mark.parametrize("column", sorted(signal_desktop.NAME_KINDS))
+def test_a_hostile_name_in_any_column_comes_back_whole_and_only_one_that_passes_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scratch: Path, column: str
+) -> None:
+    desktop = SignalDesktop(tmp_path)
+    for index, text in enumerate(CORPUS.values()):
+        desktop.conversation(f"c{index}", e164=f"+4915550{index:03d}", names={column: text})
+        desktop.message(f"c{index}", type="outgoing", age=1)
+
+    read_names = read(desktop, monkeypatch, reveal=True).names
+
+    kept = [name.text for held in read_names.values() for name in held if name.text]
+    assert kept == [CORPUS["marker"]]
+    assert len(read_names) == len(CORPUS)  # one name held for each, the rest with no text
 
 
 def test_a_config_that_does_not_list_the_source_never_touches_signal_desktop(

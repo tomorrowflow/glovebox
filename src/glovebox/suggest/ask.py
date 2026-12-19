@@ -2,9 +2,11 @@
 GLB-2.02).
 
 One question per line of a section that the bulk question does not cover. The operator types the
-label, or takes a name of a card of their own address book that the line offers (`y` for the one
-card of a person who was not proposed, a key for each card that shares an identity): nothing a
-messenger holds is offered or copied. An answer of one character is a command where the line
+label, or takes a name the line offers: a name of a card of their own address book (`y` for the one
+card of a person who was not proposed, a key for each card that shares an identity), or a name a
+messenger holds for the contact of that line (GLB-2.04, `suggest/names.py`): a letter for one from
+the operator's phone contacts, `!` and a letter for one the contact chose, which already passed the
+label rule. A key is that line's only. An answer of one character is a command where the line
 offers it (`q` everywhere), and every such character is a valid label too, so a label that is one
 character is typed with `=` in front (`=q`); anything else is a label. A typed label is read in
 Unicode normal form C and must pass the label rule, or the line is asked again.
@@ -39,7 +41,8 @@ class Question:
     identities: tuple[str, ...]  # what a label would be written under
     subject: str  # what the question names after the tag: an ID, a person
     # A key the line accepts -> the label it stands for: a name of the operator's own address
-    # book, valid as a label. Never one a messenger holds.
+    # book, or one a messenger holds for this line's contact, valid as a label either way. The
+    # key of a name the contact chose is `!` and a letter, which is no part of a label.
     offers: Mapping[str, str] = field(default_factory=dict)
 
 
