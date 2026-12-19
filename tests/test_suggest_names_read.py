@@ -240,7 +240,7 @@ def test_without_a_terminal_a_signal_name_is_only_a_flag(monkeypatch: pytest.Mon
     read = read_signal(
         monkeypatch,
         [["bob", "outgoing", millis(1), "+4915550101", ""]],
-        [["+4915550101", "", "1", "0", "0", "1"]],
+        [["+4915550101", "", "Bob Sample", "", "", "Bobby"]],  # the canned database answers flags
         reveal=False,
     )
 

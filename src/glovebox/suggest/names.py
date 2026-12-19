@@ -39,6 +39,8 @@ class Kind:
 
 @dataclass(frozen=True)
 class Held:
+    """A name a store holds under one field of one contact."""
+
     kind: Kind
     text: str | None  # the name, if it passes the label rule; never any other text
     unread: bool = False  # a name is held, and there was no terminal to show it on
@@ -58,6 +60,12 @@ class Hints:
     offered: tuple[Hint, ...] = ()  # the operator's own names first, then the contact's
     refused: bool = False  # a name is held that is no valid label: not shown
     unread: bool = False  # a name is held, and shown on a terminal only
+
+
+def asked_for(column: str, *, reveal: bool) -> str:
+    """What a query selects in place of the name column `column` (written as the query names it):
+    the column on a terminal, and otherwise the flag that `held` reads, 1 where it holds a name."""
+    return column if reveal else f"({column} is not null and {column} <> '')"
 
 
 def held(kind: Kind, value: object, *, reveal: bool) -> Held | None:

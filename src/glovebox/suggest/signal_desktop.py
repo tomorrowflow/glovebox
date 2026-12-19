@@ -43,7 +43,7 @@ from glovebox.label_import import E164
 from glovebox.labels import sender_identity
 from glovebox.suggest.config import SourceConfig
 from glovebox.suggest.events import Event, Links, SourceRead, SuggestError
-from glovebox.suggest.names import NAMES_NOT_AVAILABLE, Author, Held, Kind, held
+from glovebox.suggest.names import NAMES_NOT_AVAILABLE, Author, Held, Kind, asked_for, held
 
 KIND = "signal_desktop"
 CHANNEL = "signal"
@@ -120,11 +120,9 @@ def names_query(columns: Sequence[str], since: int, *, reveal: bool) -> str:
     """The question for the names of the private conversations that have a message since `since`
     (milliseconds): the number and `serviceId` of each, and `columns`, which are keys of
     `NAME_KINDS`. Without `reveal`, each is a flag that says whether the column holds a name."""
-    shown = [
-        f"c.{one}" if reveal else f"(c.{one} is not null and c.{one} <> '')" for one in columns
-    ]
+    asked = [asked_for(f"c.{one}", reveal=reveal) for one in columns]
     return (
-        f"select c.e164, c.serviceId, {', '.join(shown)}\n"
+        f"select c.e164, c.serviceId, {', '.join(asked)}\n"
         "from conversations c\n"
         "where c.type = 'private' and exists (select 1 from messages m "
         "where m.conversationId = c.id and m.type in ('incoming', 'outgoing') "
@@ -157,7 +155,7 @@ def read_events(source: SourceConfig, since: datetime, *, reveal: bool = False) 
     read = _read_of(rows, time.monotonic() - started)
     if name_rows is None:
         return replace(read, note=f"{read.note}, {NAMES_NOT_AVAILABLE}")
-    return replace(read, names=_names_of(name_rows, present, reveal))
+    return replace(read, names=_conversation_names(name_rows, present, reveal))
 
 
 def _names_rows(database: Path, key: str, sql: str) -> list[list[str]] | None:
@@ -169,7 +167,7 @@ def _names_rows(database: Path, key: str, sql: str) -> list[list[str]] | None:
         return None
 
 
-def _names_of(
+def _conversation_names(
     rows: list[list[str]], columns: Sequence[str], reveal: bool
 ) -> dict[str, tuple[Held, ...]]:
     """The names of each conversation, under its number and its `serviceId` (a `PNI:` is no key

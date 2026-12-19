@@ -29,7 +29,7 @@ from glovebox.suggest.events import (
     SourceRead,
     SuggestError,
 )
-from glovebox.suggest.names import NAMES_NOT_AVAILABLE, Author, Held, Kind, held
+from glovebox.suggest.names import NAMES_NOT_AVAILABLE, Author, Held, Kind, asked_for, held
 
 CHANNEL = "whatsapp"
 DIRECT_SUFFIX = lid_map.NUMBER_SUFFIX
@@ -105,7 +105,7 @@ def read_events(source: SourceConfig, since: datetime, *, reveal: bool = False) 
         else lid_map.LidMap({})
     )
     links = _links_of(chats, chat_lids, joined, senders)
-    names = _names_of(source, chats, joined.numbers, reveal)
+    names = _contact_names(source, chats, joined.numbers, reveal)
     note = _note_of(
         len(chat_lids),
         len(chat_lids) - len(links.hidden),
@@ -124,7 +124,7 @@ def read_events(source: SourceConfig, since: datetime, *, reveal: bool = False) 
     )
 
 
-def _names_of(
+def _contact_names(
     source: SourceConfig, chats: set[str], numbers: Mapping[str, str], reveal: bool
 ) -> dict[str, tuple[Held, ...]] | None:
     """The names held for each chat of the window, or None where the store's `contacts` is not the
@@ -137,14 +137,14 @@ def _names_of(
             keys[chat].append(f"{number.removeprefix('+')}{DIRECT_SUFFIX}")
     wanted = sorted({key for ids in keys.values() for key in ids})
     columns = list(NAME_KINDS)
-    shown = columns if reveal else [f"({one} is not null and {one} <> '')" for one in columns]
+    asked = [asked_for(one, reveal=reveal) for one in columns]
     rows: dict[str, tuple[object, ...]] = {}
     try:
         with open_read_only(source.path()) as database:
             for start in range(0, len(wanted), JIDS_PER_QUERY):
                 part = wanted[start : start + JIDS_PER_QUERY]
                 cursor = database.execute(
-                    f"select jid, {', '.join(shown)} from contacts "
+                    f"select jid, {', '.join(asked)} from contacts "
                     f"where lower(jid) in ({', '.join('?' * len(part))})",
                     part,
                 )
@@ -163,6 +163,7 @@ def _names_of(
 def _held_in(
     ids: Iterable[str], rows: Mapping[str, tuple[object, ...]], columns: list[str], reveal: bool
 ) -> Iterable[Held]:
+    """The names of the contact rows of `ids`, one for each column that holds one."""
     for identity in ids:
         for column, value in zip(columns, rows.get(identity, ()), strict=False):
             if (name := held(NAME_KINDS[column], value, reveal=reveal)) is not None:

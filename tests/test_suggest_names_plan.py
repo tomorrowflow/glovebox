@@ -16,10 +16,18 @@ import pytest
 
 from glovebox.formats import is_label
 from glovebox.suggest import signal_desktop, whatsapp
-from tests.hostile import CORPUS, assert_no_corpus, fragments_of
+from tests.conftest import GateStarter
+from tests.hostile import (
+    CORPUS,
+    assert_no_corpus,
+    fragments_of,
+    hostile_mail_fixture,
+    observe_gate,
+)
 from tests.signal_desktop_fixtures import CANNED_SIGNAL, canned_signal, millis
 from tests.suggest_fixtures import SENTINEL, card, converse, sidecar_config, snapshot
 from tests.suggest_world import World, make_world, section, suggest
+from tests.test_gate import write_fixture
 
 BOB = "+4915550101"
 BOB_JID = "4915550101@s.whatsapp.net"
@@ -277,12 +285,16 @@ def test_a_hostile_name_in_any_signal_column_is_shown_only_if_it_passes_the_labe
         world.tmp_path, world.db, {"kind": CANNED_SIGNAL[0], **CANNED_SIGNAL[1]}
     )
 
-    _, on_a_terminal = suggest(world, world.contacts(), terminal=True)
+    contacts = world.contacts()
+    _, on_a_terminal = suggest(world, contacts, terminal=True)
+    _, off_a_terminal = suggest(world, contacts)
 
     assert not {fragment for fragment in fragments_of(FAILING) if fragment in on_a_terminal.lower()}
     kind = signal_desktop.NAME_KINDS[column]
     assert f"{CORPUS['marker']}  {kind.source}: {kind.author.value}" in on_a_terminal
     assert on_a_terminal.count("is no valid label: not shown") == len(FAILING)
+    assert_no_corpus({"without a terminal": off_a_terminal})
+    assert off_a_terminal.splitlines().count(HELD_ON_A_TERMINAL_ONLY) == len(CORPUS)
 
 
 def test_a_signal_chat_that_hides_its_number_offers_the_profile_name_under_its_service_id(
@@ -322,16 +334,18 @@ def test_a_store_whose_names_cannot_be_read_says_so_and_still_lists_its_chats(
     assert section(output)[1].startswith(f" u1  whatsapp {BOB_JID}")
 
 
+@pytest.mark.parametrize("column", sorted(whatsapp.NAME_KINDS))
 def test_no_name_is_in_a_log_a_history_a_subprocess_or_a_file(
     world: World,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     capsys: pytest.CaptureFixture[str],
+    column: str,
 ) -> None:
     for index, text in enumerate(CORPUS.values()):
         jid = f"4915550{index:03d}@s.whatsapp.net"
         chat(world, jid)
-        world.wacli.contact(jid, push_name=text, full_name=f"Name {index}")
+        world.wacli.contact(jid, **{column: text})
     contacts = world.contacts()
     before = (world.db.read_bytes(), snapshot(world.tmp_path))
 
@@ -352,3 +366,22 @@ def test_no_name_is_in_a_log_a_history_a_subprocess_or_a_file(
     assert caplog.text + captured.out + captured.err == ""
     monkeypatch.undo()  # listing the labels runs the command line
     assert world.labels() == []
+
+
+@pytest.mark.anyio
+async def test_a_gate_started_on_the_database_afterwards_holds_no_name_that_was_not_confirmed(
+    world: World, start_gate: GateStarter
+) -> None:
+    for index, text in enumerate(CORPUS.values()):
+        jid = f"4915550{index:03d}@s.whatsapp.net"
+        chat(world, jid)
+        world.wacli.contact(jid, push_name=text, full_name=text)
+    contacts = world.contacts()
+    suggest(world, contacts, terminal=True, typed="\n")
+    suggest(world, contacts)
+
+    fixture = write_fixture(world.tmp_path / "hostile.json", hostile_mail_fixture())
+    with start_gate(mail_fixture=fixture) as gate:
+        channels = await observe_gate(gate)
+
+    assert_no_corpus(channels)

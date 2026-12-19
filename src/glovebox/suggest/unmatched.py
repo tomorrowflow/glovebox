@@ -14,7 +14,6 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from types import MappingProxyType
 from typing import ClassVar
 
 from glovebox.label_import import E164
@@ -62,13 +61,13 @@ def find_unmatched(
     on_cards: Collection[str],
     names: Mapping[str, Sequence[str]],
     now: datetime,
-    held: Mapping[str, Sequence[Held]] = MappingProxyType({}),
+    held_names: Mapping[str, Sequence[Held]],
 ) -> Unmatched:
     """The candidates among the events that belong to no person, and how many distinct
     identities there are in all: those a candidate lists and those of a chat with no contact
     day, so the count never says less than the lines do. `on_cards` is every identity that is
     on a card, those that two cards share included: none is a candidate, and none is the
-    other ID of one. `held` are the names the messengers hold under an identity, which a
+    other ID of one. `held_names` are the names the messengers hold under an identity, which a
     candidate takes for every identity a source recorded for it."""
     groups: defaultdict[str, list[Event]] = defaultdict(list)
     event_identities: set[str] = set()
@@ -102,7 +101,7 @@ def find_unmatched(
                 hidden,
                 standing,
                 tuple(held_by),
-                hints_of(name for i in channels for name in held.get(i, ())),
+                hints_of(name for i in channels for name in held_names.get(i, ())),
             )
         )
     candidates.sort(key=lambda c: (not c.standing.eligible, -c.standing.score, c.identities))

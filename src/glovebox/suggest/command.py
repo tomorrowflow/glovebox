@@ -137,8 +137,10 @@ def run(
     proposals = [entry for entry in eligible if not entry.person.labeled]
     chosen = proposals[:top]
     already = [entry for entry in eligible if entry.person.labeled]
-    names = _names_of(reads)
-    found = find_unmatched(unowned, links, labels, on_cards, card_names(cards, code), now, names)
+    held_names = _merged_names(reads)
+    found = find_unmatched(
+        unowned, links, labels, on_cards, card_names(cards, code), now, held_names
+    )
 
     for line in _plan_lines(chosen, proposals, top, already):
         print(line, file=out)
@@ -467,7 +469,7 @@ def _plan_lines(
     return lines
 
 
-def _names_of(reads: Sequence[SourceRead]) -> dict[str, tuple[Held, ...]]:
+def _merged_names(reads: Sequence[SourceRead]) -> dict[str, tuple[Held, ...]]:
     """The names the sources hold, under every identity one of them holds a name for."""
     names: dict[str, tuple[Held, ...]] = {}
     for read in reads:

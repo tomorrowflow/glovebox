@@ -100,7 +100,11 @@ def canned_signal(
             asked.append(sql)
         if "pragma_table_info" in sql:
             return schema
-        return list(names or []) if "from conversations c" in sql else rows
+        if "from conversations c" not in sql:
+            return rows
+        if "is not null" in sql:  # the flags a run with no terminal asks for, as the database says
+            return [[*row[:2], *("1" if cell else "0" for cell in row[2:])] for row in names or []]
+        return list(names or [])
 
     monkeypatch.setattr(signal_desktop, "_key_of", lambda home: "k")
     monkeypatch.setattr(signal_desktop, "_copy_database", lambda folder, scratch: scratch / "db")
