@@ -97,12 +97,11 @@ def test_an_item_with_no_earlier_messages_has_none() -> None:
 
 
 def test_the_most_the_gate_hands_over_is_accepted() -> None:
-    day, hour = "2026-01-08", "T12:00Z"  # exactly seven days before the reference
     full = [
         {"from": "sender", "sent": f"2026-01-15T10:0{n}Z", "text": "x" * MAX_MESSAGE_CHARS}
         for n in range(MAX_MESSAGES)
     ]
-    oldest = {"from": "operator", "sent": day + hour, "text": "ok"}
+    oldest = {"from": "operator", "sent": "2026-01-08T12:00Z", "text": "ok"}  # exactly 7 days
 
     assert len(ev.parse_set(document(entry(earlier=full))).items[0].earlier) == MAX_MESSAGES
     assert ev.parse_set(document(entry(earlier=[oldest]))).items[0].earlier[0].sent == (
@@ -189,13 +188,11 @@ class Recording:
     def classify_in_thread(
         self, text: str, topics: Any, reference: Any, earlier: tuple[EarlierMessage, ...]
     ) -> str:
-        self.in_thread.append((text, tuple(earlier)))
+        self.in_thread.append((text, earlier))
         return "{}"
 
 
-def test_an_item_in_a_thread_is_classified_with_its_earlier_messages_and_one_without_is_not() -> (
-    None
-):
+def test_only_an_item_in_a_thread_is_classified_with_earlier_messages() -> None:
     parsed = ev.parse_set(
         document(
             entry(id="a", text="threaded", earlier=[OPERATOR_SAID]), entry(id="b", text="alone")
