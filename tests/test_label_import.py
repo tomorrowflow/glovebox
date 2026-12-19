@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from glovebox.access import Access, AccessError
-from glovebox.label_import import write_labels
+from glovebox.label_import import write_label_identities, write_labels
 from tests.conftest import operator
 from tests.test_labels import JURGEN, labelled
 
@@ -349,6 +349,19 @@ def test_an_insert_only_write_keeps_a_label_that_exists_and_counts_what_it_wrote
         "ella@example.test\tElla Fitz",
         "tom@example.test\tElla Fitz",
     ]
+
+
+def test_the_write_names_the_identities_it_inserted_and_not_the_ones_that_kept_a_label(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "glovebox.db"
+    labelled(db, "label", "add", "--contact", "ella@example.test", "--label", "Ella Fitz")
+    # The same label text as the stored one: only the transaction knows what it inserted.
+    selection = [("Ella Fitz", ("ELLA@example.test", "tom@example.test"))]
+
+    assert write_label_identities(Access(db), selection, insert_only=True) == ["tom@example.test"]
+    assert write_label_identities(Access(db), selection, insert_only=True) == []
+    assert write_labels(Access(db), selection) == 2
 
 
 def test_a_name_that_breaks_the_label_rule_is_reported_and_never_trimmed_or_written(

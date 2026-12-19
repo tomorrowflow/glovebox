@@ -5,9 +5,14 @@ fictional.
 """
 
 import io
+import sqlite3
+import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+from glovebox.db import meta_key
+from glovebox.labels import contact_digest, contact_identity
 from glovebox.suggest import command
 from tests.conftest import operator
 from tests.suggest_fixtures import (
@@ -20,6 +25,7 @@ from tests.suggest_fixtures import (
 )
 
 ELLA = "ella@example.test"
+ITEM_SENTINEL = "SENTINEL-ITEM-TOPIC-91c4"
 
 
 class Terminal(io.StringIO):
@@ -40,6 +46,24 @@ class World:
 
     def labels(self) -> list[str]:
         return operator(self.db, "label", "list").stdout.splitlines()
+
+    def store_items(self, identity: str, count: int = 1) -> None:
+        """`count` stored items whose sender is `identity`, as the gate keeps one: below the seam
+        on purpose, the row the gate writes for a read, with the keyed digest of the identity
+        (`items.contact_digest`) and a topic that is a sentinel."""
+        with closing(sqlite3.connect(self.db)) as database, database:
+            key = meta_key(database, "handle_key")
+            digest = contact_digest(key, contact_identity(identity))
+            for _ in range(count):
+                database.execute(
+                    "insert into items (item_handle, account_handle, source_kind, sender_handle,"
+                    " thread_handle, received, read_status, has_attachments, topic, reply_needed,"
+                    " action_requested, item_kind, urgency, classification_status, content_digest,"
+                    " config_digest, contact_digest) values (?, 'acct', 'fixture_messenger', 's',"
+                    " 't', '2026-12-01T10:00Z', 'unread', 0, ?, 'no', 'no', 'other', 'low',"
+                    " 'done', '', '', ?)",
+                    (f"item-{uuid.uuid4().hex}", ITEM_SENTINEL, digest),
+                )
 
 
 def make_world(tmp_path: Path) -> World:

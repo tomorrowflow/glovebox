@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from glovebox.access import Access
-from glovebox.label_import import write_labels
+from glovebox.label_import import write_label_identities
 from glovebox.suggest.events import SuggestError
 from tests.conftest import clean_environment, operator
 from tests.signal_desktop_fixtures import CANNED_SIGNAL, canned_signal, millis
@@ -551,11 +551,13 @@ def test_the_operator_labels_a_line_by_typing_the_label_and_one_write_follows(
     converse(world.messages, ELLA, sent=[0, 1, 2], received=[3])
     writes: list[object] = []
 
-    def counting(access: Access, selected: Sequence[tuple[str, Sequence[str]]], **kw: bool) -> int:
+    def counting(
+        access: Access, selected: Sequence[tuple[str, Sequence[str]]], **kw: bool
+    ) -> list[str]:
         writes.append(selected)
-        return write_labels(access, selected, **kw)
+        return write_label_identities(access, selected, **kw)
 
-    monkeypatch.setattr("glovebox.suggest.command.write_labels", counting)
+    monkeypatch.setattr("glovebox.suggest.command.write_label_identities", counting)
 
     status, output = suggest(world, world.contacts(), terminal=True, typed="y\nBob Sample\nq\n")
 

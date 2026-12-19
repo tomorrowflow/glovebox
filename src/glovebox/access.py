@@ -165,17 +165,27 @@ class Access:
         a pair that is refused leaves every other one unwritten. With `insert_only`, a contact
         that has a label by the time of the write (decided in the transaction, not before) keeps
         it. Returns how many contacts were labeled."""
+        return len(self.write_contact_labels(labels, insert_only=insert_only))
+
+    def write_contact_labels(
+        self, labels: Sequence[tuple[str, str]], *, insert_only: bool = False
+    ) -> list[str]:
+        """What `set_contact_labels` writes, and the canonical identity of each contact the
+        transaction labeled, in order: the ones its own statements inserted or changed, so a
+        contact that another command labeled first is not among them."""
         checked = [(_checked_contact(contact), _checked_label(label)) for contact, label in labels]
         conflict = "nothing" if insert_only else "update set label = excluded.label"
-        written = 0
+        written = []
         with db.transaction(self._path) as database:
             key = db.meta_key(database, "handle_key")
             for identity, stored in checked:
-                written += database.execute(
+                changed = database.execute(
                     "insert into contact_labels (identity, digest, label) values (?, ?, ?)"
                     f" on conflict (identity) do {conflict}",
                     (identity, contact_digest(key, identity), stored),
                 ).rowcount
+                if changed:
+                    written.append(identity)
         return written
 
     def remove_contact_label(self, contact: str) -> bool:
