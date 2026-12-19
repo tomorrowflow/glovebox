@@ -39,15 +39,18 @@ class SharedIdentity:
     """Identities of one number (or one address) that two or more cards hold."""
 
     prefix: ClassVar[str] = "s"
-    identities: tuple[str, ...]  # recorded or held, and without a label, sorted
+    identities: tuple[str, ...]  # what a label would be written under: no label yet, sorted
+    # The identities the cards share, with or without a label: shown and found by, never written.
+    held: tuple[str, ...]
     names: tuple[str, ...]  # the distinct names of the cards that hold them, in book order
     cards: int  # how many cards hold them
     standing: Standing
 
     def matches(self, text: str, country_code: str | None) -> bool:
-        """Whether `text` names the identities: part of one, of their digits or of the name of
-        a card that holds them."""
-        return find.matches(text, country_code, [*self.identities, *self.names], self.identities)
+        """Whether `text` names the identities, shared or to be labeled: part of one, of their
+        digits or of the name of a card that holds them."""
+        every = [*self.held, *self.identities]
+        return find.matches(text, country_code, [*every, *self.names], every)
 
 
 def not_proposed(ranked: Sequence[Ranked], top: int) -> list[Unproposed]:
@@ -83,8 +86,9 @@ def find_shared(
 ) -> list[SharedIdentity]:
     """The shared identities with at least one contact day. An event belongs to a shared
     identity by its own identity or by the number the sources tie it to, as for a person; the
-    identities that are listed are those that have no label, the other IDs of the chats that
-    recorded the events included (a sender ID, a LID joined to the number). `shared` is each
+    identities that are written are those that have no label, the other IDs of the chats that
+    recorded the events included (a sender ID, a LID joined to the number); the shared ones are
+    kept apart, labeled or not, so that the line shows and is found by them. `shared` is each
     shared identity with the names of the cards that hold it."""
     events = list(unowned)
     groups: defaultdict[str, list[Event]] = defaultdict(list)
@@ -107,6 +111,7 @@ def find_shared(
         found.append(
             SharedIdentity(
                 tuple(identities),
+                tuple(sorted(held)),
                 tuple(dict.fromkeys(name for cards in holders for name in cards)),
                 max(len(cards) for cards in holders),
                 standing,

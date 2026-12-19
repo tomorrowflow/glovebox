@@ -1045,18 +1045,49 @@ def test_a_name_that_two_cards_hold_is_offered_once_and_the_cards_are_all_counte
     assert world.labels() == [f"{DAVE}\tDave Dunn", f"{DAVE_JID}\tDave Dunn"]
 
 
-def test_a_number_held_by_more_names_than_there_are_letters_says_so(world: World) -> None:
+@pytest.mark.parametrize(
+    ("count", "key", "chosen", "last_key"),
+    [(18, "s", "Dave 17", "s"), (27, "#26", "Dave 25", "#27")],
+)
+def test_every_name_of_a_shared_number_is_shown_with_a_key_and_q_is_never_one(
+    world: World, count: int, key: str, chosen: str, last_key: str
+) -> None:
     converse(world.messages, DAVE, sent=[0, 1, 2], received=[3])
-    cards = [card(f"Dave {chr(ord('A') + place)}", numbers=(DAVE,)) for place in range(18)]
+    cards = [card(f"Dave {place:02}", numbers=(DAVE,)) for place in range(count)]
     contacts = world.contacts(*cards)
 
-    status, output = suggest(world, contacts, terminal=True, typed="p\n")
+    status, output = suggest(world, contacts, terminal=True, typed=f"{key}\n")
 
     assert status == 0
-    assert f" s1  {DAVE}, on 18 cards\n" in output
-    assert "     p) Dave P\n     2 more names: type the label\n" in output
-    assert "q)" not in output  # `q` stops asking, so it chooses nobody
-    assert world.labels() == [f"{DAVE}\tDave P"]
+    shown_keys = [line.split(")")[0].strip() for line in section(output, SECTION) if ") " in line]
+    assert len(shown_keys) == count == len(set(shown_keys))
+    assert "q" not in shown_keys and shown_keys[16] == "r"  # `q` stops asking, so it names no card
+    assert f"     {last_key}) Dave {count - 1:02}\n" in output
+    assert "more names" not in output
+    assert world.labels() == [f"{DAVE}\t{chosen}"]
+
+
+def test_a_labeled_shared_number_still_shows_and_is_found_while_an_alias_needs_a_label(
+    world: World,
+) -> None:
+    contacts = two_daves(world)
+    world.wacli.message(DAVE_JID, age=4, sent=False, sender=LID)
+    for identity in (DAVE, DAVE_JID):
+        operator(world.db, "label", "add", "--contact", identity, "--label", "Dave")
+
+    _, plain = suggest(world, contacts)
+    _, by_number = suggest(world, contacts, find="5010 3")
+    status, asked = suggest(world, contacts, find="+4915550103", terminal=True, typed="b\n")
+
+    assert section(plain, SECTION)[:2] == [
+        f"{SECTION} (1 shown of 1):",
+        f" s1  {DAVE} (labeled), {DAVE_JID} (labeled), {LID}, on 2 cards",
+    ]
+    assert section(by_number, SECTION)[0] == f'{SECTION}, matching "5010 3" (1 shown of 1):'
+    assert f"s1 {LID}: label? [a = Dave Dunn / b = Dave Work" in asked
+    assert status == 0
+    assert "wrote 1 label(s)\n" in asked
+    assert world.labels() == [f"{DAVE}\tDave", f"{DAVE_JID}\tDave", f"{LID}\tDave Work"]
 
 
 def test_an_interrupt_writes_nothing_of_the_lines_of_people_not_proposed(world: World) -> None:

@@ -49,8 +49,8 @@ DEFAULT_MORE = 50
 MAX_MORE = 250
 ON_A_CARD = "on a card, not proposed"
 NOT_ON_A_CARD = "not on a card"
-# The letters that choose one of the cards that share an identity: those before `q`, which stops.
-OFFER_KEYS = "abcdefghijklmnop"
+# The letters that choose one of the cards that share an identity, without `q`, which stops.
+OFFER_LETTERS = "abcdefghijklmnoprstuvwxyz"
 Entry = Candidate | Unproposed | SharedIdentity
 Reader = Callable[[SourceConfig, datetime], SourceRead]
 # What each kind needs of its entry in the config, checked for every source before any is read:
@@ -317,10 +317,16 @@ def _describe(tag: str, entry: Entry) -> tuple[list[str], Question]:
                 tag, entry.identities, subject, {"y": entry.label}
             )
         case SharedIdentity():
-            offers = dict(zip(OFFER_KEYS, entry.names, strict=False))
+            offers = {_offer_key(place): name for place, name in enumerate(entry.names)}
             return _shared_lines(tag, entry, offers), Question(
                 tag, entry.identities, _subject(entry.identities), offers
             )
+
+
+def _offer_key(place: int) -> str:
+    """The key of the card name at `place`: a letter, and past the letters `#26`, `#27`, ...
+    which is no label, so it can never be taken for one that was typed."""
+    return OFFER_LETTERS[place] if place < len(OFFER_LETTERS) else f"#{place + 1}"
 
 
 def _subject(identities: Sequence[str]) -> str:
@@ -372,16 +378,17 @@ def _unproposed_lines(tag: str, person: Unproposed) -> list[str]:
 
 def _shared_lines(tag: str, shared: SharedIdentity, offers: Mapping[str, str]) -> list[str]:
     """The lines of an identity that several cards hold: its identities, its standing and the
-    name of each card under the letter that chooses it, and how many names have none."""
-    who = ", ".join(shown(identity) for identity in shared.identities)
-    lines = [
+    name of each card under the key that chooses it. An identity that already has a label is
+    shown too, marked, since it is what the operator looks the line up by."""
+    who = ", ".join(
+        shown(identity) + ("" if identity in shared.identities else " (labeled)")
+        for identity in sorted({*shared.held, *shared.identities})
+    )
+    return [
         f" {tag}  {who}, on {shared.cards} cards",
         _detail(shared.standing),
         *[f"     {key}) {label}" for key, label in offers.items()],
     ]
-    if (unlettered := len(shared.names) - len(offers)) > 0:
-        lines.append(f"     {unlettered} more names: type the label")
-    return lines
 
 
 def _plan_lines(
