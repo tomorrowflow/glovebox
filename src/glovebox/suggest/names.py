@@ -19,7 +19,6 @@ from enum import Enum
 from glovebox.formats import is_label
 from glovebox.labels import normalized_label
 
-
 NAMES_NOT_AVAILABLE = "names not available"  # on a source line: the store gave no names
 
 
