@@ -4,11 +4,11 @@ One person is one card. Its identities are every mail address and phone number o
 canonical spelling the labels use (`labels.contact_identity`, so the same on both sides of a
 match), the numbers that were rewritten from national form, and a WhatsApp ID for each number
 whose ID occurs in the WhatsApp store. An identity that two cards share is dropped from both:
-whichever name the operator meant would be a guess. An identity that already has a label is left
-alone.
+whichever name the operator meant would be a guess, so the plan asks them to choose one
+(`suggest/unproposed.py`). An identity that already has a label is left alone.
 """
 
-from collections import Counter
+from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
@@ -50,7 +50,9 @@ class Resolved:
 @dataclass(frozen=True)
 class Resolution:
     people: list[Resolved]
-    shared: frozenset[str]  # identities on two or more cards, dropped from all
+    # Identities on two or more cards, dropped from all -> the name on each of those cards, in
+    # the order of the address book (one entry per card, so two cards of one name count twice).
+    shared: Mapping[str, tuple[str, ...]]
     already_labeled: int  # identities left alone because they have a label
 
     @property
@@ -145,8 +147,11 @@ def with_whatsapp_ids(people: Sequence[Person], known_ids: Collection[str]) -> l
 
 def resolve(people: Sequence[Person], labels: Mapping[str, str]) -> Resolution:
     """Drop the identities that two or more cards share, and set aside those that have a label."""
-    holders = Counter(identity.value for person in people for identity in person.identities)
-    shared = {value for value, count in holders.items() if count > 1}
+    holders: defaultdict[str, list[str]] = defaultdict(list)
+    for person in people:
+        for identity in person.identities:
+            holders[identity.value].append(person.label)
+    shared = {value: tuple(found) for value, found in holders.items() if len(found) > 1}
     labeled = {
         identity.value
         for person in people
@@ -164,4 +169,4 @@ def resolve(people: Sequence[Person], labels: Mapping[str, str]) -> Resolution:
                     tuple(identity for identity in kept if identity.value not in labeled),
                 )
             )
-    return Resolution(resolved, frozenset(shared), len(labeled))
+    return Resolution(resolved, shared, len(labeled))

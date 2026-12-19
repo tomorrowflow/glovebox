@@ -10,17 +10,19 @@ end through `label_import.write_labels`, in one transaction that only adds.
 
 import shlex
 import sqlite3
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
+from string import ascii_lowercase
 from typing import TextIO
 
 from glovebox.access import Access
 from glovebox.label_import import shown, write_labels
 from glovebox.suggest import imap, imessage, o365, signal_desktop, whatsapp
-from glovebox.suggest.ask import Question, ask
+from glovebox.suggest.ask import STOP, Question, ask
 from glovebox.suggest.config import SourceConfig, load_config
 from glovebox.suggest.events import Links, SourceRead, SuggestError, merged
 from glovebox.suggest.numbers import country_code
@@ -31,14 +33,26 @@ from glovebox.suggest.people import (
     with_whatsapp_ids,
     without_unmatched_rewrites,
 )
-from glovebox.suggest.ranking import Ranked, in_window, rank
-from glovebox.suggest.unmatched import Candidate, Unmatched, find_unmatched
+from glovebox.suggest.ranking import Ranked, Standing, in_window, rank
+from glovebox.suggest.unmatched import Candidate, find_unmatched
+from glovebox.suggest.unproposed import (
+    SharedIdentity,
+    Unproposed,
+    find_shared,
+    in_order,
+    not_proposed,
+)
 from glovebox.vcard import Card, parse_cards
 
 DEFAULT_TOP = 100
 MAX_TOP = 250
 DEFAULT_MORE = 50
 MAX_MORE = 250
+ON_A_CARD = "on a card, not proposed"
+NOT_ON_A_CARD = "not on a card"
+# The letters that choose one of the cards that share an identity, without the one that stops.
+OFFER_LETTERS = ascii_lowercase.replace(STOP, "")
+Entry = Candidate | Unproposed | SharedIdentity
 Reader = Callable[[SourceConfig, datetime], SourceRead]
 # What each kind needs of its entry in the config, checked for every source before any is read:
 # a source that cannot be read fails alone, but an entry that is wrong is the operator's to fix.
@@ -107,7 +121,9 @@ def run(
     resolution = resolve(
         without_unmatched_rewrites(with_whatsapp_ids(people, known_ids), found_identities), labels
     )
-    on_cards = resolution.shared.union(*(person.matching for person in resolution.people))
+    on_cards = frozenset(resolution.shared).union(
+        *(person.matching for person in resolution.people)
+    )
     ranked, unowned = rank(
         resolution.people, in_window(events, now, window), now, links, labels.keys() | on_cards
     )
@@ -141,8 +157,19 @@ def run(
         return 1
 
     terminal = not yes and _is_terminal(stdin, out)
-    listed = _print_unmatched(found, more, find, code, terminal, out)
-    selected = [(entry.person.label, _identities_of(entry)) for entry in chosen]
+    unproposed = in_order(
+        [
+            *not_proposed(ranked, top),
+            *find_shared(unowned, links, labels, on_cards, resolution.shared, now),
+        ]
+    )
+    listed = [
+        *_print_section(ON_A_CARD, unproposed, more, find, code, out),
+        *_print_section(NOT_ON_A_CARD, found.candidates, more, find, code, out),
+    ]
+    if listed and not terminal:
+        print("no question is asked: one is asked on a terminal, and not with --yes", file=out)
+    selected = [(entry.person.label, entry.identities) for entry in chosen]
     questions = listed if terminal else []
     status = _confirm_and_write(config.gate_db, selected, questions, labels, links, yes, out, stdin)
     _print_cleanup(contacts, config.sources, gate_logins, out)
@@ -165,12 +192,6 @@ def _print_cleanup(
 def _is_terminal(stdin: TextIO, out: TextIO) -> bool:
     """Whether a person is typing and reading: only then is a line of the plan asked about."""
     return stdin.isatty() and out.isatty()
-
-
-def _identities_of(entry: Ranked) -> tuple[str, ...]:
-    """What a label for the person is written under: the card's identities that have none, and
-    the other IDs their chats record."""
-    return tuple(identity.value for identity in entry.person.unlabeled) + entry.chat_ids
 
 
 def _confirm_and_write(
@@ -243,45 +264,93 @@ def _named_elsewhere(
     return len(in_gate) + sum(1 for held, _ in confirmed if held == label)
 
 
-def _print_unmatched(
-    found: Unmatched,
+def _print_section(
+    title: str,
+    entries: Sequence[Entry],
     more: int,
     find: str | None,
     code: str | None,
-    terminal: bool,
     out: TextIO,
 ) -> list[Question]:
-    """The section "not on a card", cut at `more` lines after `find` has chosen, and a question
-    for each candidate it shows: they are asked about on a terminal."""
-    if more == 0 or not found.candidates:
+    """A section of the plan, cut at `more` lines after `find` has chosen, and a question for
+    each line it shows: they are asked about on a terminal. Each kind of line is numbered on its
+    own (`c1`, `s1`, `u1`) in the order shown."""
+    if more == 0 or not entries:
         return []
-    candidates = found.candidates
-    title = "not on a card"
+    chosen = list(entries)
     if find is not None:
-        candidates = [c for c in candidates if c.matches(find, code)]
+        chosen = [entry for entry in entries if entry.matches(find, code)]
         title += f', matching "{shown(find.strip())}"'
-        if not candidates:
-            print(f"{title}: none of {len(found.candidates)}", file=out)
+        if not chosen:
+            print(f"{title}: none of {len(entries)}", file=out)
             return []
-    listed = candidates[:more]
-    questions = [Question(f"u{place}", c.identities) for place, c in enumerate(listed, start=1)]
-    print(f"{title} ({len(listed)} shown of {len(candidates)}):", file=out)
-    for question, candidate in zip(questions, listed, strict=True):
-        for line in _candidate_lines(question.tag, candidate):
+    listed = chosen[:more]
+    print(f"{title} ({len(listed)} shown of {len(chosen)}):", file=out)
+    questions: list[Question] = []
+    placed: Counter[str] = Counter()
+    for entry in listed:
+        placed[entry.prefix] += 1
+        lines, question = _describe(f"{entry.prefix}{placed[entry.prefix]}", entry)
+        for line in lines:
             print(line, file=out)
-    if len(candidates) > len(listed):
-        rest = len(candidates) - len(listed)
+        questions.append(question)
+    if len(chosen) > len(listed):
         raise_more = f"--more N lists up to {MAX_MORE}, " if more < MAX_MORE else ""
-        print(f"  {rest} more not shown: {raise_more}--find TEXT narrows the list", file=out)
-    if not terminal:
-        print("no question is asked: one is asked on a terminal, and not with --yes", file=out)
+        print(
+            f"  {len(chosen) - len(listed)} more not shown: {raise_more}"
+            "--find TEXT narrows the list",
+            file=out,
+        )
     return questions
+
+
+def _describe(tag: str, entry: Entry) -> tuple[list[str], Question]:
+    """The lines of the plan for one entry and the question about it."""
+    match entry:
+        case Candidate():
+            return _candidate_lines(tag, entry), Question(
+                tag, entry.identities, _subject(entry.identities)
+            )
+        case Unproposed():
+            count = len(entry.identities)
+            subject = f"{entry.label}, {count} identit{'y' if count == 1 else 'ies'}"
+            return _unproposed_lines(tag, entry), Question(
+                tag, entry.identities, subject, {"y": entry.label}
+            )
+        case SharedIdentity():
+            offers = {_offer_key(place): name for place, name in enumerate(entry.names)}
+            return _shared_lines(tag, entry, offers), Question(
+                tag, entry.identities, _subject(entry.identities), offers
+            )
+
+
+def _offer_key(place: int) -> str:
+    """The key of the card name at `place`: a letter, and past the letters `#26`, `#27`, ...
+    which is no label, so it can never be taken for one that was typed."""
+    return OFFER_LETTERS[place] if place < len(OFFER_LETTERS) else f"#{place + 1}"
+
+
+def _subject(identities: Sequence[str]) -> str:
+    """What a question names of a line with several identities: the first, and how many more."""
+    more = len(identities) - 1
+    return shown(identities[0]) + (f" (+{more} more)" if more > 0 else "")
+
+
+def _detail(standing: Standing) -> str:
+    """The days, the last one, whether anything came back, the score and, for a standing that is
+    not eligible, which rule it misses."""
+    detail = (
+        f"     {standing.contact_days} contact days, last {standing.last_contact}, "
+        f"received: {'yes' if standing.received else 'no'}, score {standing.score:.2f}"
+    )
+    if (reason := standing.ineligible_reason) is not None:
+        detail += f"   not eligible: {reason}"
+    return detail
 
 
 def _candidate_lines(tag: str, candidate: Candidate) -> list[str]:
     """Two lines of the plan for one candidate: its identities with the sources that recorded
-    them, and the days, the last one, whether anything came back, the score and, for a
-    candidate that is not eligible, which rule it misses."""
+    them, and its standing."""
     who = ", ".join(
         f"{','.join(candidate.channels[identity])} {shown(identity)}"
         for identity in candidate.identities
@@ -292,14 +361,35 @@ def _candidate_lines(tag: str, candidate: Candidate) -> list[str]:
         number = f"number {candidate.number}"
     else:
         number = None
-    standing = candidate.standing
-    detail = (
-        f"     {standing.contact_days} contact days, last {standing.last_contact}, "
-        f"received: {'yes' if standing.received else 'no'}, score {standing.score:.2f}"
+    return [f" {tag}  {who}{f' ({number})' if number else ''}", _detail(candidate.standing)]
+
+
+def _unproposed_lines(tag: str, person: Unproposed) -> list[str]:
+    """The line of a person on a card who was not proposed, with the reason."""
+    standing = person.standing
+    fields = [
+        person.label,
+        f"{standing.score:.2f}",
+        f"{standing.contact_days} contact days",
+        ",".join(standing.channels),
+        person.reason,
+    ]
+    return [f" {tag}  " + "  ".join(fields)]
+
+
+def _shared_lines(tag: str, shared: SharedIdentity, offers: Mapping[str, str]) -> list[str]:
+    """The lines of an identity that several cards hold: its identities, its standing and the
+    name of each card under the key that chooses it. An identity that already has a label is
+    shown too, marked, since it is what the operator looks the line up by."""
+    who = ", ".join(
+        shown(identity) + ("" if identity in shared.identities else " (labeled)")
+        for identity in shared.every
     )
-    if (reason := standing.ineligible_reason) is not None:
-        detail += f"   not eligible: {reason}"
-    return [f" {tag}  {who}{f' ({number})' if number else ''}", detail]
+    return [
+        f" {tag}  {who}, on {shared.cards} cards",
+        _detail(shared.standing),
+        *[f"     {key}) {label}" for key, label in offers.items()],
+    ]
 
 
 def _plan_lines(
@@ -313,7 +403,7 @@ def _plan_lines(
             f"{entry.score:.2f}",
             f"{entry.contact_days} contact days",
             ",".join(entry.channels),
-            f"{len(_identities_of(entry))} identities",
+            f"{len(entry.identities)} identities",
         ]
         rewritten = [shown(i.value) for i in entry.person.unlabeled if i.kind == "rewritten"]
         derived = [shown(i.value) for i in entry.person.unlabeled if i.kind == "whatsapp"]

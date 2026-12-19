@@ -140,16 +140,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_MORE,
         metavar="N",
         help=(
-            "how many identities that are on no card to list, and ask about on a terminal "
-            f"(default {DEFAULT_MORE}, at most {MAX_MORE}, 0 leaves the section out)"
+            "how many lines to list, and ask about on a terminal, in each of the sections "
+            "'on a card, not proposed' and 'not on a card' "
+            f"(default {DEFAULT_MORE}, at most {MAX_MORE}, 0 leaves both out)"
         ),
     )
     contact_suggest.add_argument(
         "--find",
         metavar="TEXT",
         help=(
-            "list only the identities on no card whose ID or number, or the name of a card that "
-            "holds the number, has TEXT in it; it changes nothing that --top and --yes write"
+            "list only the lines of those two sections whose name, ID or number, or the name of "
+            "a card that holds the number, has TEXT in it; it changes nothing that --top and "
+            "--yes write"
         ),
     )
     contact_suggest.add_argument(

@@ -25,7 +25,7 @@ A gate-generated opaque reference to an upstream entity (item, thread, conversat
 _Avoid_: ID, reference, pointer, upstream ID
 
 **Operator label**:
-A short name the operator gives a contact or an account on the gate host (`glovebox label add`, `glovebox label import` from an exported vCard file the operator confirms, `glovebox label suggest` from a plan the operator confirms or a label the operator types for an **unmatched identity**, `glovebox account label`), served as `sender_label` and `account_label`. Operator-authored, so a permitted field; never taken from a source and null where the operator named nothing (ADR 0001, addendum).
+A short name the operator gives a contact or an account on the gate host (`glovebox label add`, `glovebox label import` from an exported vCard file the operator confirms, `glovebox label suggest` from a plan the operator confirms, a card's name the operator takes or a label they type for one line of the plan (a person it did not propose, an identity that two cards share, an **unmatched identity**), `glovebox account label`), served as `sender_label` and `account_label`. Operator-authored, so a permitted field; never taken from a source and null where the operator named nothing (ADR 0001, addendum).
 _Avoid_: Display name, nickname, alias (a sender's own name for themselves never crosses the gate)
 
 **Answered**:
@@ -37,12 +37,16 @@ What the quarantined classifier makes of one message of the operator's own: `com
 _Avoid_: Promise, task, todo (the gate does not know the operator did it)
 
 **Sidecar**:
-An offline command of the operator's command line that stays out of the gate and runs only when the operator starts it. `glovebox label suggest` is one: it reads the metadata of the operator's own message sources (who, which direction, when; never text; and, for a WhatsApp chat under a LID, the LID map of whatsmeow's `session.db`, for those two columns only), ranks the people of a vCard by **contact days** (distinct channel and calendar day on which the operator wrote to the person, each scored `0.5 ** (age_days / 365)`), lists the **unmatched identities** that are on no card, and proposes operator labels that the operator confirms, or types for an unmatched identity, on a terminal.
+An offline command of the operator's command line that stays out of the gate and runs only when the operator starts it. `glovebox label suggest` is one: it reads the metadata of the operator's own message sources (who, which direction, when; never text; and, for a WhatsApp chat under a LID, the LID map of whatsmeow's `session.db`, for those two columns only), ranks the people of a vCard by **contact days** (distinct channel and calendar day on which the operator wrote to the person, each scored `0.5 ** (age_days / 365)`), lists the people it did not propose and the **unmatched identities** that are on no card, and proposes operator labels that the operator confirms, or, one line at a time, takes from a card or types, on a terminal.
 _Avoid_: Agent, worker, sync
 
 **Unmatched identity**:
 An identity (an address, a number or a messenger ID) that a messenger source recorded for a one-to-one chat in the window and that belongs to no person of the vCard (a person is a card that could be read and whose name is a valid label; an identity that two cards share is on a card) and has no operator label. `glovebox label suggest` lists them, with the identities of one number as one candidate (a WhatsApp LID joined to its number through the LID map, a Signal conversation's number and `serviceId`), and the operator types the label: no name a messenger holds is shown or offered. The identities of one chat are labeled together.
 _Avoid_: Unknown contact, orphan
+
+**Below the cut**:
+A person on a card of the vCard whom `glovebox label suggest` saw in a source (at least one **contact day**) and did not propose. The plan never uses the words without the reason: *eligible, ranked below `--top`*, or *not eligible* (fewer than 3 contact days, nothing received). An identity that two cards share is listed with them, under the name of each card, since the plan drops it from both. The operator names each line one at a time on a terminal; the bulk answer and `--yes` never write one.
+_Avoid_: Rejected, skipped (a skipped card is one that could not be read or has no valid name)
 
 **Gateway-enforced read-only**:
 Read-only access that holds because the gate exposes no write operation, even though the upstream credential could write. The opposite is provider-enforced read-only, where the credential itself cannot write.

@@ -59,6 +59,12 @@ class Ranked:
     chat_ids: tuple[str, ...]
 
     @property
+    def identities(self) -> tuple[str, ...]:
+        """What a label for the person is written under: the card's identities that have none,
+        and the other IDs their chats record."""
+        return tuple(identity.value for identity in self.person.unlabeled) + self.chat_ids
+
+    @property
     def score(self) -> float:
         return self.standing.score
 
