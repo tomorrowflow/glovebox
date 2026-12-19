@@ -78,6 +78,7 @@ def read_matches(gate_db: Path, inserted: Sequence[str]) -> Matches:
     is an earlier one, however it got there, including an identity that another command labeled
     first. An item has one digest, so it is in at most one identity's count."""
     stored = _counts(gate_db)
+    ours = frozenset(inserted)
     by_label: dict[str, list[int]] = {}
     for identity in dict.fromkeys(inserted):
         if identity in stored:
@@ -87,7 +88,7 @@ def read_matches(gate_db: Path, inserted: Sequence[str]) -> Matches:
         LabelMatch(label, len(counts), sum(1 for n in counts if n), sum(counts))
         for label, counts in by_label.items()
     )
-    earlier = [items for identity, (_, items) in stored.items() if identity not in inserted]
+    earlier = [items for identity, (_, items) in stored.items() if identity not in ours]
     return Matches(written, len(earlier), sum(earlier), sum(1 for items in earlier if not items))
 
 

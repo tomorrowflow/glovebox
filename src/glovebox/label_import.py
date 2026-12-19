@@ -118,9 +118,10 @@ def write_labels(
     access: Access, selected: Sequence[tuple[str, Sequence[str]]], *, insert_only: bool = False
 ) -> int:
     """Label every identity under its label, in one transaction (all or none), and return how
-    many identities were labeled. It is the one write path of `label import` and of
-    `label suggest`; it never removes a label. `label import` may relabel; with `insert_only`,
-    as `label suggest` writes, an identity that has a label when the write happens keeps it."""
+    many identities were labeled. It is the one write path of `label import` and, through
+    `write_label_identities`, of `label suggest`; it never removes a label. `label import` may
+    relabel; with `insert_only`, as `label suggest` writes, an identity that has a label when the
+    write happens keeps it."""
     return len(write_label_identities(access, selected, insert_only=insert_only))
 
 
