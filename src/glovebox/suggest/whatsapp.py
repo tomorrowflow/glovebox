@@ -1,17 +1,22 @@
 """WhatsApp events from wacli's `wacli.db`, opened read-only as `whatsappdb` opens it.
 
-Only the chat's JID, the direction, the time and the sender's JID are selected: no text, caption,
-name or file column is named. A 1:1 chat is one whose JID ends in `@s.whatsapp.net` (a number) or
-`@lid` (an ID that hides the number), and its JID is the other party of every message in it. Group
-(`@g.us`), broadcast, newsletter and status chats give no event, and neither does a chat under any
-other ID: it is skipped and counted. The sender IDs of the received messages of a chat are the
-other IDs the store records for it. A LID chat is joined to its number by the LID map of
-`session.db` (`lid_map`), where that is available.
+Only the chat's JID, the direction, the time and the sender's JID are selected from `messages`: no
+text, caption, name or file column is named. A 1:1 chat is one whose JID ends in `@s.whatsapp.net`
+(a number) or `@lid` (an ID that hides the number), and its JID is the other party of every message
+in it. Group (`@g.us`), broadcast, newsletter and status chats give no event, and neither does a
+chat under any other ID: it is skipped and counted. The sender IDs of the received messages of a
+chat are the other IDs the store records for it. A LID chat is joined to its number by the LID map
+of `session.db` (`lid_map`), where that is available.
+
+The names a contact holds are read from the four columns of `contacts` in `NAME_KINDS` (GLB-2.04,
+`docs/whatsapp.md`), for the chats of the window only; `system_name`, whose author is not
+established, and the names `messages` renders are never named. Without `reveal` (no terminal) the
+query asks for a flag in each column's place and the name itself is never selected.
 """
 
 import time
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 
 from glovebox.chatdb import ChatDbBlocked, ChatDbError, open_read_only
@@ -24,6 +29,7 @@ from glovebox.suggest.events import (
     SourceRead,
     SuggestError,
 )
+from glovebox.suggest.names import Author, Held, Kind, held
 
 CHANNEL = "whatsapp"
 DIRECT_SUFFIX = lid_map.NUMBER_SUFFIX
@@ -38,9 +44,21 @@ QUERY = "select chat_jid, from_me, ts, sender_jid from messages where ts >= ?"
 KNOWN_QUERY = f"select distinct chat_jid from messages where chat_jid like '%{DIRECT_SUFFIX}'"
 FETCH_ROWS = 1_000
 HIDDEN_LID = "number hidden (LID)"
+# The columns of `contacts` that hold a name, by what the plan says of them. The two of the
+# operator's own are what the phone's address book synced to the linked device; the two of the
+# contact's are what a contact or a business set for itself.
+CONTACT_NAME = Kind("WhatsApp contact name", Author.OPERATOR)
+NAME_KINDS: dict[str, Kind] = {
+    "full_name": CONTACT_NAME,
+    "first_name": CONTACT_NAME,
+    "push_name": Kind("WhatsApp push name", Author.CONTACT),
+    "business_name": Kind("WhatsApp business name", Author.CONTACT),
+}
+NAMES_NOT_AVAILABLE = "names not available"
+JIDS_PER_QUERY = 400
 
 
-def read_events(source: SourceConfig, since: datetime) -> SourceRead:
+def read_events(source: SourceConfig, since: datetime, *, reveal: bool = False) -> SourceRead:
     started = time.monotonic()
     events: list[Event] = []
     senders: defaultdict[str, set[str]] = defaultdict(set)
@@ -88,10 +106,68 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
         else lid_map.LidMap({})
     )
     links = _links_of(chats, chat_lids, joined, senders)
+    names = _names_of(source, chats, joined.numbers, reveal)
     note = _note_of(
-        len(chat_lids), len(chat_lids) - len(links.hidden), joined.problem, len(other_chats)
+        len(chat_lids),
+        len(chat_lids) - len(links.hidden),
+        joined.problem,
+        len(other_chats),
+        names is None,
     )
-    return SourceRead(CHANNEL, events, time.monotonic() - started, known, links=links, note=note)
+    return SourceRead(
+        CHANNEL,
+        events,
+        time.monotonic() - started,
+        known,
+        links=links,
+        note=note,
+        names=names or {},
+    )
+
+
+def _names_of(
+    source: SourceConfig, chats: set[str], numbers: Mapping[str, str], reveal: bool
+) -> dict[str, tuple[Held, ...]] | None:
+    """The names held for each chat of the window, or None where the store's `contacts` is not the
+    table of the pinned DDL (the events do not depend on it). A chat that the LID map joined to a
+    number also takes the names held for that number's ID. Without `reveal` each column is asked
+    for as a flag: whether it holds a name, never the name."""
+    keys = {chat: [chat] for chat in chats}
+    for chat, number in numbers.items():
+        if chat in keys:
+            keys[chat].append(f"{number.removeprefix('+')}{DIRECT_SUFFIX}")
+    wanted = sorted({key for ids in keys.values() for key in ids})
+    columns = list(NAME_KINDS)
+    shown = columns if reveal else [f"({one} is not null and {one} <> '')" for one in columns]
+    rows: dict[str, tuple[object, ...]] = {}
+    try:
+        with open_read_only(source.path()) as database:
+            for start in range(0, len(wanted), JIDS_PER_QUERY):
+                part = wanted[start : start + JIDS_PER_QUERY]
+                cursor = database.execute(
+                    f"select jid, {', '.join(shown)} from contacts "
+                    f"where lower(jid) in ({', '.join('?' * len(part))})",
+                    part,
+                )
+                for jid, *values in cursor:
+                    if isinstance(jid, str) and (identity := sender_identity(jid)) is not None:
+                        rows[identity] = tuple(values)
+    except (ChatDbBlocked, ChatDbError):
+        return None
+    return {
+        chat: found
+        for chat, ids in keys.items()
+        if (found := tuple(_held_in(ids, rows, columns, reveal)))
+    }
+
+
+def _held_in(
+    ids: Iterable[str], rows: Mapping[str, tuple[object, ...]], columns: list[str], reveal: bool
+) -> Iterable[Held]:
+    for identity in ids:
+        for column, value in zip(columns, rows.get(identity, ()), strict=False):
+            if (name := held(NAME_KINDS[column], value, reveal=reveal)) is not None:
+                yield name
 
 
 def _links_of(
@@ -112,8 +188,11 @@ def _links_of(
     )
 
 
-def _note_of(lids: int, joined: int, problem: str | None, other_chats: int) -> str | None:
-    """What the source line says about the chats that are no number: counts and fixed text."""
+def _note_of(
+    lids: int, joined: int, problem: str | None, other_chats: int, no_names: bool
+) -> str | None:
+    """What the source line says about the chats that are no number, and about the names it could
+    not read: counts and fixed text."""
     parts = []
     if lids and problem is not None:
         parts.append(
@@ -123,6 +202,8 @@ def _note_of(lids: int, joined: int, problem: str | None, other_chats: int) -> s
         parts.append(f"LID map joined {joined} of {lids} LID chats to a number")
     if other_chats:
         parts.append(f"{_chats(other_chats)} under another kind of ID skipped")
+    if no_names:
+        parts.append(NAMES_NOT_AVAILABLE)
     return "; ".join(parts) or None
 
 

@@ -13,6 +13,12 @@ narrowed in four ways:
   `body` and `json` are never named;
 - a schema that is not the expected one fails closed: the source fails, and the run goes on
   without it, like any source that cannot be read.
+
+The names a conversation holds (GLB-2.04) are a second, optional question over the same copy: the
+columns of `NAME_KINDS` that the schema has, for the private conversations with a message in the
+window, and no key of `json`. Without `reveal` (no terminal) it asks for a flag in each column's
+place, so the name never leaves the database. A schema with none of the columns, or a question that
+fails, leaves the events as they are and the source line says `names not available`.
 """
 
 import csv
@@ -24,6 +30,8 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -35,6 +43,7 @@ from glovebox.label_import import E164
 from glovebox.labels import sender_identity
 from glovebox.suggest.config import SourceConfig
 from glovebox.suggest.events import Event, Links, SourceRead, SuggestError
+from glovebox.suggest.names import Author, Held, Kind, held
 
 KIND = "signal_desktop"
 CHANNEL = "signal"
@@ -67,6 +76,18 @@ select m.conversationId, m.type, m.sent_at, c.e164, c.serviceId
 from messages m join conversations c on c.id = m.conversationId
 where c.type = 'private' and m.type in ('incoming', 'outgoing') and m.sent_at >= {since};
 """
+# The columns of `conversations` that hold a name (`docs/contact-labels.md`, "Names the messengers
+# hold"). `name` is what the phone's address book gave Signal, the operator's own; the three profile
+# columns are what the contact set in their Signal profile. The names that live only in `json` (a
+# nickname, the system parts) are not columns and are not read.
+PROFILE_NAME = Kind("Signal profile name", Author.CONTACT)
+NAME_KINDS: dict[str, Kind] = {
+    "name": Kind("Signal contact name", Author.OPERATOR),
+    "profileName": PROFILE_NAME,
+    "profileFamilyName": PROFILE_NAME,
+    "profileFullName": PROFILE_NAME,
+}
+NAMES_NOT_AVAILABLE = "names not available"
 # `PRAGMA key` may print a line of its own (`ok`); the rows follow this one.
 MARKER = "glovebox-rows"
 DIRECTIONS: dict[str, Literal["sent", "received"]] = {"incoming": "received", "outgoing": "sent"}
@@ -96,7 +117,23 @@ def database_key(password: str, encrypted_key: str) -> str:
     return key.lower()
 
 
-def read_events(source: SourceConfig, since: datetime) -> SourceRead:
+def names_query(columns: Sequence[str], since: int, *, reveal: bool) -> str:
+    """The question for the names of the private conversations that have a message since `since`
+    (milliseconds): the number and `serviceId` of each, and `columns`, which are keys of
+    `NAME_KINDS`. Without `reveal`, each is a flag that says whether the column holds a name."""
+    shown = [
+        f"c.{one}" if reveal else f"(c.{one} is not null and c.{one} <> '')" for one in columns
+    ]
+    return (
+        f"select c.e164, c.serviceId, {', '.join(shown)}\n"
+        "from conversations c\n"
+        "where c.type = 'private' and exists (select 1 from messages m "
+        "where m.conversationId = c.id and m.type in ('incoming', 'outgoing') "
+        f"and m.sent_at >= {since});\n"
+    )
+
+
+def read_events(source: SourceConfig, since: datetime, *, reveal: bool = False) -> SourceRead:
     started = time.monotonic()
     home = source.path()
     key = _key_of(home)
@@ -108,10 +145,50 @@ def read_events(source: SourceConfig, since: datetime) -> SourceRead:
             not needed <= columns.get(table, set()) for table, needed in REQUIRED_COLUMNS.items()
         ):
             raise SuggestError(SCHEMA_NOT_RECOGNIZED)
-        rows = _sqlcipher(database, key, EVENTS_QUERY.format(since=int(since.timestamp() * 1000)))
+        milliseconds = int(since.timestamp() * 1000)
+        rows = _sqlcipher(database, key, EVENTS_QUERY.format(since=milliseconds))
+        present = [one for one in NAME_KINDS if one in columns["conversations"]]
+        name_rows = (
+            _names_rows(database, key, names_query(present, milliseconds, reveal=reveal))
+            if present
+            else None
+        )
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    return _read_of(rows, time.monotonic() - started)
+    read = _read_of(rows, time.monotonic() - started)
+    if name_rows is None:
+        return replace(read, note=f"{read.note}, {NAMES_NOT_AVAILABLE}")
+    return replace(read, names=_names_of(name_rows, present, reveal))
+
+
+def _names_rows(database: Path, key: str, sql: str) -> list[list[str]] | None:
+    """The rows of the question for the names, or None if it could not be asked: the events do
+    not depend on it, and the failure says nothing of what it would have returned."""
+    try:
+        return _sqlcipher(database, key, sql)
+    except SuggestError:
+        return None
+
+
+def _names_of(
+    rows: list[list[str]], columns: Sequence[str], reveal: bool
+) -> dict[str, tuple[Held, ...]]:
+    """The names of each conversation, under its number and its `serviceId` (a `PNI:` is no key
+    and no number is a key where Signal hides it)."""
+    found: dict[str, tuple[Held, ...]] = {}
+    for number, service, *values in rows:
+        if len(values) != len(columns):
+            continue
+        names = tuple(
+            name
+            for column, value in zip(columns, values, strict=True)
+            if (name := held(NAME_KINDS[column], value, reveal=reveal)) is not None
+        )
+        identity = sender_identity(number) if E164.fullmatch(number) else None
+        keys = [one for one in (identity, _service_id(service)) if one is not None]
+        if names:
+            found.update(dict.fromkeys(keys, names))
+    return found
 
 
 def _key_of(home: Path) -> str:

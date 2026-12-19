@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Literal
 
 from glovebox.label_import import E164
+from glovebox.suggest.names import Held
 
 HIDDEN_CONFLICT = "number hidden (conflicting numbers)"
 
@@ -136,3 +137,6 @@ class SourceRead:
     # What a source says of its own chats for the source line of the plan (fixed text: counts
     # only), such as how many were joined to a number and how many were skipped.
     note: str | None = None
+    # A chat's identity (or another key of it) -> the names the store holds for it, checked against
+    # the label rule when read; with no terminal, only that one is held (`names.held`).
+    names: Mapping[str, tuple[Held, ...]] = field(default_factory=dict)

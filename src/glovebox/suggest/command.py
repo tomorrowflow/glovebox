@@ -25,6 +25,7 @@ from glovebox.suggest import imap, imessage, o365, signal_desktop, whatsapp
 from glovebox.suggest.ask import STOP, Question, ask
 from glovebox.suggest.config import SourceConfig, load_config
 from glovebox.suggest.events import Links, SourceRead, SuggestError, merged
+from glovebox.suggest.names import Author, Held, Hint, Hints
 from glovebox.suggest.numbers import country_code
 from glovebox.suggest.people import (
     card_names,
@@ -52,6 +53,8 @@ ON_A_CARD = "on a card, not proposed"
 NOT_ON_A_CARD = "not on a card"
 # The letters that choose one of the cards that share an identity, without the one that stops.
 OFFER_LETTERS = ascii_lowercase.replace(STOP, "")
+# In front of the letter that chooses a name the contact chose for themselves.
+CONTACT_KEY = "!"
 Entry = Candidate | Unproposed | SharedIdentity
 Reader = Callable[[SourceConfig, datetime], SourceRead]
 # What each kind needs of its entry in the config, checked for every source before any is read:
@@ -110,7 +113,10 @@ def run(
         if any(source.kind == "o365" for source in config.sources)
         else []
     )
-    readers = _readers(wanted, gate_logins)
+    # A name a messenger holds is read, shown and found by only where a person is typing and
+    # reading: otherwise the stores are asked whether a name is held, never what it is.
+    terminal = not yes and _is_terminal(stdin, out)
+    readers = _readers(wanted, gate_logins, terminal)
     reads = [_read(readers, source, now - window) for source in config.sources]
 
     events = [event for read in reads for event in read.events]
@@ -131,7 +137,8 @@ def run(
     proposals = [entry for entry in eligible if not entry.person.labeled]
     chosen = proposals[:top]
     already = [entry for entry in eligible if entry.person.labeled]
-    found = find_unmatched(unowned, links, labels, on_cards, card_names(cards, code), now)
+    names = _names_of(reads)
+    found = find_unmatched(unowned, links, labels, on_cards, card_names(cards, code), now, names)
 
     for line in _plan_lines(chosen, proposals, top, already):
         print(line, file=out)
@@ -156,7 +163,6 @@ def run(
         _print_cleanup(contacts, config.sources, gate_logins, out)
         return 1
 
-    terminal = not yes and _is_terminal(stdin, out)
     unproposed = in_order(
         [
             *not_proposed(ranked, top),
@@ -308,8 +314,12 @@ def _describe(tag: str, entry: Entry) -> tuple[list[str], Question]:
     """The lines of the plan for one entry and the question about it."""
     match entry:
         case Candidate():
-            return _candidate_lines(tag, entry), Question(
-                tag, entry.identities, _subject(entry.identities)
+            keyed = _hint_keys(entry.hints)
+            return _candidate_lines(tag, entry, keyed), Question(
+                tag,
+                entry.identities,
+                _subject(entry.identities),
+                {key: hint.text for key, hint in keyed},
             )
         case Unproposed():
             count = len(entry.identities)
@@ -330,6 +340,20 @@ def _offer_key(place: int) -> str:
     return OFFER_LETTERS[place] if place < len(OFFER_LETTERS) else f"#{place + 1}"
 
 
+def _hint_keys(hints: Hints) -> list[tuple[str, Hint]]:
+    """The key of each name a messenger holds for a line, the operator's own names first: a letter
+    for a name from the operator's phone contacts, and the same letter after `!` for one the contact
+    chose. `!` is no part of a label, so the key of a contact's name is never a label that was
+    typed, and a line offers its own names only."""
+    placed: Counter[Author] = Counter()
+    keyed = []
+    for hint in hints.offered:
+        key = _offer_key(placed[hint.author])
+        placed[hint.author] += 1
+        keyed.append((key if hint.author is Author.OPERATOR else CONTACT_KEY + key, hint))
+    return keyed
+
+
 def _subject(identities: Sequence[str]) -> str:
     """What a question names of a line with several identities: the first, and how many more."""
     more = len(identities) - 1
@@ -348,9 +372,12 @@ def _detail(standing: Standing) -> str:
     return detail
 
 
-def _candidate_lines(tag: str, candidate: Candidate) -> list[str]:
-    """Two lines of the plan for one candidate: its identities with the sources that recorded
-    them, and its standing."""
+def _candidate_lines(
+    tag: str, candidate: Candidate, keyed: Sequence[tuple[str, Hint]]
+) -> list[str]:
+    """The lines of the plan for one candidate: its identities with the sources that recorded
+    them, its standing, and the names the messengers hold for it, each under its key with its
+    source and author, or only that a name is held."""
     who = ", ".join(
         f"{','.join(candidate.channels[identity])} {shown(identity)}"
         for identity in candidate.identities
@@ -361,7 +388,18 @@ def _candidate_lines(tag: str, candidate: Candidate) -> list[str]:
         number = f"number {candidate.number}"
     else:
         number = None
-    return [f" {tag}  {who}{f' ({number})' if number else ''}", _detail(candidate.standing)]
+    lines = [f" {tag}  {who}{f' ({number})' if number else ''}", _detail(candidate.standing)]
+    lines += [
+        f"     {key}) {hint.text}  {', '.join(hint.sources)}: {hint.author.value}"
+        for key, hint in keyed
+    ]
+    hints = candidate.hints
+    if hints.refused:
+        other = "another name is" if keyed else "a name is"
+        lines.append(f"     {other} held that is no valid label: not shown")
+    if hints.unread:
+        lines.append("     a name is held (shown on a terminal only)")
+    return lines
 
 
 def _unproposed_lines(tag: str, person: Unproposed) -> list[str]:
@@ -429,13 +467,25 @@ def _plan_lines(
     return lines
 
 
-def _readers(wanted: frozenset[str], gate_logins: Sequence[Path]) -> dict[str, Reader]:
+def _names_of(reads: Sequence[SourceRead]) -> dict[str, tuple[Held, ...]]:
+    """The names the sources hold, under every identity one of them holds a name for."""
+    names: dict[str, tuple[Held, ...]] = {}
+    for read in reads:
+        for identity, held in read.names.items():
+            names[identity] = names.get(identity, ()) + held
+    return names
+
+
+def _readers(
+    wanted: frozenset[str], gate_logins: Sequence[Path], reveal: bool
+) -> dict[str, Reader]:
     """The reader of each kind: `wanted` is every identity on the vCard, `gate_logins` the login
-    files of the gate's accounts."""
+    files of the gate's accounts, and `reveal` whether a messenger's names may be read, which is
+    so on a terminal only."""
     return {
         "imessage": imessage.read_events,
-        "whatsapp": whatsapp.read_events,
-        signal_desktop.KIND: signal_desktop.read_events,
+        "whatsapp": partial(whatsapp.read_events, reveal=reveal),
+        signal_desktop.KIND: partial(signal_desktop.read_events, reveal=reveal),
         "imap": partial(imap.read_events, identities=wanted),
         "o365": partial(o365.read_events, identities=wanted, gate_files=gate_logins),
     }
