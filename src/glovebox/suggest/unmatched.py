@@ -14,6 +14,7 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import ClassVar
 
 from glovebox.label_import import E164
 from glovebox.suggest import find
@@ -23,6 +24,7 @@ from glovebox.suggest.ranking import Standing, standing_of
 
 @dataclass(frozen=True)
 class Candidate:
+    prefix: ClassVar[str] = "u"  # the tag of its lines in the plan: `u1`
     identities: tuple[str, ...]  # recorded for the chats and without a label, sorted
     channels: Mapping[str, tuple[str, ...]]  # identity -> the sources that recorded it
     number: str | None  # the E.164 number the identities stand for, if any does
@@ -111,11 +113,11 @@ def recorded_ids(
     identities that are chats of their own: none is another chat's alias. An alias that spells
     the number of another person on a card is theirs, not this chat's."""
     channels: defaultdict[str, set[str]] = defaultdict(set)
-    chats = set(chats)
+    chat_ids = set(chats)
     for event in events:
         channels[event.identity].add(event.channel)
         others = links.same_chat.get(event.identity, frozenset())
-        for other in others - chats - links.ambiguous:
+        for other in others - chat_ids - links.ambiguous:
             number = links.number_of(other)
             if number is None or number not in on_cards or number == key:
                 channels[other].add(event.channel)

@@ -11,6 +11,7 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import ClassVar
 
 from glovebox.suggest import find
 from glovebox.suggest.events import Event, Links
@@ -22,6 +23,7 @@ from glovebox.suggest.unmatched import recorded_ids
 class Unproposed:
     """A person of the address book who is not in the list within `--top`."""
 
+    prefix: ClassVar[str] = "c"  # the tag of its lines in the plan: `c1`
     label: str  # the card's name
     identities: tuple[str, ...]  # what a label would be written under
     standing: Standing
@@ -36,6 +38,7 @@ class Unproposed:
 class SharedIdentity:
     """Identities of one number (or one address) that two or more cards hold."""
 
+    prefix: ClassVar[str] = "s"
     identities: tuple[str, ...]  # recorded or held, and without a label, sorted
     names: tuple[str, ...]  # the distinct names of the cards that hold them, in book order
     cards: int  # how many cards hold them
@@ -54,26 +57,20 @@ def not_proposed(ranked: Sequence[Ranked], top: int) -> list[Unproposed]:
     unlabeled = [entry for entry in ranked if not entry.person.labeled and entry.contact_days]
     eligible = [entry for entry in unlabeled if entry.eligible]
     below = [
-        Unproposed(
-            entry.person.label,
-            entry.identities,
-            entry.standing,
-            f"eligible: rank {place}, below --top {top}",
-        )
+        _unproposed(entry, f"eligible: rank {place}, below --top {top}")
         for place, entry in enumerate(eligible, start=1)
         if place > top
     ]
     ineligible = [
-        Unproposed(
-            entry.person.label,
-            entry.identities,
-            entry.standing,
-            f"not eligible: {entry.standing.ineligible_reason}",
-        )
+        _unproposed(entry, f"not eligible: {entry.standing.ineligible_reason}")
         for entry in unlabeled
         if not entry.eligible
     ]
     return below + ineligible
+
+
+def _unproposed(entry: Ranked, reason: str) -> Unproposed:
+    return Unproposed(entry.person.label, entry.identities, entry.standing, reason)
 
 
 def find_shared(

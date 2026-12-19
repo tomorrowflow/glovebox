@@ -52,7 +52,6 @@ NOT_ON_A_CARD = "not on a card"
 # The letters that choose one of the cards that share an identity: those before `q`, which stops.
 OFFER_KEYS = "abcdefghijklmnop"
 Entry = Candidate | Unproposed | SharedIdentity
-_PREFIXES = {Candidate: "u", Unproposed: "c", SharedIdentity: "s"}
 Reader = Callable[[SourceConfig, datetime], SourceRead]
 # What each kind needs of its entry in the config, checked for every source before any is read:
 # a source that cannot be read fails alone, but an entry that is wrong is the operator's to fix.
@@ -157,14 +156,14 @@ def run(
         return 1
 
     terminal = not yes and _is_terminal(stdin, out)
-    on_a_card = in_order(
+    unproposed = in_order(
         [
             *not_proposed(ranked, top),
             *find_shared(unowned, links, labels, on_cards, resolution.shared, now),
         ]
     )
     listed = [
-        *_print_section(ON_A_CARD, on_a_card, more, find, code, out),
+        *_print_section(ON_A_CARD, unproposed, more, find, code, out),
         *_print_section(NOT_ON_A_CARD, found.candidates, more, find, code, out),
     ]
     if listed and not terminal:
@@ -289,9 +288,8 @@ def _print_section(
     questions: list[Question] = []
     placed: Counter[str] = Counter()
     for entry in listed:
-        prefix = _PREFIXES[type(entry)]
-        placed[prefix] += 1
-        lines, question = _describe(f"{prefix}{placed[prefix]}", entry)
+        placed[entry.prefix] += 1
+        lines, question = _describe(f"{entry.prefix}{placed[entry.prefix]}", entry)
         for line in lines:
             print(line, file=out)
         questions.append(question)
@@ -374,13 +372,16 @@ def _unproposed_lines(tag: str, person: Unproposed) -> list[str]:
 
 def _shared_lines(tag: str, shared: SharedIdentity, offers: Mapping[str, str]) -> list[str]:
     """The lines of an identity that several cards hold: its identities, its standing and the
-    name of each card under the letter that chooses it."""
+    name of each card under the letter that chooses it, and how many names have none."""
     who = ", ".join(shown(identity) for identity in shared.identities)
-    return [
+    lines = [
         f" {tag}  {who}, on {shared.cards} cards",
         _detail(shared.standing),
         *[f"     {key}) {label}" for key, label in offers.items()],
     ]
+    if (unlettered := len(shared.names) - len(offers)) > 0:
+        lines.append(f"     {unlettered} more names: type the label")
+    return lines
 
 
 def _plan_lines(

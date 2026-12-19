@@ -1045,7 +1045,35 @@ def test_a_name_that_two_cards_hold_is_offered_once_and_the_cards_are_all_counte
     assert world.labels() == [f"{DAVE}\tDave Dunn", f"{DAVE_JID}\tDave Dunn"]
 
 
-def test_a_shared_number_that_does_not_qualify_is_not_listed_or_is_marked(world: World) -> None:
+def test_a_number_held_by_more_names_than_there_are_letters_says_so(world: World) -> None:
+    converse(world.messages, DAVE, sent=[0, 1, 2], received=[3])
+    cards = [card(f"Dave {chr(ord('A') + place)}", numbers=(DAVE,)) for place in range(18)]
+    contacts = world.contacts(*cards)
+
+    status, output = suggest(world, contacts, terminal=True, typed="p\n")
+
+    assert status == 0
+    assert f" s1  {DAVE}, on 18 cards\n" in output
+    assert "     p) Dave P\n     2 more names: type the label\n" in output
+    assert "q)" not in output  # `q` stops asking, so it chooses nobody
+    assert world.labels() == [f"{DAVE}\tDave P"]
+
+
+def test_an_interrupt_writes_nothing_of_the_lines_of_people_not_proposed(world: World) -> None:
+    contacts = seven_people(world)
+
+    status, output = suggest(
+        world, contacts, top=1, out=Terminal(), stdin=Interrupted("y\ny\nCyrus\n")
+    )
+
+    assert status == 1
+    assert "interrupted: nothing written" in output
+    assert world.labels() == ["+4915550106\tFlo Fox"]
+
+
+def test_a_shared_number_that_is_labeled_or_not_eligible_is_dropped_or_marked(
+    world: World,
+) -> None:
     converse(world.messages, DAVE, sent=[1], received=[])
     contacts = world.contacts(
         card("Dave Dunn", numbers=(DAVE,)), card("Dave Work", numbers=(DAVE,))
