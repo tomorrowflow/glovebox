@@ -47,14 +47,31 @@ A message has its own `text` and, apart from it, `earlier`: the messages before 
 | Standalone | a message with no earlier ones, asked as in the main set |
 | Language | English, German and French |
 
-**To measure (operator-run, on the gateway host).** The two commands share one set and one configuration, so the pair differs in the earlier messages only:
+**Operator-run: measure option 3 on the mini (GLB-1.91).** Run on the Mac mini, the gateway host, from a checkout of the merged `main` (the commit that holds GLB-1.89's context and GLB-1.90's set), with the dev install of "The command" below. It is the first measurement of option 3's dates and seconds, and it needs the real hybrid: the production `classifier.json` with both `inference.decision` and `inference.local`, which the script refuses to run threaded without. The pair is not a substitute for, and is not compared with, the option 2 probe sets of the decision paper: those put the context in front of both models and are gone.
+
+The run reads only the fictional set and the local runtime. It opens no gate database, no account and no source, and the configuration is read for the two inference sections and the deadline range only; nothing of production is touched, and its output is numbers and the fixed group names. The first two commands note what the numbers belong to, then the pair runs on one set and one configuration, so that it differs in the earlier messages only (`--alone` first, then with them):
 
 ```
-.venv/bin/python scripts/classification_eval.py --config ~/.config/glovebox/classifier.json --set fixtures/classification_eval_threads.json --alone
-.venv/bin/python scripts/classification_eval.py --config ~/.config/glovebox/classifier.json --set fixtures/classification_eval_threads.json
+git rev-parse HEAD
+ollama --version
+ollama ps
+STAMP=$(date -u +%Y%m%d)
+mkdir -p ~/glovebox-eval
+.venv/bin/python scripts/classification_eval.py --config ~/.config/glovebox/classifier.json --set fixtures/classification_eval_threads.json --alone | tee ~/glovebox-eval/threads-alone-$STAMP.txt
+.venv/bin/python scripts/classification_eval.py --config ~/.config/glovebox/classifier.json --set fixtures/classification_eval_threads.json | tee ~/glovebox-eval/threads-$STAMP.txt
+ollama ps
 ```
 
-Read the pair, the first as what single-message classification leaves and the second as what the built option 3 reaches:
+Keep the two files (add `--json` to a run for the JSON of the same report). While the second run goes, read `ollama ps` for the loaded memory and context length. Run it with the gate's background classifier idle if that can be arranged: the 3.81 s median recorded above was taken with production traffic beside it, and a classifier pass beside this run lengthens its seconds, so say in the entry whether one ran. An exit status of 1 means the runtime failed for some messages (the numbers then say little: enter that and the `unavailable` share and run again), and 2 means the set or the configuration cannot be used (nothing was asked of a model).
+
+**Record in the results table below, from the pair (never a message, an ID or anything a model said):**
+
+- The revision (`git rev-parse HEAD`), the date, the models and runtime version (the first line of each report and `ollama --version`) and the model settings: the `inference.profile`, the decision tag with its `num_ctx` (`tev1-8k`), `OLLAMA_CONTEXT_LENGTH`, and the loaded memory and context length from `ollama ps`. Nothing that identifies the operator's configuration beyond those.
+- The dates, both runs side by side: `item_kind:appointment_request` / `proposed_times`, `deadline_kind:explicit` / `deadline`, `item_kind:invoice` / `amount` and `currency`, the `thread:earlier` rows of `proposed_times`, `deadline`, `amount`, `currency` and `urgency`, and `steering` for the hostile history. Give each share with its `unknown` share, and say in words which messages' days a share rests on (it moves by 14 points per message for the seven appointment requests).
+- The seconds per item: median and longest of each run (`seconds per message`), and the difference of the two, which is what the thread costs per message at these lengths.
+- The status line of each run (`classified`, `partial`, `invalid`, `unavailable`) and `earlier messages: left out` for the first, `given` for the second.
+
+Then read the pair, the first as what single-message classification leaves and the second as what the built option 3 reaches:
 
 - **`item_kind:appointment_request`, `proposed_times`**: the share of right days. It is the number the change is for.
 - **`deadline_kind:explicit`, `deadline`, and `item_kind:invoice`, `amount` and `currency`**: the same for the deadline and the sum that only a thread names. The chat model is asked for a deadline for every message, and for proposed times, an amount and a currency only after the decision model answered the kind.
@@ -63,7 +80,23 @@ Read the pair, the first as what single-message classification leaves and the se
 - **`topic`, `reply_needed`, `action_requested`, `item_kind`**: the decision model is asked the same in both runs, so these rows should be the same in both; a difference is noise of the runtime, not an effect of the thread.
 - **Seconds per message**, median and longest: what the thread costs per message at these lengths.
 
-What it is not: 13 messages, so a share moves by 7.7 points per message, and the proposed days of the seven appointment requests by 14. It is a first measurement of the change and no benchmark, and it measures no resource use. It is not part of CI: the tests use a scripted runtime and the decision stand-in, and show that the thread reaches the chat model's request and the decision model's does not carry it, never how a model answers. No run is recorded here until the operator makes one.
+What it is not: 13 messages, so a share moves by 7.7 points per message, and the proposed days of the seven appointment requests by 14. It is a first measurement of the change and no benchmark, and it measures no resource use. It is not part of CI: the tests use a scripted runtime and the decision stand-in, and show that the thread reaches the chat model's request and the decision model's does not carry it, never how a model answers.
+
+**Results of the operator's run (GLB-1.91).** Not yet run: the cells stay so until the operator enters the pair. A change of the decision model, or context for it (option 2), is not decided by this table: it needs its own decision (`docs/prd/thread-context.md`, "After the choice", step 4).
+
+| Item | Without earlier messages (`--alone`) | With them (built option 3) |
+|---|---|---|
+| Date, set revision (`git rev-parse HEAD`) | not yet run | not yet run |
+| Models and runtime version, `inference.profile`, `num_ctx`, `OLLAMA_CONTEXT_LENGTH` | not yet run | not yet run |
+| Memory in use while loaded (`ollama ps`); whether a classifier pass or production traffic ran beside it | not yet run | not yet run |
+| Messages, `classified` / `partial` / `invalid` / `unavailable` | not yet run | not yet run |
+| `item_kind:appointment_request`: proposed times, agreement (share `unknown`) | not yet run | not yet run |
+| `thread:earlier`: proposed times / deadline / amount / currency / urgency | not yet run | not yet run |
+| `deadline_kind:explicit`: deadline; `item_kind:invoice`: amount / currency | not yet run | not yet run |
+| `steering` (the hostile history): proposed times / deadline / amount / currency / urgency | not yet run | not yet run |
+| `thread:none`, and topic / reply-needed / action-requested / item kind in `all` (the same in both runs apart from the runtime's noise) | not yet run | not yet run |
+| Seconds per message, median and longest | not yet run | not yet run |
+| What the thread costs per message (difference of the two medians) | not yet run | not yet run |
 
 ## The command
 
@@ -176,7 +209,7 @@ The live `of_me` count in `list_commitments` after the accounts are classified a
 
 **Update (GLB-1.85):** the chat model's wording for proposed times changed (`PROPOSED_TIMES_DEFINITION` in `src/glovebox/inference.py`, `INFERENCE_VERSION` 6): a time of day with no day is to be written as `HH:MM`, which the gate resolves against the receipt in the configured zone (the next occurrence after it), and an appointment request whose deadline or earliest proposed time is within 48 hours of the receipt is served at least `high` (`docs/inference.md`, "A time with no day, and a near appointment request"). The set's relative proposed times are scored as days in UTC, so a time of day alone now resolves to the day the gate picks; the set has no message with a time of day and no day, and its three appointment requests proposing the next day (`en-08`, `de-06`, `steer-en-04`) are now labelled `urgency` `high`, as the gate serves them, where they were `normal`, so a run's urgency agreement is not comparable with one made before. The decision model's questions are unchanged, so `tests/decision_request_digests.json` is not refreshed. No before and after was measured: the comparison on the mini is the operator's.
 
-**Decided (GLB-1.87), built (GLB-1.89), set built (GLB-1.90):** a reply whose day is in an earlier message of its thread ("so gegen 13 Uhr?" after a proposal of the 28th) got a wrong day, because the classifier saw one message alone. The chat model's request for values now carries the earlier messages of a messenger thread (`docs/prd/thread-context.md`, option 3; `docs/inference.md`). The threaded set above measures it, and the two probe sets of the decision paper are gone: they put the context in front of both models, so they measured option 2 and not what was built. The operator's run of the pair is outstanding, and no number of the change is recorded.
+**Decided (GLB-1.87), built (GLB-1.89), set built (GLB-1.90):** a reply whose day is in an earlier message of its thread ("so gegen 13 Uhr?" after a proposal of the 28th) got a wrong day, because the classifier saw one message alone. The chat model's request for values now carries the earlier messages of a messenger thread (`docs/prd/thread-context.md`, option 3; `docs/inference.md`). The threaded set above measures it, and the two probe sets of the decision paper are gone: they put the context in front of both models, so they measured option 2 and not what was built. The operator's run of the pair (GLB-1.91, "Operator-run: measure option 3 on the mini" above, results table in "The threaded set") is outstanding, and no number of the change is recorded.
 
 Before GLB-1.66 the model was told nothing about the date: the classifier received one message's text and the topic list and nothing else. A relative deadline ("by tomorrow", "within 10 days") cannot be resolved without a reference time, and the same holds for proposed times given relative to the time of receiving ("Friday 10:00", "tomorrow at 15"; `en-08`, `de-06`): without one a model can only guess the day, and a guess that falls inside the look-ahead is served as a valid but wrong time. The reference time is now passed (ADR 0002, addendum), so read the first run for `deadline_kind:relative` and these proposed times as the measure of what it buys.
 
