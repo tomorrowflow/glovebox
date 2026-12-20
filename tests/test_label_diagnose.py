@@ -7,7 +7,9 @@ operator does. All names, IDs and numbers are fictional, and every table is chec
 only: no identity, label or digest.
 """
 
+import errno
 import io
+import os
 import re
 import sqlite3
 from collections.abc import Sequence
@@ -460,6 +462,52 @@ def test_a_missing_database_is_a_fixed_line_without_its_path_and_is_never_create
     assert error == f"glovebox: {label_diagnose.NO_DATABASE}\n"
     assert PATH_SENTINEL not in output + error
     assert not missing.parent.exists()
+
+
+def test_a_database_that_cannot_be_checked_is_a_fixed_line_without_its_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python 3.12 and 3.13 raise from `Path.is_file` where a parent directory is not
+    searchable, naming the path; the check is made to raise as they do, so that the test does
+    not depend on the interpreter."""
+    database = tmp_path / PATH_SENTINEL / "glovebox.db"
+
+    def denied(path: Path) -> bool:
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    def not_opened(*_: object, **__: object) -> None:
+        raise AssertionError("a database was opened")
+
+    monkeypatch.setattr(Path, "is_file", denied)
+    monkeypatch.setattr(sqlite3, "connect", not_opened)
+
+    status, output, error = run_diagnose(Gate(database))
+
+    assert (status, output) == (1, "")
+    assert error == f"glovebox: {label_diagnose.UNREADABLE}\n"
+    assert PATH_SENTINEL not in output + error
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches every directory")
+def test_a_database_in_a_directory_that_cannot_be_searched_is_a_fixed_line(
+    tmp_path: Path,
+) -> None:
+    locked = tmp_path / PATH_SENTINEL
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        status, output, error = run_diagnose(Gate(locked / "glovebox.db"))
+    finally:
+        locked.chmod(0o700)
+
+    assert (status, output) == (1, "")
+    assert error in (
+        f"glovebox: {label_diagnose.NO_DATABASE}\n",
+        f"glovebox: {label_diagnose.UNREADABLE}\n",
+    )
+    assert PATH_SENTINEL not in output + error
+    assert list(locked.iterdir()) == []
 
 
 def test_the_default_database_is_never_opened(

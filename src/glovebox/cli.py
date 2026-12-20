@@ -262,7 +262,12 @@ def run(
         if args.command in ("classification", "answered"):
             return _stats(args.command, env, settings.db_path, out)
         if args.command == "label" and args.action == "diagnose":
-            _existing_database(env, settings.db_path, missing=label_diagnose.NO_DATABASE)
+            try:
+                _existing_database(env, settings.db_path, missing=label_diagnose.NO_DATABASE)
+            except OSError:
+                # `Path.is_file` raises on some Python versions where a parent directory is not
+                # searchable, and the error names the path.
+                raise AccessError(label_diagnose.UNREADABLE) from None
             return label_diagnose.run(settings.db_path, out)
         access = Access(settings.db_path)
         if args.command == "account":
