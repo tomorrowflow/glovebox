@@ -1210,7 +1210,6 @@ def _where(accounts: Sequence[str], now: datetime, filters: Filters) -> tuple[st
             None if filters.has_attachments is None else int(filters.has_attachments),
         ),
         ("sender_handle = ?", filters.sender_handle),
-        # Only the operator's label is compared, never a word a sender wrote (`label_has_words`).
         ("label_has_words(contact_labels.label, ?)", filters.sender_label),
         ("thread_handle = ?", filters.thread_handle),
         ("topic = ?", filters.topic),

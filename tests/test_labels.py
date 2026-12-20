@@ -433,18 +433,11 @@ async def test_sender_label_words_survive_combining_marks_and_normal_forms(
     )
     with start_gate(mail_fixture=fixture) as gate:
         # The operator types the name in decomposed form; it is stored in normal form C.
-        labelled(
-            gate.db, "label", "add", "--contact", "zoe@example.test", "--label", ZOE_NFD + " Kern"
-        )
-        labelled(
-            gate.db,
-            "label",
-            "add",
-            "--contact",
-            "nema@example.test",
-            "--label",
-            DEVANAGARI + " Rao",
-        )
+        for contact, label in (
+            ("zoe@example.test", ZOE_NFD + " Kern"),
+            ("nema@example.test", DEVANAGARI + " Rao"),
+        ):
+            labelled(gate.db, "label", "add", "--contact", contact, "--label", label)
         assert await sender_labels_found(gate, ZOE) == [ZOE + " Kern"]
         assert await sender_labels_found(gate, ZOE.upper() + " kern") == [ZOE + " Kern"]
         # A combining mark belongs to its word: cutting the word before it finds nothing.
