@@ -265,3 +265,69 @@ u1 4915550101@s.whatsapp.net: label? [a = Bob Sample / !a = Bobby / type another
 - **A terminal only.** Names are read, shown, offered and searched only when standard input and output are both a terminal and `--yes` was not given. In every other run (a pipe, a file, `--yes` even on a terminal) the stores are asked, in place of each name column, whether it holds a name: the name itself is never selected, so it is in no output, no log and no file, and each line says `a name is held (shown on a terminal only)` where one is. A name is never put into a line editor's history, an argument, the environment or the input of another process, and a failure is fixed text that holds none.
 - **`--find TEXT`** also looks in the names that may be shown, on a terminal, so `--find Bobby` finds the line whose push name is `Bobby`. A name that failed the rule is not searched, and without a terminal no name is.
 - **A store that cannot give names.** A `wacli.db` whose `contacts` is not the table of the pinned DDL (`docs/whatsapp.md`), or a Signal Desktop with no name column, still gives its events: the source line ends `names not available` and the plan lists its chats as before.
+
+## Why a label matches no stored item (operator-run)
+
+After the write of 2026-12-19, `label suggest` reported earlier labels as 170 identities, 182 items and 146 identities with no item (GLB-2.06). A label with no item is not by itself a mistake: the contact may have written nothing in the gate's 30 days. It is a mistake when the label sits under a spelling of the key that the gate never stores. `glovebox label diagnose` tells the two apart where the gate's own database can, and says so where it cannot. It changes no label and never reads a source.
+
+**The command.** On the gate host, as the gate's own user, with the service's `GLOVEBOX_DB` set (source `gate.env` first, as for `answered stats`):
+
+```sh
+.venv/bin/glovebox label diagnose
+```
+
+It takes no option and prints tab-separated tables of counts, nothing else. With no `GLOVEBOX_DB`, a file that does not exist or cannot be read (a directory it may not search), one that is not the gate's database, one with no labeled identity, or labels without the gate's digest key, it prints one fixed line to stderr and exits 1, never an empty table, and it never creates the default `glovebox.db`. It exits 1 too if one of its own sums does not come out (a row of the `check` table says `FAILED`).
+
+**What is read.** The gate's database, opened read-only and `query_only`, in one transaction, through an authorizer (`src/glovebox/readonly.py`, which `label suggest`'s count after the write uses too) that allows `SELECT`, the transaction statements, the `count` function and these columns, and nothing else: `contact_labels.identity` and `.digest` (never the label text), `items.contact_digest` and `.source_kind`, `accounts.source_kind` and the gate's digest key in `meta`. The key is used in memory to compute the digest of each other spelling of a labeled identity, the way the gate computes it for a stored item, and is never printed. No item, text, handle, sender, account name or label is read, and no identity, name or digest is printed, logged or put in an error.
+
+**The tables.**
+
+- `totals`: labeled identities, how many have a stored item and how many have none; stored items, those under a labeled identity, those under a digest no label has, and those whose sender has no spelling (`contact_digest` empty). A digest belongs to one label, so no item is counted twice; the `check` table says that each sum comes out by a second route.
+- `kind`: the identities by kind: `phone`, `mail`, `whatsapp_jid` (a device ID included), `whatsapp_lid`, `signal_service_id` and `other` (a key of no kind named, a WhatsApp group, broadcast or `@c.us` ID, a name), with how many have an item, how many have none and the items under them.
+- `possible_sources`: for the identities with no item, which source kinds could deliver a sender of that kind (a number is an iMessage handle or a Signal number; a mail address a mailbox's sender or an iMessage handle), which of them the gate holds an account of, and whether that is more than one account (`ambiguous: yes`: the database cannot say which source a label was written from, and no label records one).
+- `standing`/`reason`: why each identity with no item has none, each in the first reason that holds:
+
+  Each identity is in exactly one row. The table lists the expected reasons, then the evidenced, then the undetermined; they are tried in this order: `digest_not_the_identitys`, `alternate_key_labeled`, the three `mismatch_` reasons (the first spelling with an item, the canonical spelling before the number's other spellings, those before the other messenger's key), `not_canonical`, `no_account_for_source`, `source_holds_no_items`, and last the two `absent_` rows.
+
+  | standing | reason | meaning |
+  |---|---|---|
+  | `expected` | `no_account_for_source` | the gate holds no account of any kind that could deliver this kind of identity |
+  | `expected` | `alternate_key_labeled` | the same sender is stored under another form of the key and that form is a label with items: the contact is served |
+  | `evidenced` | `mismatch_number_spelling` | the same sender is stored under another spelling of the number in the same messenger's key (`+49…` and `49…`; a device ID and its bare WhatsApp ID) and that spelling is no label |
+  | `evidenced` | `mismatch_other_protocol_key` | the same number is stored under the other messenger's key (a number where the gate has a WhatsApp ID, or the reverse) and that key is no label: the label sits under a key the contact's messages do not carry |
+  | `evidenced` | `mismatch_canonical_spelling` | the identity is stored as typed and its canonical spelling has items |
+  | `evidenced` | `not_canonical` | the identity is not in the spelling the gate canonicalises to, so no item is ever stored under it (a label written under the rules of an earlier version can be so) |
+  | `evidenced` | `digest_not_the_identitys` | the stored digest is not the key's digest of the identity: the row cannot match whatever arrives |
+  | `undetermined` | `source_holds_no_items` | the gate holds such an account, and every one has stored no item: it may not have been read |
+  | `undetermined` | `absent_no_mismatch_found` | no other form tried has an item; absence alone, never read as a mismatch |
+  | `undetermined` | `absent_not_testable` | a LID, a service ID or an unrecognised key has no other form to try; absence alone |
+
+- `source`: the gate's accounts and stored items by source kind (kinds only, no account name).
+- `check`: the sums, each `ok` or `FAILED`.
+
+**What it cannot say**, and prints as `not determinable here` each time. When each label was written: `contact_labels` has no creation time, so the earlier cohort of 170 cannot be told from labels added since (the `cohort:` line says how many labels there are now; compare it with 170). Whether an absence is no message received in the 30-day window or mail sent only: the gate keeps the sender's digest of a received message and, of a sent one, only its thread and minute, so both stay among the undetermined reasons and are never counted as expected. A LID or a Signal service ID against a number: the LID map and Signal's store are read by `label suggest`, not by the gate. Only the number forms are tried (`+N`, `N`, `N@s.whatsapp.net`, and the bare ID of a device ID); an address is tried in its canonical spelling only, so a different address of the same person is an absence, not a mismatch.
+
+**Return only the aggregate tables** (`totals`, `kind`, `possible_sources`, `standing`/`reason`, `source` and `check`, as printed). They hold no identity.
+
+### Findings
+
+Known totals, from the write of 2026-12-19 (GLB-2.06): 170 earlier identities, 182 items, 146 identities with no item, so 24 earlier identities hold the 182 items. The break-down of the 146 by kind, possible source and reason below is **pending**: the command has not been run against the real database, and nothing here is inferred from the totals above.
+
+| standing | reason | identities |
+|---|---|---|
+| `expected` | `no_account_for_source` | pending |
+| `expected` | `alternate_key_labeled` | pending |
+| `evidenced` | `mismatch_number_spelling` | pending |
+| `evidenced` | `mismatch_other_protocol_key` | pending |
+| `evidenced` | `mismatch_canonical_spelling` | pending |
+| `evidenced` | `not_canonical` | pending |
+| `evidenced` | `digest_not_the_identitys` | pending |
+| `undetermined` | `source_holds_no_items` | pending |
+| `undetermined` | `absent_no_mismatch_found` | pending |
+| `undetermined` | `absent_not_testable` | pending |
+
+The kind and possible-source breakdowns are pending the same way. Only the aggregate tables the operator returns go in here.
+
+### Proposed fixes (not made)
+
+None of these is done by this change, and none changes a label. For an evidenced mismatch, the operator adds the label under the key the gate stores (`label add --contact …`); whether the gate should instead match a number across its forms is a change to the canonical identity of ADR 0001's addendum, to decide once the counts show how many labels it would reach. For a row that cannot match (`digest_not_the_identitys`, `not_canonical`), remove and add it again through `label`. To tell "no message in the window" from "sent mail only" for the undetermined rows, `label suggest` would need to report, as counts, how many unmatched labels have a received event in its window; to separate cohorts, `contact_labels` would need a creation time. Each is a ticket of its own.
