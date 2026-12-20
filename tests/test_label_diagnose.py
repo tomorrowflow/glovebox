@@ -467,9 +467,9 @@ def test_a_missing_database_is_a_fixed_line_without_its_path_and_is_never_create
 def test_a_database_that_cannot_be_checked_is_a_fixed_line_without_its_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Python 3.12 and 3.13 raise from `Path.is_file` where a parent directory is not
-    searchable, naming the path; the check is made to raise as they do, so that the test does
-    not depend on the interpreter."""
+    """Python before 3.14 raises from `Path.is_file` where a parent directory is not searchable,
+    naming the path; the check is made to raise as it does, so that the test does not depend on
+    the interpreter."""
     database = tmp_path / PATH_SENTINEL / "glovebox.db"
 
     def denied(path: Path) -> bool:
