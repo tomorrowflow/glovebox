@@ -25,7 +25,7 @@ A gate-generated opaque reference to an upstream entity (item, thread, conversat
 _Avoid_: ID, reference, pointer, upstream ID
 
 **Operator label**:
-A short name the operator gives a contact or an account on the gate host (`glovebox label add`, `glovebox label import` from an exported vCard file the operator confirms, `glovebox label suggest` from a plan the operator confirms, a card's name the operator takes, a **held name** they take by its key, or a label they type, for one line of the plan (a person it did not propose, an identity that two cards share, an **unmatched identity**), `glovebox account label`), served as `sender_label` and `account_label`. Operator-authored, so a permitted field; never taken from a source and null where the operator named nothing (ADR 0001, addendum).
+A short name the operator gives a contact or an account on the gate host (`glovebox label add`, `glovebox label import` from an exported vCard file the operator confirms, `glovebox label suggest` from a plan the operator confirms, a card's name the operator takes, a **held name** they take by its key, or a label they type, for one line of the plan (a person it did not propose, an identity that two cards share, an **unmatched identity**), `glovebox account label`), served as `sender_label` and `account_label`. Operator-authored, so a permitted field; never taken from a source and null where the operator named nothing (ADR 0001, addendum). The `sender_label` filter finds a contact by the whole words of its label, ignoring case (addendum GLB-2.08), and searches nothing a sender wrote.
 _Avoid_: Display name, nickname, alias (a sender's own name for themselves never crosses the gate)
 
 **Answered**:
