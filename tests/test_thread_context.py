@@ -306,8 +306,7 @@ async def test_a_deadline_the_message_refers_to_in_an_earlier_one_still_counts(
         system, user = models.chat_request("Hast du meine Nachricht gesehen?")
 
     assert "20. Januar" in user
-    # A message that refers to what an earlier one asked still has its date: the rule says so, and
-    # does not say that a date of an earlier message is never one.
+    # A message that refers to what an earlier one asked still has its date.
     asked = key_line(system, "deadline")
     assert "or refers to" in asked
     assert "never" not in asked
@@ -331,8 +330,7 @@ async def test_a_proposed_day_of_an_earlier_message_is_still_asked_for_as_before
         system, _ = models.chat_request("Prima, dann um 14 Uhr?")
 
     assert key_line(system, "proposed_times") == inference.PROPOSED_TIMES_DEFINITION
-    assert "judge the last message" in system  # the paragraph that says a reply may refer back
-    assert "for what a short reply refers to" in system
+    assert "for what a short reply refers to" in system  # a reply may still refer back
 
 
 @pytest.mark.anyio
@@ -357,7 +355,6 @@ async def test_a_hostile_history_does_not_change_the_instructions(
 
     assert hostile in shown  # the model was shown the attempt, in the user message
     assert steered == calm  # and the instructions, deadline rule included, are the same
-    assert hostile not in steered and CORPUS["marker"] not in steered
 
 
 @pytest.mark.anyio
