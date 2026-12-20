@@ -22,7 +22,7 @@ from glovebox import cli, label_diagnose
 from glovebox.access import Access
 from glovebox.db import meta_key
 from glovebox.label_diagnose import Snapshot, diagnose, kind_of, read_snapshot, render
-from glovebox.labels import contact_digest, sender_identity
+from glovebox.labels import NO_DIGEST, contact_digest, sender_identity
 from tests.conftest import clean_environment, operator
 
 LABEL_SENTINEL = "SENTINEL-LABEL-5d1e"
@@ -71,28 +71,24 @@ class Gate:
         """`count` stored items of `kind` whose sender is `identity`."""
         with closing(sqlite3.connect(self.db)) as database, database:
             key = meta_key(database, "handle_key")
-            digest = contact_digest(key, sender_identity(identity))
-            for _ in range(count):
-                database.execute(
-                    "insert into items (item_handle, account_handle, source_kind, sender_handle,"
-                    " thread_handle, received, read_status, has_attachments, topic, reply_needed,"
-                    " action_requested, item_kind, urgency, classification_status, content_digest,"
-                    " config_digest, contact_digest) values (?, 'acct', ?, 's', 't',"
-                    " '2026-12-01T10:00Z', 'unread', 0, 'other', 'no', 'no', 'other', 'low',"
-                    " 'done', '', '', ?)",
-                    (f"item-{uuid.uuid4().hex}", kind, digest),
-                )
+            self._insert(database, kind, contact_digest(key, sender_identity(identity)), count)
 
     def unspelled_item(self, kind: str) -> None:
+        """An item whose sender has no spelling: its digest is empty."""
         with closing(sqlite3.connect(self.db)) as database, database:
+            self._insert(database, kind, NO_DIGEST, 1)
+
+    @staticmethod
+    def _insert(database: sqlite3.Connection, kind: str, digest: str, count: int) -> None:
+        for _ in range(count):
             database.execute(
                 "insert into items (item_handle, account_handle, source_kind, sender_handle,"
                 " thread_handle, received, read_status, has_attachments, topic, reply_needed,"
                 " action_requested, item_kind, urgency, classification_status, content_digest,"
                 " config_digest, contact_digest) values (?, 'acct', ?, 's', 't',"
                 " '2026-12-01T10:00Z', 'unread', 0, 'other', 'no', 'no', 'other', 'low',"
-                " 'done', '', '', '')",
-                (f"item-{uuid.uuid4().hex}", kind),
+                " 'done', '', '', ?)",
+                (f"item-{uuid.uuid4().hex}", kind, digest),
             )
 
 
@@ -383,75 +379,78 @@ def test_the_registered_command_runs_as_the_operator_runs_it(gate: Gate) -> None
     }
 
 
-class TestErrors:
-    def test_no_labeled_identity_is_an_error_and_not_a_table_of_zeros(self, gate: Gate) -> None:
-        status, output, error = run_diagnose(gate)
+def test_no_labeled_identity_is_an_error_and_not_a_table_of_zeros(gate: Gate) -> None:
+    status, output, error = run_diagnose(gate)
 
-        assert (status, output) == (1, "")
-        assert error == f"glovebox: {label_diagnose.NO_LABELS}\n"
-
-    def test_a_database_file_that_is_not_one_is_a_fixed_line(self, tmp_path: Path) -> None:
-        not_a_database = tmp_path / "glovebox.db"
-        not_a_database.write_bytes(b"SENTINEL-DB-CONTENT " * 400)
-
-        status, output, error = run_diagnose(Gate(not_a_database))
-
-        assert (status, output) == (1, "")
-        assert error == f"glovebox: {label_diagnose.UNREADABLE}\n"
-
-    def test_a_database_of_another_layout_is_a_fixed_line(self, tmp_path: Path) -> None:
-        other = tmp_path / "glovebox.db"
-        with closing(sqlite3.connect(other)) as database, database:
-            database.execute("create table contact_labels (identity text)")
-
-        status, _, error = run_diagnose(Gate(other))
-
-        assert (status, error) == (1, f"glovebox: {label_diagnose.UNREADABLE}\n")
-
-    def test_labels_without_the_digest_key_are_an_error(self, gate: Gate) -> None:
-        gate.label(BOB)
-        with closing(sqlite3.connect(gate.db)) as database, database:
-            database.execute("delete from meta where key = 'handle_key'")
-
-        status, _, error = run_diagnose(gate)
-
-        assert (status, error) == (1, f"glovebox: {label_diagnose.NO_KEY}\n")
-
-    def test_a_key_that_is_no_hex_is_the_same_error(self, gate: Gate) -> None:
-        gate.label(BOB)
-        with closing(sqlite3.connect(gate.db)) as database, database:
-            database.execute("update meta set value = 'SENTINEL-KEY' where key = 'handle_key'")
-
-        status, _, error = run_diagnose(gate)
-
-        assert (status, error) == (1, f"glovebox: {label_diagnose.NO_KEY}\n")
-        assert "SENTINEL" not in error
-
-    def test_a_missing_database_is_never_created(self, tmp_path: Path) -> None:
-        missing = tmp_path / "gone.db"
-        out, err = io.StringIO(), io.StringIO()
-
-        status = cli.run(["label", "diagnose"], clean_environment(missing), out, err, io.StringIO())
-
-        assert status == 1
-        assert "does not exist" in err.getvalue()
-        assert not missing.exists()
-
-    def test_the_default_database_is_never_opened(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.chdir(tmp_path)
-        env = {k: v for k, v in clean_environment(tmp_path / "x.db").items() if k != "GLOVEBOX_DB"}
-        out, err = io.StringIO(), io.StringIO()
-
-        status = cli.run(["label", "diagnose"], env, out, err, io.StringIO())
-
-        assert status == 1
-        assert "GLOVEBOX_DB is not set" in err.getvalue()
-        assert not (tmp_path / "glovebox.db").exists()
+    assert (status, output) == (1, "")
+    assert error == f"glovebox: {label_diagnose.NO_LABELS}\n"
 
 
-def test_a_snapshot_is_read_in_one_transaction(gate: Gate) -> None:
+def test_a_database_file_that_is_not_one_is_a_fixed_line(tmp_path: Path) -> None:
+    not_a_database = tmp_path / "glovebox.db"
+    not_a_database.write_bytes(b"SENTINEL-DB-CONTENT " * 400)
+
+    status, output, error = run_diagnose(Gate(not_a_database))
+
+    assert (status, output) == (1, "")
+    assert error == f"glovebox: {label_diagnose.UNREADABLE}\n"
+
+
+def test_a_database_of_another_layout_is_a_fixed_line(tmp_path: Path) -> None:
+    other = tmp_path / "glovebox.db"
+    with closing(sqlite3.connect(other)) as database, database:
+        database.execute("create table contact_labels (identity text)")
+
+    status, _, error = run_diagnose(Gate(other))
+
+    assert (status, error) == (1, f"glovebox: {label_diagnose.UNREADABLE}\n")
+
+
+def test_labels_without_the_digest_key_are_an_error(gate: Gate) -> None:
+    gate.label(BOB)
+    with closing(sqlite3.connect(gate.db)) as database, database:
+        database.execute("delete from meta where key = 'handle_key'")
+
+    status, _, error = run_diagnose(gate)
+
+    assert (status, error) == (1, f"glovebox: {label_diagnose.NO_KEY}\n")
+
+
+def test_a_key_that_is_no_hex_is_the_same_error_and_is_not_quoted(gate: Gate) -> None:
+    gate.label(BOB)
+    with closing(sqlite3.connect(gate.db)) as database, database:
+        database.execute("update meta set value = 'SENTINEL-KEY' where key = 'handle_key'")
+
+    status, _, error = run_diagnose(gate)
+
+    assert (status, error) == (1, f"glovebox: {label_diagnose.NO_KEY}\n")
+
+
+def test_a_missing_database_is_never_created(tmp_path: Path) -> None:
+    missing = tmp_path / "gone.db"
+
+    status, _, error = run_diagnose(Gate(missing))
+
+    assert status == 1
+    assert "does not exist" in error
+    assert not missing.exists()
+
+
+def test_the_default_database_is_never_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    env = {k: v for k, v in clean_environment(tmp_path / "x.db").items() if k != "GLOVEBOX_DB"}
+    out, err = io.StringIO(), io.StringIO()
+
+    status = cli.run(["label", "diagnose"], env, out, err, io.StringIO())
+
+    assert status == 1
+    assert "GLOVEBOX_DB is not set" in err.getvalue()
+    assert not (tmp_path / "glovebox.db").exists()
+
+
+def test_a_snapshot_holds_the_labels_the_items_and_the_accounts(gate: Gate) -> None:
     gate.account("phone", "imessage")
     gate.label(BOB)
     gate.items(BOB, "imessage", 2)
