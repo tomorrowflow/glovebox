@@ -37,6 +37,7 @@ from tests.suggest_world import ITEM_SENTINEL, insert_items
 
 LABEL_SENTINEL = "SENTINEL-LABEL-5d1e"
 ACCOUNT_SENTINEL = "sentinel-account-4e2a"
+PATH_SENTINEL = "SENTINEL-PATH-9f3a"
 HEX_DIGEST = re.compile(r"[0-9a-f]{32,}")
 KEY = bytes(range(32))
 
@@ -448,14 +449,19 @@ def test_a_key_that_is_no_hex_is_the_same_error_and_is_not_quoted(gate: Gate) ->
     assert (status, error) == (1, f"glovebox: {label_diagnose.NO_KEY}\n")
 
 
-def test_a_missing_database_is_never_created(tmp_path: Path) -> None:
-    missing = tmp_path / "gone.db"
+def test_a_missing_database_is_a_fixed_line_without_its_path_and_is_never_created(
+    tmp_path: Path,
+) -> None:
+    missing = tmp_path / PATH_SENTINEL / "gone.db"
 
-    status, _, error = run_diagnose(Gate(missing))
+    status, output, error = run_diagnose(Gate(missing))
 
-    assert status == 1
-    assert "does not exist" in error
-    assert not missing.exists()
+    assert (status, output) == (1, "")
+    assert (
+        error == "glovebox: the database does not exist; GLOVEBOX_DB must name the service's file\n"
+    )
+    assert PATH_SENTINEL not in output + error
+    assert not missing.parent.exists()
 
 
 def test_the_default_database_is_never_opened(
