@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TextIO
 from urllib.parse import urlsplit
 
-from glovebox import answered_stats, classification_stats, davcalendar, imapmail
+from glovebox import answered_stats, classification_stats, davcalendar, imapmail, label_diagnose
 from glovebox.access import OPERATIONS, Access, AccessError
 from glovebox.config import ConfigError, Settings
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
@@ -110,6 +110,14 @@ def build_parser() -> argparse.ArgumentParser:
     contact_import.add_argument("file", type=Path, help="the .vcf file (vCard 3.0 or 4.0)")
     contact_import.add_argument(
         "--yes", action="store_true", help="write without asking after showing the plan"
+    )
+
+    contact_commands.add_parser(
+        "diagnose",
+        help=(
+            "count why labeled identities match no stored item, in the service's database "
+            "named by GLOVEBOX_DB; read-only, counts only"
+        ),
     )
 
     contact_suggest = contact_commands.add_parser(
@@ -253,6 +261,9 @@ def run(
         settings = Settings.from_env(env)
         if args.command in ("classification", "answered"):
             return _stats(args.command, env, settings.db_path, out)
+        if args.command == "label" and args.action == "diagnose":
+            _existing_database(env, settings.db_path)
+            return label_diagnose.run(settings.db_path, out)
         access = Access(settings.db_path)
         if args.command == "account":
             return _account(args, access, out)
@@ -264,11 +275,10 @@ def run(
         return 1
 
 
-def _stats(command: str, env: Mapping[str, str], db_path: Path, out: TextIO) -> int:
-    """`classification stats` or `answered stats`. A database that is not there to read, or holds
-    no account, is an error of one line and not an empty table: the counts are the service's, and
-    a table of nothing looks like a service with nothing stored. Nothing here may create the
-    database, so the default file is not opened when `GLOVEBOX_DB` is unset."""
+def _existing_database(env: Mapping[str, str], db_path: Path) -> None:
+    """Refuse a database the command is not to read: one that `GLOVEBOX_DB` does not name or that
+    is not there. The commands that read the service's own counts must not create the database,
+    so the default file is not opened when `GLOVEBOX_DB` is unset."""
     if not env.get("GLOVEBOX_DB"):
         raise AccessError(
             "GLOVEBOX_DB is not set; set it to the service's database file, as the service has it"
@@ -277,6 +287,13 @@ def _stats(command: str, env: Mapping[str, str], db_path: Path, out: TextIO) -> 
         raise AccessError(
             f"the database {db_path} does not exist; GLOVEBOX_DB must name the service's file"
         )
+
+
+def _stats(command: str, env: Mapping[str, str], db_path: Path, out: TextIO) -> int:
+    """`classification stats` or `answered stats`. A database that is not there to read, or holds
+    no account, is an error of one line and not an empty table: the counts are the service's, and
+    a table of nothing looks like a service with nothing stored."""
+    _existing_database(env, db_path)
     accounts = Access(db_path).accounts()
     if not accounts:
         raise AccessError(
