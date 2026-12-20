@@ -2,9 +2,9 @@
 
 Inputs are the same closed kinds as outputs: enums, handles, an operator's label, minute
 timestamps, booleans, a bounded number and a cursor. There is no text or semantic query
-parameter, and a label filter is matched whole against the operator's own labels, so nothing
-an agent sends can be a search string. The input models are both the published input
-schemas and the rule every call is checked against.
+parameter, and a label filter is matched by whole words against the operator's own labels only,
+so nothing an agent sends can search what a sender wrote. The input models are both the
+published input schemas and the rule every call is checked against.
 
 A cursor is an offset plus a MAC over the caller, the query and that offset. It
 reveals only a position, it cannot be forged, and it is invalid for any other token
@@ -108,8 +108,12 @@ class Filters(BaseModel):
     sender_handle: Handle | None = Field(default=None, description="Sender handle.")
     sender_label: Label | None = Field(
         default=None,
-        description="Operator-written label of the sender, as served in `sender_label`; one "
-        "that no sender has matches nothing.",
+        description="Matches a sender's operator-written label (as served in "
+        "`sender_label`) when every word of this value equals a whole word of that label, "
+        "ignoring case; words are split at spaces and at `-_.'`. `Tobias` finds `Tobias Meier` "
+        "and `Tobias Weiss`, `tobias meier` only the first, and `Tob` neither. A value no "
+        "label matches finds nothing. Only operator labels are searched, never what a sender "
+        "wrote.",
     )
     thread_handle: Handle | None = Field(
         default=None,

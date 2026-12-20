@@ -9,6 +9,17 @@ glovebox label list
 glovebox account label NAME "Work mail"                          # an account (--clear removes it)
 ```
 
+## How an agent finds a contact by its label
+
+The `sender_label` filter of `list_items`, `count_items` and `group_items` matches a label when every word of the filter equals a whole word of that label, ignoring case (GLB-2.08, ADR 0001 addendum). With the labels `Tobias Schuhmacher` and `Tobias Göritz`:
+
+- `Tobias` finds both, and `tobias schuhmacher` or `Schuhmacher Tobias` only the first;
+- `Tob` finds neither, and `Tobias Meier` finds neither, since every word must be in the label;
+- words are cut at spaces and at `-_.'`, so `marie` finds `Anne-Marie`; a combining mark stays with its letter, so a part of a word written with marks finds nothing;
+- a value must be in Unicode normal form C like a label, and one that is not is refused; `label add` stores the name you type in that form, so a label typed in decomposed form is found by its composed spelling.
+
+Only the labels you wrote are searched. A name, address, subject or text a sender wrote is never compared, so a sender who calls themselves `Tobias` is not found unless you labeled that contact so. The word match gives an agent no prefix or substring search, and it covers the items of its token's accounts only. Two contacts that share a first name share the filter's answer, which is why a label with a surname tells them apart.
+
 ## Importing labels from an address book
 
 `glovebox label import FILE.vcf` fills contact labels from a vCard file you exported yourself. It is a one-time import that you run and confirm, not a link to an address book: nothing is read from the address book afterwards, and the gate never talks to iCloud.

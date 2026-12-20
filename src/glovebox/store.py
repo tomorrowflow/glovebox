@@ -15,8 +15,8 @@ import json
 import secrets
 import sqlite3
 from collections import Counter
-from collections.abc import Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -39,7 +39,7 @@ from glovebox.formats import (
     WINDOW_DAYS,
     minute,
 )
-from glovebox.labels import contact_digest, sender_identity
+from glovebox.labels import contact_digest, label_has_words, sender_identity
 from glovebox.query import (
     CommitmentFilters,
     CommitmentSortOrder,
@@ -270,6 +270,14 @@ class Store:
 
     def _reader(self) -> AbstractContextManager[sqlite3.Connection]:
         return db.reader(self._path)
+
+    @contextmanager
+    def _item_reader(self) -> Iterator[sqlite3.Connection]:
+        """A reader that can run the conditions of `_where`: the `sender_label` filter calls
+        `label_has_words` on the operator's labels."""
+        with self._reader() as database:
+            database.create_function("label_has_words", 2, label_has_words, deterministic=True)
+            yield database
 
     def cursor_key(self) -> bytes:
         """The key page cursors are signed with. It never leaves this database."""
@@ -884,7 +892,7 @@ class Store:
         database are not served.
         """
         where, parameters = _where(accounts, now, filters)
-        with self._reader() as database:
+        with self._item_reader() as database:
             rows = database.execute(
                 "select item_handle, account_handle, items.source_kind, sender_handle,"
                 " thread_handle, received, read_status, has_attachments,"
@@ -925,7 +933,7 @@ class Store:
     def count_items(self, accounts: Sequence[str], now: datetime, filters: Filters) -> str:
         """How many items match, as the response spells it: capped at `1000+`."""
         where, parameters = _where(accounts, now, filters)
-        with self._reader() as database:
+        with self._item_reader() as database:
             # Counting stops one past the cap: no more is ever reported.
             (count,) = database.execute(
                 f"select count(*) from (select 1 from {ITEMS_WITH_LABELS} where {where} limit ?)",
@@ -949,7 +957,7 @@ class Store:
         """
         where, parameters = _where(accounts, now, filters)
         column = GROUP_COLUMNS[group_by]
-        with self._reader() as database:
+        with self._item_reader() as database:
             rows = database.execute(
                 f"select {column}, count(*) from {ITEMS_WITH_LABELS} where {where}"
                 f" group by {column}"
@@ -1202,7 +1210,7 @@ def _where(accounts: Sequence[str], now: datetime, filters: Filters) -> tuple[st
             None if filters.has_attachments is None else int(filters.has_attachments),
         ),
         ("sender_handle = ?", filters.sender_handle),
-        ("contact_labels.label = ?", filters.sender_label),
+        ("label_has_words(contact_labels.label, ?)", filters.sender_label),
         ("thread_handle = ?", filters.thread_handle),
         ("topic = ?", filters.topic),
         ("reply_needed = ?", filters.reply_needed),

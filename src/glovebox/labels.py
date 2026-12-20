@@ -18,6 +18,7 @@ import hmac
 import ipaddress
 import re
 import unicodedata
+from functools import lru_cache
 
 MAX_IDENTITY_LENGTH = 254
 # What a mail client shows for a sender, `Name <address>`: the operator may type it so.
@@ -46,6 +47,32 @@ NO_DIGEST = ""
 def normalized_label(text: str) -> str:
     """`text` in Unicode normal form C, so that one name is one label however it was typed."""
     return unicodedata.normalize("NFC", text)
+
+
+# What cuts a label into words: the spaces and the punctuation (`-_.'`) the label rule allows.
+# Everything else in a valid label is a letter, a combining mark or a digit, so a mark never
+# starts a word of its own.
+WORD_SEPARATORS = re.compile(r"[ '._-]+")
+
+
+@lru_cache(maxsize=1024)  # bounded: an agent chooses the queries
+def label_words(text: str) -> frozenset[str]:
+    """The words of a label, or of the `sender_label` filter, for matching: in Unicode normal
+    form C, case-folded, and normalized again because folding can leave that form. A text of
+    separators alone has none."""
+    return frozenset(
+        normalized_label(word.casefold())
+        for word in WORD_SEPARATORS.split(normalized_label(text))
+        if word
+    )
+
+
+def label_has_words(label: str | None, query: str) -> bool:
+    """Whether every word of `query` equals a whole word of the operator's `label` (a part of
+    a word, or a word the label lacks, does not match). Only an operator's label is ever
+    compared: never the text a sender wrote. A query with no word matches nothing."""
+    words = label_words(query)
+    return label is not None and bool(words) and words <= label_words(label)
 
 
 def sender_identity(contact_key: str) -> str | None:
