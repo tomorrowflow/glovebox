@@ -53,17 +53,24 @@ class World:
         (`items.contact_digest`) and a topic that is a sentinel."""
         with closing(sqlite3.connect(self.db)) as database, database:
             key = meta_key(database, "handle_key")
-            digest = contact_digest(key, contact_identity(identity))
-            for _ in range(count):
-                database.execute(
-                    "insert into items (item_handle, account_handle, source_kind, sender_handle,"
-                    " thread_handle, received, read_status, has_attachments, topic, reply_needed,"
-                    " action_requested, item_kind, urgency, classification_status, content_digest,"
-                    " config_digest, contact_digest) values (?, 'acct', 'fixture_messenger', 's',"
-                    " 't', '2026-12-01T10:00Z', 'unread', 0, ?, 'no', 'no', 'other', 'low',"
-                    " 'done', '', '', ?)",
-                    (f"item-{uuid.uuid4().hex}", ITEM_SENTINEL, digest),
-                )
+            insert_items(database, contact_digest(key, contact_identity(identity)), count)
+
+
+def insert_items(
+    database: sqlite3.Connection, digest: str, count: int, kind: str = "fixture_messenger"
+) -> None:
+    """`count` stored items of source kind `kind` under `digest`: the row the gate writes for a
+    read, below the seam, with a sentinel in the topic."""
+    for _ in range(count):
+        database.execute(
+            "insert into items (item_handle, account_handle, source_kind, sender_handle,"
+            " thread_handle, received, read_status, has_attachments, topic, reply_needed,"
+            " action_requested, item_kind, urgency, classification_status, content_digest,"
+            " config_digest, contact_digest) values (?, 'acct', ?, 's',"
+            " 't', '2026-12-01T10:00Z', 'unread', 0, ?, 'no', 'no', 'other', 'low',"
+            " 'done', '', '', ?)",
+            (f"item-{uuid.uuid4().hex}", kind, ITEM_SENTINEL, digest),
+        )
 
 
 def make_world(tmp_path: Path) -> World:

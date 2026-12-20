@@ -8,7 +8,7 @@ message content, in the output, in a log or in an error.
 
 A label reaches an item through `items.contact_digest`, the keyed digest of the sender's
 canonical identity. For each labeled identity the command checks whether an item sits under its
-digest. For one with none it gives the first reason that holds, in this order:
+digest. For one with none it gives the first `Reason` that holds, in this order:
 
 - the label row cannot match: its digest is not the key's digest of its identity;
 - the same sender is stored under another spelling of the key (the canonical spelling, or, for a
@@ -16,30 +16,32 @@ digest. For one with none it gives the first reason that holds, in this order:
   a label with items, the contact is served and the absence is an alternate key (expected); if it
   is not labeled, the label sits under the wrong key (an evidenced mismatch);
 - the identity is not in the spelling the gate canonicalises to, so no item is ever stored under
-  it (`not_canonical`, evidenced by the identity alone);
+  it (`NOT_CANONICAL`, evidenced by the identity alone);
 - the gate holds no account of a kind that could deliver this kind of identity (expected), or
   holds one that has stored no item at all (undetermined);
 - the rest: absence alone, which is never read as a mismatch.
 
 Whether an absence is "no message received in the window" or "mail sent only" is in no table of
 the gate (it keeps the sender's digest of a received message, and of a sent one only the thread
-and the minute), so both stay in the undetermined rows and are never counted as expected.
+and the minute), so both stay among the undetermined reasons and are never counted as expected.
 """
 
 import re
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from contextlib import closing
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
-from typing import Final, NamedTuple, TextIO
+from typing import Final, TextIO
 
+from glovebox import readonly
 from glovebox.access import AccessError
-from glovebox.labels import NO_DIGEST, contact_digest, sender_identity
+from glovebox.labels import NO_DIGEST, contact_digest, is_mailbox, sender_identity
 from glovebox.sources import IMAP_MAIL_KINDS
+from glovebox.suggest.events import NUMBER_JID
+from glovebox.suggest.lid_map import LID_SUFFIX, NUMBER_SUFFIX
 
-BUSY_TIMEOUT_SECONDS = 5
 UNREADABLE = "the gate database cannot be read: GLOVEBOX_DB must name the service's file"
 NO_KEY = "the database holds labels but no digest key; is GLOVEBOX_DB the service's file?"
 NO_LABELS = "the database holds no labeled identity; is GLOVEBOX_DB the service's database file?"
@@ -56,11 +58,16 @@ READABLE: Final = frozenset(
         ("meta", "value"),
     }
 )
-LABELS = "select identity, digest from contact_labels"
-ITEMS_BY_DIGEST = "select contact_digest, count(contact_digest) from items group by contact_digest"
-ITEMS_BY_KIND = "select source_kind, count(source_kind) from items group by source_kind"
-ACCOUNTS_BY_KIND = "select source_kind, count(source_kind) from accounts group by source_kind"
-KEY = "select value from meta where key = 'handle_key'"
+authorize = readonly.authorizer(READABLE)
+SELECT_LABELS = "select identity, digest from contact_labels"
+SELECT_ITEMS_BY_DIGEST = (
+    "select contact_digest, count(contact_digest) from items group by contact_digest"
+)
+SELECT_ITEMS_BY_KIND = "select source_kind, count(source_kind) from items group by source_kind"
+SELECT_ACCOUNTS_BY_KIND = (
+    "select source_kind, count(source_kind) from accounts group by source_kind"
+)
+SELECT_DIGEST_KEY = "select value from meta where key = 'handle_key'"
 
 PHONE: Final = "phone"
 MAIL: Final = "mail"
@@ -69,11 +76,11 @@ WHATSAPP_LID: Final = "whatsapp_lid"
 SIGNAL_SERVICE_ID: Final = "signal_service_id"
 OTHER: Final = "other"
 KINDS: Final = (PHONE, MAIL, WHATSAPP_JID, WHATSAPP_LID, SIGNAL_SERVICE_ID, OTHER)
-JID_DOMAIN: Final = "@s.whatsapp.net"
-WHATSAPP_JID_FORM = re.compile(r"[0-9]+(?::[0-9]+)?@s\.whatsapp\.net")
-WHATSAPP_LID_FORM = re.compile(r"[0-9]+(?::[0-9]+)?@lid")
 SERVICE_ID_FORM = re.compile(r"(?:pni:)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PHONE_FORM = re.compile(r"\+?[0-9]+")
+# WhatsApp IDs that are no one-to-one contact, or in a form not tried here: a mail address
+# parser would read them as addresses.
+OTHER_WHATSAPP_SUFFIXES: Final = (NUMBER_SUFFIX, "@g.us", "@c.us", "@broadcast", "@newsletter")
 
 # The source kinds whose items can carry an identity of each kind as the sender: a number is an
 # iMessage handle or a Signal number, a mail address a mailbox's sender or an iMessage handle, a
@@ -89,29 +96,41 @@ SOURCES: Final[Mapping[str, tuple[str, ...]]] = {
 }
 # The kinds whose other spellings of the same key can be derived from the identity alone.
 NUMBER_KINDS: Final = (PHONE, WHATSAPP_JID)
+# The kinds for which the command has looked at every other spelling it can derive.
+TESTABLE_KINDS: Final = (*NUMBER_KINDS, MAIL)
 
 
-class Category(NamedTuple):
-    """A reason an identity has no item, and how far the database vouches for it."""
+class Reason(StrEnum):
+    """Why an identity has no item, in the order of the table: expected, evidenced, undetermined."""
 
-    name: str
-    standing: str
+    NO_ACCOUNT_FOR_SOURCE = "no_account_for_source"
+    ALTERNATE_KEY_LABELED = "alternate_key_labeled"
+    MISMATCH_NUMBER_SPELLING = "mismatch_number_spelling"
+    MISMATCH_OTHER_PROTOCOL_KEY = "mismatch_other_protocol_key"
+    MISMATCH_CANONICAL_SPELLING = "mismatch_canonical_spelling"
+    NOT_CANONICAL = "not_canonical"
+    DIGEST_NOT_THE_IDENTITYS = "digest_not_the_identitys"
+    SOURCE_HOLDS_NO_ITEMS = "source_holds_no_items"
+    ABSENT_NO_MISMATCH_FOUND = "absent_no_mismatch_found"
+    ABSENT_NOT_TESTABLE = "absent_not_testable"
 
 
 EXPECTED: Final = "expected"
 EVIDENCED: Final = "evidenced"
 UNDETERMINED: Final = "undetermined"
-CATEGORIES: Final = (
-    Category("no_account_for_source", EXPECTED),
-    Category("alternate_key_labeled", EXPECTED),
-    Category("mismatch_number_form", EVIDENCED),
-    Category("mismatch_canonical_spelling", EVIDENCED),
-    Category("not_canonical", EVIDENCED),
-    Category("digest_not_the_identitys", EVIDENCED),
-    Category("source_holds_no_items", UNDETERMINED),
-    Category("absent_no_mismatch_found", UNDETERMINED),
-    Category("absent_not_testable", UNDETERMINED),
-)
+# How far the database vouches for each reason.
+STANDING: Final[Mapping[Reason, str]] = {
+    Reason.NO_ACCOUNT_FOR_SOURCE: EXPECTED,
+    Reason.ALTERNATE_KEY_LABELED: EXPECTED,
+    Reason.MISMATCH_NUMBER_SPELLING: EVIDENCED,
+    Reason.MISMATCH_OTHER_PROTOCOL_KEY: EVIDENCED,
+    Reason.MISMATCH_CANONICAL_SPELLING: EVIDENCED,
+    Reason.NOT_CANONICAL: EVIDENCED,
+    Reason.DIGEST_NOT_THE_IDENTITYS: EVIDENCED,
+    Reason.SOURCE_HOLDS_NO_ITEMS: UNDETERMINED,
+    Reason.ABSENT_NO_MISMATCH_FOUND: UNDETERMINED,
+    Reason.ABSENT_NOT_TESTABLE: UNDETERMINED,
+}
 NOT_DETERMINABLE: Final = (
     "not determinable here: when each label was written (no creation time is stored), so the "
     "earlier cohort cannot be told from labels added since",
@@ -132,19 +151,22 @@ class Snapshot:
     items_by_kind: Mapping[str, int]
     accounts_by_kind: Mapping[str, int]
 
+    def items_under(self, digest: str) -> int:
+        return self.items_by_digest.get(digest, 0)
+
     @property
-    def stored(self) -> int:
+    def stored_items(self) -> int:
         return sum(self.items_by_digest.values())
 
     @property
     def no_sender(self) -> int:
         """The items whose sender has no spelling: no label matches them."""
-        return self.items_by_digest.get(NO_DIGEST, 0)
+        return self.items_under(NO_DIGEST)
 
     @property
     def under_labels(self) -> int:
         """The items under a label's digest; the digests are unique, so each item is once."""
-        return sum(self.items_by_digest.get(digest, 0) for digest in self.labels.values())
+        return sum(self.items_under(digest) for digest in self.labels.values())
 
     @property
     def under_no_label(self) -> int:
@@ -163,31 +185,24 @@ class Diagnosis:
 
     snapshot: Snapshot
     with_item: Counter[str]  # identities by kind
-    without_item: Counter[tuple[str, str]]  # identities by (reason, kind)
-    items: Counter[str]  # stored items under the labels, by the kind of the label
-    sources: Counter[tuple[str, tuple[str, ...]]]  # (kind, the possible sources the gate holds)
+    without_item: Counter[tuple[Reason, str]]  # identities by (reason, kind)
+    items_under_labels: Counter[str]  # stored items under the labels, by the kind of the label
+    held_sources: Counter[
+        tuple[str, tuple[str, ...]]
+    ]  # (kind, the possible sources the gate holds)
 
 
 def read_snapshot(gate_db: Path) -> Snapshot:
     """The labels, item counts and accounts in one transaction, so a refresh of the gate cannot
     fall between two of them. The error is fixed text: the file's own may quote what it holds."""
     try:
-        with closing(
-            sqlite3.connect(
-                f"{gate_db.absolute().as_uri()}?mode=ro",
-                uri=True,
-                timeout=BUSY_TIMEOUT_SECONDS,
-                isolation_level=None,
-            )
-        ) as database:
-            database.execute("pragma query_only = on")
-            database.set_authorizer(authorize)
+        with readonly.read_only(gate_db, authorize) as database:
             database.execute("begin")
-            labels = {str(row[0]): str(row[1]) for row in database.execute(LABELS)}
-            by_digest = _counts(database, ITEMS_BY_DIGEST)
-            by_kind = _counts(database, ITEMS_BY_KIND)
-            accounts = _counts(database, ACCOUNTS_BY_KIND)
-            stored_key = database.execute(KEY).fetchone() if labels else None
+            labels = {str(row[0]): str(row[1]) for row in database.execute(SELECT_LABELS)}
+            by_digest = _counts(database, SELECT_ITEMS_BY_DIGEST)
+            by_kind = _counts(database, SELECT_ITEMS_BY_KIND)
+            accounts = _counts(database, SELECT_ACCOUNTS_BY_KIND)
+            stored_key = database.execute(SELECT_DIGEST_KEY).fetchone() if labels else None
             database.execute("end")
     except sqlite3.Error:
         raise AccessError(UNREADABLE) from None
@@ -206,17 +221,6 @@ def _key_of(row: tuple[str] | None, needed: bool) -> bytes | None:
         raise AccessError(NO_KEY) from None
 
 
-def authorize(action: int, first: str | None, second: str | None, *_: str | None) -> int:
-    """Read the columns of `READABLE` and count them, and nothing else."""
-    if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_TRANSACTION):
-        return sqlite3.SQLITE_OK
-    if action == sqlite3.SQLITE_FUNCTION and second == "count":
-        return sqlite3.SQLITE_OK
-    if action == sqlite3.SQLITE_READ and (first, second) in READABLE:
-        return sqlite3.SQLITE_OK
-    return sqlite3.SQLITE_DENY
-
-
 def _counts(database: sqlite3.Connection, statement: str) -> dict[str, int]:
     return {str(name): int(count) for name, count in database.execute(statement)}
 
@@ -226,82 +230,87 @@ def diagnose(snapshot: Snapshot) -> Diagnosis:
     reason. An item has one digest and a digest belongs to one label (`contact_labels.digest` is
     unique), so no item is counted twice."""
     with_item: Counter[str] = Counter()
-    without_item: Counter[tuple[str, str]] = Counter()
+    without_item: Counter[tuple[Reason, str]] = Counter()
     items: Counter[str] = Counter()
-    sources: Counter[tuple[str, tuple[str, ...]]] = Counter()
-    held = frozenset(snapshot.accounts_by_kind)
+    held_sources: Counter[tuple[str, tuple[str, ...]]] = Counter()
     for identity, digest in snapshot.labels.items():
         kind = kind_of(identity)
-        count = snapshot.items_by_digest.get(digest, 0)
+        count = snapshot.items_under(digest)
         items[kind] += count
         if count:
             with_item[kind] += 1
             continue
-        reason = _reason(snapshot, identity, digest, kind)
-        without_item[reason, kind] += 1
-        sources[kind, tuple(source for source in SOURCES[kind] if source in held)] += 1
-    return Diagnosis(snapshot, with_item, without_item, items, sources)
+        without_item[_reason(snapshot, identity, kind), kind] += 1
+        held = tuple(s for s in SOURCES[kind] if s in snapshot.accounts_by_kind)
+        held_sources[kind, held] += 1
+    return Diagnosis(snapshot, with_item, without_item, items, held_sources)
 
 
 def kind_of(identity: str) -> str:
     """The kind of a labeled identity, read from its canonical spelling when it has one."""
     spelled = sender_identity(identity) or identity
-    if WHATSAPP_JID_FORM.fullmatch(spelled):
+    if NUMBER_JID.fullmatch(spelled):
         return WHATSAPP_JID
-    if WHATSAPP_LID_FORM.fullmatch(spelled):
+    if spelled.endswith(LID_SUFFIX):
         return WHATSAPP_LID
     if PHONE_FORM.fullmatch(spelled):
         return PHONE
     if SERVICE_ID_FORM.fullmatch(spelled):
         return SIGNAL_SERVICE_ID
-    return MAIL if _is_address(spelled) else OTHER
+    if spelled.endswith(OTHER_WHATSAPP_SUFFIXES):
+        return OTHER
+    return MAIL if is_mailbox(spelled) else OTHER
 
 
-def _is_address(spelled: str) -> bool:
-    local, at, domain = spelled.rpartition("@")
-    return bool(local and at and domain) and not any(c.isspace() for c in spelled)
-
-
-def _reason(snapshot: Snapshot, identity: str, digest: str, kind: str) -> str:
+def _reason(snapshot: Snapshot, identity: str, kind: str) -> Reason:
     """Why no item sits under `identity`, the first reason that holds."""
     key = snapshot.key
-    if key is None or digest != contact_digest(key, identity):
-        return "digest_not_the_identitys"
+    if key is None or snapshot.labels[identity] != contact_digest(key, identity):
+        return Reason.DIGEST_NOT_THE_IDENTITYS
     served, evidence = False, None
-    for rule, variant in _variants(identity, kind):
+    for reason, variant in _variants(identity, kind):
         if variant in snapshot.labels:
-            served = served or bool(snapshot.items_by_digest.get(snapshot.labels[variant]))
-        elif evidence is None and snapshot.items_by_digest.get(contact_digest(key, variant)):
-            evidence = rule
+            served = served or bool(snapshot.items_under(snapshot.labels[variant]))
+        elif evidence is None and snapshot.items_under(contact_digest(key, variant)):
+            evidence = reason
     if served:
-        return "alternate_key_labeled"
+        return Reason.ALTERNATE_KEY_LABELED
     if evidence is not None:
-        return f"mismatch_{evidence}"
+        return evidence
     if sender_identity(identity) != identity:
-        return "not_canonical"
-    sources = SOURCES[kind]
-    if not sources:
-        return "absent_not_testable"
-    present = [source for source in sources if source in snapshot.accounts_by_kind]
-    if not present:
-        return "no_account_for_source"
-    if not any(snapshot.items_by_kind.get(source) for source in present):
-        return "source_holds_no_items"
-    return "absent_no_mismatch_found" if kind in (*NUMBER_KINDS, MAIL) else "absent_not_testable"
+        return Reason.NOT_CANONICAL
+    present = [source for source in SOURCES[kind] if source in snapshot.accounts_by_kind]
+    if SOURCES[kind] and not present:
+        return Reason.NO_ACCOUNT_FOR_SOURCE
+    if present and not any(snapshot.items_by_kind.get(source) for source in present):
+        return Reason.SOURCE_HOLDS_NO_ITEMS
+    if kind in TESTABLE_KINDS:
+        return Reason.ABSENT_NO_MISMATCH_FOUND
+    return Reason.ABSENT_NOT_TESTABLE
 
 
-def _variants(identity: str, kind: str) -> Iterable[tuple[str, str]]:
-    """The other spellings of the key the gate could store this sender under, each with the rule
-    that derives it: the canonical spelling of the identity, and the other forms of a number."""
+def _variants(identity: str, kind: str) -> Iterable[tuple[Reason, str]]:
+    """The other spellings of the key the gate could store this sender under, each with the
+    reason it would give: the canonical spelling of the identity, the other spelling of a number
+    in the same messenger (`+N` and `N`; a device ID and its bare ID), and its key in the other
+    one (a number and a WhatsApp ID)."""
     spelled = sender_identity(identity)
-    if spelled is not None and spelled != identity:
-        yield "canonical_spelling", spelled
-    if kind not in NUMBER_KINDS or spelled is None:
+    if spelled is None:
+        return
+    if spelled != identity:
+        yield Reason.MISMATCH_CANONICAL_SPELLING, spelled
+    if kind not in NUMBER_KINDS:
         return
     number = spelled.lstrip("+").partition("@")[0].partition(":")[0]
-    for variant in (f"+{number}", number, f"{number}{JID_DOMAIN}"):
-        if variant not in (identity, spelled):
-            yield "number_form", variant
+    jid, phones = f"{number}{NUMBER_SUFFIX}", (f"+{number}", number)
+    same, other = (phones, (jid,)) if kind == PHONE else ((jid,), phones)
+    for reason, forms in (
+        (Reason.MISMATCH_NUMBER_SPELLING, same),
+        (Reason.MISMATCH_OTHER_PROTOCOL_KEY, other),
+    ):
+        for variant in forms:
+            if variant not in (identity, spelled):
+                yield reason, variant
 
 
 @dataclass(frozen=True)
@@ -318,9 +327,7 @@ def checks(diagnosis: Diagnosis) -> list[Check]:
     labeled = len(snapshot.labels)
     with_item = sum(diagnosis.with_item.values())
     without_item = sum(diagnosis.without_item.values())
-    unmatched = sum(
-        1 for digest in snapshot.labels.values() if not snapshot.items_by_digest.get(digest)
-    )
+    unmatched = sum(1 for digest in snapshot.labels.values() if not snapshot.items_under(digest))
     return [
         Check("identities: with an item + without = labeled", with_item + without_item == labeled),
         Check("identities: the reasons add up to those without an item", without_item == unmatched),
@@ -332,15 +339,16 @@ def checks(diagnosis: Diagnosis) -> list[Check]:
         ),
         Check(
             "items: under a label + under no label + no sender = stored",
-            snapshot.under_labels + snapshot.under_no_label + snapshot.no_sender == snapshot.stored,
+            snapshot.under_labels + snapshot.under_no_label + snapshot.no_sender
+            == snapshot.stored_items,
         ),
         Check(
             "items: those under a label by kind add up to those under a label",
-            sum(diagnosis.items.values()) == snapshot.under_labels,
+            sum(diagnosis.items_under_labels.values()) == snapshot.under_labels,
         ),
         Check(
             "items: by source add up to stored",
-            sum(snapshot.items_by_kind.values()) == snapshot.stored,
+            sum(snapshot.items_by_kind.values()) == snapshot.stored_items,
         ),
     ]
 
@@ -363,7 +371,7 @@ def render(diagnosis: Diagnosis, out: TextIO) -> bool:
             ("labeled identities", labeled),
             ("with a stored item", with_item),
             ("with no stored item", labeled - with_item),
-            ("stored items", snapshot.stored),
+            ("stored items", snapshot.stored_items),
             ("under a labeled identity", snapshot.under_labels),
             ("under no label", snapshot.under_no_label),
             ("with no spelled sender", snapshot.no_sender),
@@ -378,7 +386,7 @@ def render(diagnosis: Diagnosis, out: TextIO) -> bool:
                 diagnosis.with_item[kind] + absent[kind],
                 diagnosis.with_item[kind],
                 absent[kind],
-                diagnosis.items[kind],
+                diagnosis.items_under_labels[kind],
             )
             for kind in KINDS
         ],
@@ -391,16 +399,16 @@ def render(diagnosis: Diagnosis, out: TextIO) -> bool:
                 kind,
                 "|".join(SOURCES[kind]) or "unknown",
                 "|".join(held) or "none",
-                "yes" if len(held) > 1 else "no",
+                "yes" if _accounts_of(snapshot, held) > 1 else "no",
                 count,
             )
-            for (kind, held), count in sorted(diagnosis.sources.items())
+            for (kind, held), count in sorted(diagnosis.held_sources.items())
         ],
     )
     _table(
         out,
         ("standing", "reason", *KINDS, "total"),
-        [_reason_row(diagnosis, category) for category in CATEGORIES],
+        [_reason_row(diagnosis, reason) for reason in Reason],
     )
     _table(
         out,
@@ -425,9 +433,15 @@ def render(diagnosis: Diagnosis, out: TextIO) -> bool:
     return all(check.holds for check in results)
 
 
-def _reason_row(diagnosis: Diagnosis, category: Category) -> tuple[object, ...]:
-    counts = [diagnosis.without_item[category.name, kind] for kind in KINDS]
-    return (category.standing, category.name, *counts, sum(counts))
+def _accounts_of(snapshot: Snapshot, kinds: Iterable[str]) -> int:
+    """How many accounts of these source kinds the gate holds: more than one, and the database
+    cannot say which of them a label was written from."""
+    return sum(snapshot.accounts_by_kind.get(kind, 0) for kind in kinds)
+
+
+def _reason_row(diagnosis: Diagnosis, reason: Reason) -> tuple[object, ...]:
+    counts = [diagnosis.without_item[reason, kind] for kind in KINDS]
+    return (STANDING[reason], reason.value, *counts, sum(counts))
 
 
 def _table(out: TextIO, header: tuple[str, ...], rows: Iterable[tuple[object, ...]]) -> None:

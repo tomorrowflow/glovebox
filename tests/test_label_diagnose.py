@@ -10,7 +10,6 @@ only: no identity, label or digest.
 import io
 import re
 import sqlite3
-import uuid
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass
@@ -21,11 +20,23 @@ import pytest
 from glovebox import cli, label_diagnose
 from glovebox.access import Access
 from glovebox.db import meta_key
-from glovebox.label_diagnose import Snapshot, diagnose, kind_of, read_snapshot, render
+from glovebox.label_diagnose import (
+    SOURCES,
+    STANDING,
+    Reason,
+    Snapshot,
+    diagnose,
+    kind_of,
+    read_snapshot,
+    render,
+)
 from glovebox.labels import NO_DIGEST, contact_digest, sender_identity
+from glovebox.sources import SOURCE_KINDS
 from tests.conftest import clean_environment, operator
+from tests.suggest_world import ITEM_SENTINEL, insert_items
 
 LABEL_SENTINEL = "SENTINEL-LABEL-5d1e"
+ACCOUNT_SENTINEL = "sentinel-account-4e2a"
 HEX_DIGEST = re.compile(r"[0-9a-f]{32,}")
 KEY = bytes(range(32))
 
@@ -71,25 +82,12 @@ class Gate:
         """`count` stored items of `kind` whose sender is `identity`."""
         with closing(sqlite3.connect(self.db)) as database, database:
             key = meta_key(database, "handle_key")
-            self._insert(database, kind, contact_digest(key, sender_identity(identity)), count)
+            insert_items(database, contact_digest(key, sender_identity(identity)), count, kind)
 
     def unspelled_item(self, kind: str) -> None:
         """An item whose sender has no spelling: its digest is empty."""
         with closing(sqlite3.connect(self.db)) as database, database:
-            self._insert(database, kind, NO_DIGEST, 1)
-
-    @staticmethod
-    def _insert(database: sqlite3.Connection, kind: str, digest: str, count: int) -> None:
-        for _ in range(count):
-            database.execute(
-                "insert into items (item_handle, account_handle, source_kind, sender_handle,"
-                " thread_handle, received, read_status, has_attachments, topic, reply_needed,"
-                " action_requested, item_kind, urgency, classification_status, content_digest,"
-                " config_digest, contact_digest) values (?, 'acct', ?, 's', 't',"
-                " '2026-12-01T10:00Z', 'unread', 0, 'other', 'no', 'no', 'other', 'low',"
-                " 'done', '', '', ?)",
-                (f"item-{uuid.uuid4().hex}", kind, digest),
-            )
+            insert_items(database, NO_DIGEST, 1, kind)
 
 
 @pytest.fixture
@@ -174,16 +172,16 @@ def test_a_label_with_an_item_is_counted_and_the_rest_are_given_one_reason_each(
     }
     assert reasons(output) == {
         "alternate_key_labeled": {"phone": 1},
-        "mismatch_number_form": {"phone": 1},
+        "mismatch_other_protocol_key": {"phone": 1},
         "mismatch_canonical_spelling": {"mail": 1},
         "digest_not_the_identitys": {"other": 1},
         "absent_no_mismatch_found": {"phone": 1, "mail": 1},
         "no_account_for_source": {"whatsapp_jid": 1, "whatsapp_lid": 1},
         "source_holds_no_items": {"signal_service_id": 1},
     }
-    assert {row["reason"]: row["standing"] for row in tables(output)["standing:reason"]} == {
-        category.name: category.standing for category in label_diagnose.CATEGORIES
-    }
+    assert [(row["reason"], row["standing"]) for row in tables(output)["standing:reason"]] == [
+        (reason.value, STANDING[reason]) for reason in Reason
+    ]
     assert {row["result"] for row in tables(output)["check:result"]} == {"ok"}
 
 
@@ -228,9 +226,14 @@ def test_the_kinds_the_possible_sources_and_the_items_reconcile(gate: Gate) -> N
         (BOB_JID, "whatsapp_jid"),
         ("4915550101:12@S.WhatsApp.net", "whatsapp_jid"),
         (LID, "whatsapp_lid"),
+        ("abc@lid", "whatsapp_lid"),
         (SERVICE_ID, "signal_service_id"),
         (f"PNI:{SERVICE_ID}", "signal_service_id"),
         (GINA, "mail"),
+        # WhatsApp IDs that are no contact, or not of a form tried here, are no mail address
+        ("120363000000000001@g.us", "other"),
+        ("4915550101@c.us", "other"),
+        ("abc@s.whatsapp.net", "other"),
         ("Ella <ELLA@x.test>", "other"),
         ("a name", "other"),
     ],
@@ -242,11 +245,13 @@ def test_an_identity_is_one_kind(identity: str, kind: str) -> None:
 @pytest.mark.parametrize(
     ("labels", "items", "reason"),
     [
-        # another form of the same number holds the items, and is no label
-        ([BOB], {BOB_JID: 1}, "mismatch_number_form"),
-        ([BOB_JID], {BOB: 1}, "mismatch_number_form"),
-        (["4915550101:12@s.whatsapp.net"], {BOB_JID: 1}, "mismatch_number_form"),
-        (["4915550101"], {BOB: 1}, "mismatch_number_form"),
+        # the same number is stored in the other messenger's key, and that key is no label
+        ([BOB], {BOB_JID: 1}, "mismatch_other_protocol_key"),
+        ([BOB_JID], {BOB: 1}, "mismatch_other_protocol_key"),
+        # the same number is stored in another spelling of the same messenger's key
+        (["4915550101:12@s.whatsapp.net"], {BOB_JID: 1}, "mismatch_number_spelling"),
+        (["4915550101"], {BOB: 1}, "mismatch_number_spelling"),
+        ([BOB], {"4915550101": 1}, "mismatch_number_spelling"),
         # the same, and that form is a label with items: the contact is served
         ([BOB, BOB_JID], {BOB_JID: 1}, "alternate_key_labeled"),
         # a stored spelling that is no canonical one, and the canonical one holds the items
@@ -281,13 +286,27 @@ def test_an_identity_with_no_item_has_the_first_reason_that_holds(
 def test_the_gate_accounts_decide_between_expected_absence_and_no_evidence() -> None:
     labels = [BOB_JID]
 
-    def reason(accounts: dict[str, int], kinds: dict[str, int]) -> str:
+    def reason(accounts: dict[str, int], kinds: dict[str, int]) -> Reason:
         absent = diagnose(synthetic(labels, {}, accounts=accounts, kinds=kinds)).without_item
         return next(iter(absent))[0]
 
-    assert reason({"imessage": 1}, {"imessage": 4}) == "no_account_for_source"
-    assert reason({"whatsapp": 1}, {}) == "source_holds_no_items"
-    assert reason({"whatsapp": 1}, {"whatsapp": 4}) == "absent_no_mismatch_found"
+    assert reason({"imessage": 1}, {"imessage": 4}) == Reason.NO_ACCOUNT_FOR_SOURCE
+    assert reason({"whatsapp": 1}, {}) == Reason.SOURCE_HOLDS_NO_ITEMS
+    assert reason({"whatsapp": 1}, {"whatsapp": 4}) == Reason.ABSENT_NO_MISMATCH_FOUND
+
+
+def test_two_accounts_of_one_source_kind_are_as_ambiguous_as_two_kinds() -> None:
+    out = io.StringIO()
+
+    render(diagnose(synthetic([BOB], {}, accounts={"imessage": 2}, kinds={"imessage": 4})), out)
+
+    (row,) = tables(out.getvalue())["kind:possible_sources"]
+    assert (row["gate_holds"], row["ambiguous"]) == ("imessage", "yes")
+
+
+def test_every_reason_has_a_standing_and_every_possible_source_is_a_source_kind() -> None:
+    assert set(STANDING) == set(Reason)
+    assert {kind for kinds in SOURCES.values() for kind in kinds} <= set(SOURCE_KINDS)
 
 
 def test_a_label_whose_digest_is_not_its_identitys_is_evidence_whatever_the_items_say() -> None:
@@ -296,7 +315,7 @@ def test_a_label_whose_digest_is_not_its_identitys_is_evidence_whatever_the_item
         KEY, {BOB: "0" * 64}, snapshot.items_by_digest, {"imessage": 1}, {"imessage": 1}
     )
 
-    assert diagnose(stale).without_item == {("digest_not_the_identitys", "phone"): 1}
+    assert diagnose(stale).without_item == {(Reason.DIGEST_NOT_THE_IDENTITYS, "phone"): 1}
 
 
 def test_a_failed_sum_is_marked_and_the_status_is_one() -> None:
@@ -325,7 +344,7 @@ def test_an_item_is_counted_once_however_many_labels_name_a_form_of_its_sender(
 
 
 def test_the_output_is_counts_and_fixed_words_only(gate: Gate) -> None:
-    gate.account("phone", "imessage")
+    gate.account(ACCOUNT_SENTINEL, "imessage")
     for identity in (BOB, CARA, GINA, LID):
         gate.label(identity)
     gate.row(IVY_RAW)
@@ -337,7 +356,8 @@ def test_the_output_is_counts_and_fixed_words_only(gate: Gate) -> None:
     status, output, error = run_diagnose(gate)
 
     assert status == 0
-    for secret in (LABEL_SENTINEL, "4915550101", "98765432101234", "example.test", *digests):
+    secrets = (LABEL_SENTINEL, ITEM_SENTINEL, ACCOUNT_SENTINEL, "4915550101", "98765432101234")
+    for secret in (*secrets, "example.test", *digests):
         assert secret not in output + error
     assert HEX_DIGEST.search(output + error) is None
 
@@ -354,6 +374,8 @@ def test_the_command_reads_and_writes_nothing_it_may_not(gate: Gate) -> None:
     assert gate.db.read_bytes() == before
     with closing(sqlite3.connect(gate.db)) as database:
         database.set_authorizer(label_diagnose.authorize)
+        for allowed in (label_diagnose.SELECT_LABELS, label_diagnose.SELECT_ITEMS_BY_DIGEST):
+            database.execute(allowed).fetchall()
         for denied in (
             "select label from contact_labels",
             "select sender_handle from items",
@@ -361,7 +383,7 @@ def test_the_command_reads_and_writes_nothing_it_may_not(gate: Gate) -> None:
             "select token_id from token_accounts",
             "delete from items",
         ):
-            with pytest.raises(sqlite3.DatabaseError):
+            with pytest.raises(sqlite3.DatabaseError, match="prohibited|not authorized"):
                 database.execute(denied)
 
 
@@ -458,5 +480,5 @@ def test_a_snapshot_holds_the_labels_the_items_and_the_accounts(gate: Gate) -> N
     snapshot = read_snapshot(gate.db)
 
     assert len(snapshot.labels) == 1
-    assert snapshot.stored == snapshot.under_labels == 2
+    assert snapshot.stored_items == snapshot.under_labels == 2
     assert snapshot.accounts_by_kind == {"imessage": 1}

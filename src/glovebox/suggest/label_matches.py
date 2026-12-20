@@ -14,13 +14,12 @@ printed is counts: no item, no text, no sender, no handle, and no digest.
 
 import sqlite3
 from collections.abc import Sequence
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+from glovebox import readonly
 from glovebox.suggest.events import SuggestError
 
-BUSY_TIMEOUT_SECONDS = 5
 READABLE = frozenset(
     {
         ("contact_labels", "identity"),
@@ -60,15 +59,9 @@ class Matches:
     earlier_unmatched: int  # the earlier identities under which no stored item sits
 
 
-def authorize(action: int, first: str | None, second: str | None, *_: str | None) -> int:
-    """Count the items under a label's digest, and read nothing else."""
-    if action == sqlite3.SQLITE_SELECT:
-        return sqlite3.SQLITE_OK
-    if action == sqlite3.SQLITE_FUNCTION and second == "count":
-        return sqlite3.SQLITE_OK
-    if action == sqlite3.SQLITE_READ and (first, second) in READABLE:
-        return sqlite3.SQLITE_OK
-    return sqlite3.SQLITE_DENY
+authorize = readonly.authorizer(
+    READABLE
+)  # counts the items under a label's digest, reads nothing else
 
 
 def read_matches(gate_db: Path, inserted: Sequence[str]) -> Matches:
@@ -116,13 +109,7 @@ def _counts(gate_db: Path) -> dict[str, tuple[str, int]]:
     """Every labeled identity with its label and the number of stored items under it, from one
     statement, so from one snapshot: a refresh of the gate cannot fall between two reads."""
     try:
-        with closing(
-            sqlite3.connect(
-                f"{gate_db.absolute().as_uri()}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_SECONDS
-            )
-        ) as database:
-            database.execute("pragma query_only = on")
-            database.set_authorizer(authorize)
+        with readonly.read_only(gate_db, authorize) as database:
             rows = database.execute(COUNTS).fetchall()
     except sqlite3.Error:
         # Fixed text: the error may quote names from the file.
