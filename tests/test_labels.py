@@ -16,7 +16,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from glovebox.fields import Label
 from glovebox.formats import LABEL_PATTERN, is_label
-from glovebox.labels import contact_identity, sender_identity
+from glovebox.labels import contact_identity, label_has_words, sender_identity
 from glovebox.output import GROUP_OUTPUTS
 from glovebox.query import GroupBy
 from glovebox.sources import mailbox_address_of, sender_key_of
@@ -366,6 +366,123 @@ async def test_items_are_filtered_and_grouped_by_sender_label(
     assert len(found["items"]) == 2
     assert groups["groups"] == [{"key": "Ella", "count": "2"}, {"key": None, "count": "1"}]
     assert nobody["items"] == []
+
+
+TOBIAS_SCHUHMACHER = "Tobias Schuhmacher"
+TOBIAS_GORITZ = "Tobias G" + text_of(0xF6) + "ritz"
+
+
+async def sender_labels_found(gate: RunningGate, sender_label: str) -> list[str | None]:
+    """The labels of the items a `sender_label` filter finds, which the count and the grouping
+    of the same filter must agree with."""
+    found = await call(gate, LIST_TOOL, sender_label=sender_label)
+    counted = await call(gate, COUNT_TOOL, sender_label=sender_label)
+    grouped = await call(gate, GROUP_TOOL, group_by="sender_label", sender_label=sender_label)
+    labels = sorted(item["sender_label"] for item in found["items"])
+    assert counted["count"] == str(len(labels)), sender_label
+    assert sorted(g["key"] for g in grouped["groups"]) == sorted(set(labels)), sender_label
+    return labels
+
+
+@pytest.mark.anyio
+async def test_sender_label_matches_every_query_word_to_a_whole_word_of_the_label(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    fixture = write_fixture(
+        tmp_path / "mail.json",
+        mailbox(
+            message("m1", "schuhmacher@example.test"),
+            message("m2", "goeritz@example.test", "2026-01-05T10:00:00Z"),
+            message("m3", "ella@example.test", "2026-01-05T11:00:00Z"),
+        ),
+    )
+    with start_gate(mail_fixture=fixture) as gate:
+        for contact, label in (
+            ("schuhmacher@example.test", TOBIAS_SCHUHMACHER),
+            ("goeritz@example.test", TOBIAS_GORITZ),
+            ("ella@example.test", "Anne-Marie O'Neil"),
+        ):
+            labelled(gate.db, "label", "add", "--contact", contact, "--label", label)
+        both = [TOBIAS_GORITZ, TOBIAS_SCHUHMACHER]
+        assert await sender_labels_found(gate, "Tobias") == both
+        assert await sender_labels_found(gate, "tobias") == both
+        assert await sender_labels_found(gate, "tobias schuhmacher") == [TOBIAS_SCHUHMACHER]
+        assert await sender_labels_found(gate, "SCHUHMACHER Tobias") == [TOBIAS_SCHUHMACHER]
+        assert await sender_labels_found(gate, "G" + text_of(0xD6) + "RITZ") == [TOBIAS_GORITZ]
+        # A word is the whole of a word: a part of one, or a word the label lacks, matches nothing.
+        assert await sender_labels_found(gate, "Tob") == []
+        assert await sender_labels_found(gate, "Tobias Meier") == []
+        assert await sender_labels_found(gate, "Schuh") == []
+        # Words are cut at spaces and at `-_.'`, the punctuation a label may hold.
+        assert await sender_labels_found(gate, "marie") == ["Anne-Marie O'Neil"]
+        assert await sender_labels_found(gate, "neil anne") == ["Anne-Marie O'Neil"]
+        # A query with no word in it (`.` is a valid label) matches nothing, not everything.
+        assert await sender_labels_found(gate, ".") == []
+
+
+@pytest.mark.anyio
+async def test_sender_label_words_survive_combining_marks_and_normal_forms(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    fixture = write_fixture(
+        tmp_path / "mail.json",
+        mailbox(
+            message("m1", "zoe@example.test"),
+            message("m2", "nema@example.test", "2026-01-05T10:00:00Z"),
+        ),
+    )
+    with start_gate(mail_fixture=fixture) as gate:
+        # The operator types the name in decomposed form; it is stored in normal form C.
+        labelled(
+            gate.db, "label", "add", "--contact", "zoe@example.test", "--label", ZOE_NFD + " Kern"
+        )
+        labelled(
+            gate.db,
+            "label",
+            "add",
+            "--contact",
+            "nema@example.test",
+            "--label",
+            DEVANAGARI + " Rao",
+        )
+        assert await sender_labels_found(gate, ZOE) == [ZOE + " Kern"]
+        assert await sender_labels_found(gate, ZOE.upper() + " kern") == [ZOE + " Kern"]
+        # A combining mark belongs to its word: cutting the word before it finds nothing.
+        assert await sender_labels_found(gate, DEVANAGARI) == [DEVANAGARI + " Rao"]
+        assert await sender_labels_found(gate, DEVANAGARI[:3]) == []
+        assert await sender_labels_found(gate, "Zoe") == []
+        # The filter itself must still be in normal form C, as before.
+        decomposed = await call(gate, LIST_TOOL, sender_label=ZOE_NFD)
+        assert decomposed["error"] == "invalid_arguments"
+
+
+def test_label_words_are_compared_in_one_normal_form_and_case() -> None:
+    # Below the seam on purpose: the command line stores a label in normal form C, so a label
+    # in another form reaches the comparison only as a stored row that was not written by it.
+    assert label_has_words(ZOE_NFD + " Kern", ZOE)
+    assert label_has_words(ZOE, ZOE_NFD.upper())
+    assert label_has_words("Stra" + text_of(0xDF) + "er", "STRASSER")  # `ß` folds to `ss`
+    assert not label_has_words(None, "Zoe")
+    assert not label_has_words("Zoe", "")
+    assert not label_has_words("...", "-")
+
+
+@pytest.mark.anyio
+async def test_sender_label_never_matches_what_a_sender_wrote(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    impostor = message("m1", "Tobias Impostor <impostor@example.test>")
+    impostor["subject"] = f"{TOBIAS_SCHUHMACHER} Impostor"
+    impostor["body"] = f"{TOBIAS_SCHUHMACHER} Impostor"
+    ella = message("m2", "Tobias Ella <ella@example.test>", "2026-01-05T10:00:00Z")
+    fixture = write_fixture(tmp_path / "mail.json", mailbox(impostor, ella))
+    with start_gate(mail_fixture=fixture) as gate:
+        labelled(gate.db, "label", "add", "--contact", "ella@example.test", "--label", "Ella")
+        # Nobody is labeled Tobias or Impostor, whatever the senders' names and texts say.
+        assert await sender_labels_found(gate, "Tobias") == []
+        assert await sender_labels_found(gate, "Impostor") == []
+        assert await sender_labels_found(gate, "Schuhmacher") == []
+        assert await sender_labels_found(gate, "Ella") == ["Ella"]
 
 
 def test_a_label_is_checked_when_the_operator_enters_it(tmp_path: Path) -> None:
