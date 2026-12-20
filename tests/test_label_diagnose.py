@@ -457,9 +457,7 @@ def test_a_missing_database_is_a_fixed_line_without_its_path_and_is_never_create
     status, output, error = run_diagnose(Gate(missing))
 
     assert (status, output) == (1, "")
-    assert (
-        error == "glovebox: the database does not exist; GLOVEBOX_DB must name the service's file\n"
-    )
+    assert error == f"glovebox: {label_diagnose.NO_DATABASE}\n"
     assert PATH_SENTINEL not in output + error
     assert not missing.parent.exists()
 
