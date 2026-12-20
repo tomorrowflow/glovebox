@@ -42,6 +42,7 @@ from glovebox.sources import IMAP_MAIL_KINDS
 from glovebox.suggest.events import NUMBER_JID
 from glovebox.suggest.lid_map import LID_SUFFIX, NUMBER_SUFFIX
 
+NO_DATABASE = "the database does not exist; GLOVEBOX_DB must name the service's file"
 UNREADABLE = "the gate database cannot be read: GLOVEBOX_DB must name the service's file"
 NO_KEY = "the database holds labels but no digest key; is GLOVEBOX_DB the service's file?"
 NO_LABELS = "the database holds no labeled identity; is GLOVEBOX_DB the service's database file?"

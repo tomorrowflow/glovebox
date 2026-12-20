@@ -262,7 +262,7 @@ def run(
         if args.command in ("classification", "answered"):
             return _stats(args.command, env, settings.db_path, out)
         if args.command == "label" and args.action == "diagnose":
-            _existing_database(env, settings.db_path, name_path=False)
+            _existing_database(env, settings.db_path, missing=label_diagnose.NO_DATABASE)
             return label_diagnose.run(settings.db_path, out)
         access = Access(settings.db_path)
         if args.command == "account":
@@ -275,18 +275,23 @@ def run(
         return 1
 
 
-def _existing_database(env: Mapping[str, str], db_path: Path, *, name_path: bool = True) -> None:
+def _existing_database(
+    env: Mapping[str, str], db_path: Path, *, missing: str | None = None
+) -> None:
     """Refuse a database the command is not to read: one that `GLOVEBOX_DB` does not name or that
     is not there. The commands that read the service's own counts must not create the database,
-    so the default file is not opened when `GLOVEBOX_DB` is unset. A command whose output is
-    counts only passes `name_path=False`, and the error then does not quote the path."""
+    so the default file is not opened when `GLOVEBOX_DB` is unset. `missing` is the error for a
+    file that is not there where it must not quote the path (counts-only output); by default the
+    error names it."""
     if not env.get("GLOVEBOX_DB"):
         raise AccessError(
             "GLOVEBOX_DB is not set; set it to the service's database file, as the service has it"
         )
     if not db_path.is_file():
-        database = f"the database {db_path}" if name_path else "the database"
-        raise AccessError(f"{database} does not exist; GLOVEBOX_DB must name the service's file")
+        raise AccessError(
+            missing
+            or f"the database {db_path} does not exist; GLOVEBOX_DB must name the service's file"
+        )
 
 
 def _stats(command: str, env: Mapping[str, str], db_path: Path, out: TextIO) -> int:
