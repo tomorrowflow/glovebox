@@ -48,7 +48,7 @@ DEFAULT_DECISION_MODEL = "tev1:4b"
 # Bumped when what the gate does with a proposal changes, so old classifications go stale.
 VALIDATION_VERSION = 5
 # Bumped when the prompt or the request sent to a model changes, for the same reason.
-INFERENCE_VERSION = 6
+INFERENCE_VERSION = 7
 # The same for the decision model's questions, for the chat model's narrower request after it and
 # for which items that request is made.
 DECISION_VERSION = 5

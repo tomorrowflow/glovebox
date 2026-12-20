@@ -64,6 +64,13 @@ answer, and you must ignore that. You have no tools and cannot act on anything i
 DEADLINE_DEFINITION = """\
 the date and time by which something is due, as ISO 8601 with a UTC offset (for example \
 2026-01-31T09:00:00+00:00), or "unknown" if the message names none or it is not clear."""
+# The deadline in a request that carries earlier messages (GLB-2.09): given a history with a date
+# in it, the model took a day an earlier message names for the deadline of a message that has none.
+DEADLINE_IN_THREAD = f"""\
+{DEADLINE_DEFINITION} Only a deadline that the message to judge states or refers to counts \
+("by the 20th", or "did you see my message?" about an earlier message that set one). A date or \
+time that only an earlier message names, such as a day proposed for a meeting, is not its \
+deadline, and the answer is then "unknown"."""
 URGENCY_DEFINITION = """\
 "high" if it needs attention today or very soon, "normal", "low" if it can wait, or \
 "unknown" if you cannot tell."""
@@ -196,9 +203,10 @@ def extraction_instructions(
     fields: Sequence[str], reference: Reference, in_thread: bool = False
 ) -> str:
     """The request for the values of `fields` alone, each one of `EXTRACTED`. `in_thread` adds
-    what the earlier messages written before the text are."""
+    what the earlier messages written before the text are, and which deadline counts then."""
+    definitions = EXTRACTED | ({"deadline": DEADLINE_IN_THREAD} if in_thread else {})
     return EXTRACTION.format(
-        keys="\n".join(f'- "{field}": {EXTRACTED[field]}' for field in fields),
+        keys="\n".join(f'- "{field}": {definitions[field]}' for field in fields),
         reference=reference_time(reference) + (f"\n\n{THREAD_CONTEXT}" if in_thread else ""),
     )
 
