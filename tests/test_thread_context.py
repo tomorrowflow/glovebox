@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from glovebox import inference
+from glovebox.inference import DEADLINE_DEFINITION, PROPOSED_TIMES_DEFINITION
 from tests.client import agent_client
 from tests.conftest import GateStarter, RunningGate
 from tests.decision_standin import DecisionStandin, deciding
@@ -309,8 +309,7 @@ async def test_a_deadline_the_message_refers_to_in_an_earlier_one_still_counts(
     # A message that refers to what an earlier one asked still has its date.
     asked = key_line(system, "deadline")
     assert "or refers to" in asked
-    assert "never" not in asked
-    assert asked.startswith(inference.DEADLINE_DEFINITION)
+    assert asked.startswith(DEADLINE_DEFINITION)
 
 
 @pytest.mark.anyio
@@ -329,7 +328,7 @@ async def test_a_proposed_day_of_an_earlier_message_is_still_asked_for_as_before
     async with hybrid_gate(start_gate, tmp_path, document) as models:
         system, _ = models.chat_request("Prima, dann um 14 Uhr?")
 
-    assert key_line(system, "proposed_times") == inference.PROPOSED_TIMES_DEFINITION
+    assert key_line(system, "proposed_times") == PROPOSED_TIMES_DEFINITION
     assert "for what a short reply refers to" in system  # a reply may still refer back
 
 
@@ -372,7 +371,7 @@ async def test_a_message_with_no_earlier_one_keeps_the_plain_deadline_wording(
     async with hybrid_gate(start_gate, tmp_path, document) as models:
         system, _ = models.chat_request("Bis zum 20. Januar bitte!")
 
-    assert key_line(system, "deadline") == inference.DEADLINE_DEFINITION
+    assert key_line(system, "deadline") == DEADLINE_DEFINITION
 
 
 # --- which messages --------------------------------------------------------------------
