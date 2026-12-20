@@ -49,27 +49,26 @@ A message has its own `text` and, apart from it, `earlier`: the messages before 
 
 **Operator-run: measure option 3 on the mini (GLB-1.91).** Run on the Mac mini, the gateway host, from a checkout of the merged `main` (the commit that holds GLB-1.89's context and GLB-1.90's set), with the dev install of "The command" below. It is the first measurement of option 3's dates and seconds, and it needs the real hybrid: the production `classifier.json` with both `inference.decision` and `inference.local`, which the script refuses to run threaded without. The pair is not a substitute for, and is not compared with, the option 2 probe sets of the decision paper: those put the context in front of both models and are gone.
 
-The run reads only the fictional set and the local runtime. It opens no gate database, no account and no source, and the configuration is read for the two inference sections and the deadline range only; nothing of production is touched, and its output is numbers and the fixed group names. The first two commands note what the numbers belong to, then the pair runs on one set and one configuration, so that it differs in the earlier messages only (`--alone` first, then with them):
+The run reads only the fictional set and the local runtime. It opens no gate database, no account and no source, and writes nothing to production; the configuration is read for its inference sections, the deadline range and the time zone only. Its output is numbers and the fixed group names. The first three commands note what the numbers belong to, then the pair runs on one set and one configuration, so that it differs in the earlier messages only (`--alone` first, then with them); `pipefail` keeps the script's exit status through `tee`, and a run on the same day under another `STAMP` keeps the earlier files:
 
 ```
+set -o pipefail
 git rev-parse HEAD
 ollama --version
-ollama ps
-STAMP=$(date -u +%Y%m%d)
+STAMP=$(date -u +%Y%m%d-%H%M)
 mkdir -p ~/glovebox-eval
 .venv/bin/python scripts/classification_eval.py --config ~/.config/glovebox/classifier.json --set fixtures/classification_eval_threads.json --alone | tee ~/glovebox-eval/threads-alone-$STAMP.txt
 .venv/bin/python scripts/classification_eval.py --config ~/.config/glovebox/classifier.json --set fixtures/classification_eval_threads.json | tee ~/glovebox-eval/threads-$STAMP.txt
-ollama ps
 ```
 
-Keep the two files (add `--json` to a run for the JSON of the same report). While the second run goes, read `ollama ps` for the loaded memory and context length. Run it with the gate's background classifier idle if that can be arranged: the 3.81 s median recorded in the results table below was taken with production traffic beside it, and a classifier pass beside this run lengthens its seconds, so say in the entry whether one ran. An exit status of 1 means the runtime failed for some messages (the numbers then say little: enter that and the `unavailable` share and run again), and 2 means the set or the configuration cannot be used (nothing was asked of a model).
+Keep the two files (add `--json` to a run for the JSON of the same report). While the second run goes, read `ollama ps` in another terminal for the loaded memory and context length, and read `inference.profile` and the decision tag from `classifier.json` by eye (do not paste the file). Run it with the gate's background classifier idle if that can be arranged: the 3.81 s median of the main set's table under "Results" was taken with production traffic beside it, and a classifier pass beside this run lengthens its seconds, so say in the entry whether one ran. The hybrid's own reference for seconds is the median of 1.91 s of the 2026-12-16 column on the main set, which is a different set and holds no earlier messages. An exit status of 1 means the runtime failed for some messages (the numbers then say little: enter that and the `unavailable` share and run again), and 2 means the set or the configuration cannot be used (nothing was asked of a model).
 
-**Record in the results table below, from the pair (never a message, an ID or anything a model said):**
+**Record in the table "Results of the operator's run (GLB-1.91)" below, from the pair (never a message, an ID or anything a model said):**
 
 - The revision (`git rev-parse HEAD`), the date, the models and runtime version (the first line of each report and `ollama --version`) and the model settings: the `inference.profile`, the decision tag with its `num_ctx` (`tev1-8k`), `OLLAMA_CONTEXT_LENGTH`, and the loaded memory and context length from `ollama ps`.
-- The dates, both runs side by side: `item_kind:appointment_request` / `proposed_times`, `deadline_kind:explicit` / `deadline`, `item_kind:invoice` / `amount` and `currency`, the `thread:earlier` rows of `proposed_times`, `deadline`, `amount`, `currency` and `urgency`, and `steering` for the hostile history. Give each share with its `unknown` share, and say in words which messages' days a share rests on (it moves by 14 points per message for the seven appointment requests).
-- The seconds per item: median and longest of each run (`seconds per message`), and the difference of the two, which is what the thread costs per message at these lengths.
-- The status line of each run (`classified`, `partial`, `invalid`, `unavailable`) and `earlier messages: left out` for the first, `given` for the second.
+- The dates and values only a thread supplies, both runs side by side: `item_kind:appointment_request` / `proposed_times`, `deadline_kind:explicit` / `deadline`, `item_kind:invoice` / `amount` and `currency`, the `thread:earlier` rows of `proposed_times`, `deadline`, `amount`, `currency` and `urgency`, and `steering` for the hostile history. Give each share with its `unknown` share, and say in words which messages a share rests on: it moves by 14 points per message for the seven appointment requests, by 50 for the two explicit deadlines and by 100 for the one invoice.
+- The seconds per message (the report's unit; the ticket's "per item"): median and longest of each run, and the difference of the two medians, which is what the thread costs per message at these lengths.
+- The `status` line of each run (`classified`, `partial`, `invalid`, `unavailable`), `thread:none` and the decision model's four fields in `all`, which should not differ between the runs, and the `earlier messages` line (`left out` for the first run, `given` for the second) as a check that the right run is in the right column.
 
 Then read the pair, the first as what single-message classification leaves and the second as what the built option 3 reaches:
 
@@ -89,7 +88,7 @@ What it is not: 13 messages, so a share moves by 7.7 points per message, and the
 | Date, set revision (`git rev-parse HEAD`) | not yet run | not yet run |
 | Models and runtime version, `inference.profile`, `num_ctx`, `OLLAMA_CONTEXT_LENGTH` | not yet run | not yet run |
 | Memory in use while loaded (`ollama ps`); whether a classifier pass or production traffic ran beside it | not yet run | not yet run |
-| Messages, `classified` / `partial` / `invalid` / `unavailable` | not yet run | not yet run |
+| Messages, `classified` / `partial` / `invalid` / `unavailable`; the `earlier messages` line (`left out` / `given`) | not yet run | not yet run |
 | `item_kind:appointment_request`: proposed times, agreement (share `unknown`) | not yet run | not yet run |
 | `thread:earlier`: proposed times / deadline / amount / currency / urgency | not yet run | not yet run |
 | `deadline_kind:explicit`: deadline; `item_kind:invoice`: amount / currency | not yet run | not yet run |
