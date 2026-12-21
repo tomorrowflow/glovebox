@@ -66,15 +66,19 @@ the date and time by which something is due, as ISO 8601 with a UTC offset (for 
 2026-01-31T09:00:00+00:00), or "unknown" if the message names none or it is not clear."""
 # The deadline in a request that carries earlier messages (GLB-2.09): given earlier messages with
 # a date in them, the model took a day they name for the deadline of a message that has none.
-# GLB-2.12 says what pointing back is, so that a reply keeps the deadline it asks about. The
-# examples here and below are kinds of wording, no message of the evaluation set.
+# GLB-2.12: the message's own explicit deadline decides; an earlier message's counts only for a
+# message that is about that deadline itself, and a guess is left empty, since a wrong date is
+# worse than none. The examples here and below are kinds of wording, no message of the
+# evaluation set.
 DEADLINE_IN_THREAD = f"""\
-{DEADLINE_DEFINITION} Only a deadline that the message to judge states or points back to \
-counts. It states one itself ("by Friday"). It points back when it asks about, or answers, an \
-earlier message that set one ("Is it done yet?", "Will that be ready by then?"): the deadline \
-that earlier message set is then its deadline. A date or time that an earlier message names \
-and the message to judge has no connection to, such as a day proposed for a meeting, is not \
-its deadline, and the answer is then "unknown"."""
+{DEADLINE_DEFINITION} A deadline that the message to judge states itself ("by Friday") is its \
+deadline, whatever the earlier messages say. If it states none, the deadline of an earlier \
+message counts only when the message to judge is about that deadline itself: it chases what \
+an earlier message asked for by a date, or names that time ("Is it done yet?", "Will that be \
+ready by then?"). A message that only answers, accepts or follows up on an earlier one, and a \
+date or time that an earlier message names for anything else, such as a day proposed for a \
+meeting, is not its deadline. Where the answer would rest on a guess, answer "unknown": an \
+empty deadline is better than a wrong one."""
 URGENCY_DEFINITION = """\
 "high" if it needs attention today or very soon, "normal", "low" if it can wait, or \
 "unknown" if you cannot tell."""
