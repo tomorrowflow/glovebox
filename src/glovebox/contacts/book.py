@@ -10,15 +10,11 @@ from typing import Protocol
 from glovebox.contacts.card import Card
 
 
-class BookError(Exception):
-    """A book could not be read."""
-
-
-class BookUnreadable(BookError):
+class BookUnreadable(Exception):
     """The book is there but cannot be read; the message is the reason."""
 
 
-class BookEmpty(BookError):
+class BookEmpty(Exception):
     """The book was read and holds no card."""
 
 

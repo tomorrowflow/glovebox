@@ -119,7 +119,7 @@ def test_a_hostile_string_in_any_name_field_is_labeled_whole_or_skipped_never_re
         assert label == unicodedata.normalize("NFC", text)
     plan = plan_import([hostile], {})
     if label is not None and is_label(label):
-        assert [(entry.label) for entry in plan.entries] == [label]
+        assert [entry.label for entry in plan.entries] == [label]
     else:
         assert plan.entries == ()
         assert len(plan.skipped) == 1
