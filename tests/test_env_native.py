@@ -974,14 +974,7 @@ def test_a_changed_gate_setting_in_the_env_file_reaches_the_running_gate_on_the_
             first = running_pid(env)
             (tmp_path / ".env").write_text(token + after)
             assert env.main(["up"]) == 0
-
-            def restarted() -> bool:
-                try:
-                    return running_pid(env) != first
-                except FileNotFoundError:  # `serve` removes it between the old gate and the new
-                    return False
-
-            wait_for(restarted)
+            wait_for_pid(env, replacing=first)
             wait_for(lambda: seen.read_text() == restarted_with)
         except BaseException as failure:  # the driver runs in a thread: report it from here
             failures.append(failure)
