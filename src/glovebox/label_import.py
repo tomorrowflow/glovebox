@@ -12,15 +12,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from glovebox.access import Access
+from glovebox.contacts.card import Card, card_label, card_name
 from glovebox.formats import LABEL_RULE, is_label
 from glovebox.labels import (
     PHONE_NUMBER,
     contact_identity,
     is_mailbox,
-    normalized_label,
     sender_identity,
 )
-from glovebox.vcard import Card
 
 # E.164: a plus sign, a country code that does not start with 0, at most 15 digits in all.
 E164 = re.compile(r"\+[1-9][0-9]{6,14}")
@@ -85,12 +84,13 @@ def plan_import(cards: Sequence[Card], existing: Mapping[str, str]) -> Plan:
     skipped: list[Skipped] = []
     claims: dict[str, dict[str, list[str]]] = {}  # identity -> label -> the cards that name it
     for number, card in enumerate(cards, start=1):
-        shown_card = f"card {number}" + (f' "{shown(card.name)}"' if card.name else "")
+        name = card_name(card)
+        shown_card = f"card {number}" + (f' "{shown(name)}"' if name else "")
         reason = _card_problem(card)
         if reason is not None:
             skipped.append(Skipped(shown_card, reason))
             continue
-        label = normalized_label(card.name or "")
+        label = card_label(card) or ""
         if not card.emails and not card.numbers:
             skipped.append(Skipped(shown_card, NOTHING_USABLE))
         values = [(text, *address_identity(text)) for text in card.emails]
@@ -136,9 +136,10 @@ def write_label_identities(
 def _card_problem(card: Card) -> str | None:
     if card.problem is not None:
         return card.problem
-    if not card.name:
+    label = card_label(card)
+    if not label:
         return NO_NAME
-    return None if is_label(normalized_label(card.name)) else NOT_A_LABEL
+    return None if is_label(label) else NOT_A_LABEL
 
 
 def address_identity(text: str) -> tuple[str | None, str]:

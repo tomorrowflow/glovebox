@@ -40,6 +40,14 @@ _Avoid_: Promise, task, todo (the gate does not know the operator did it)
 A Contacts container that holds only the fictional cast, in which a ticket that writes to Contacts proves its writes before any write to the operator's iCloud account. It is one the operator names, that is not the system's default container and holds at most 50 cards (`glovebox.contacts.guard`); the operator-run probe `scripts/contacts_probe.py` writes nowhere else. It is a part of the operator's own login on the Mac mini, not the test tier, whose user has no address book (ADR 0007).
 _Avoid_: Test account (a container may be "On My Mac" and no account), sandbox
 
+**Card**:
+One contact of the operator's address book as a `Book` hands it over (`src/glovebox/contacts/card.py`): a plain record of its given, family and organization names, its nickname, its mail addresses and its phone numbers, as the book holds them (a vCard file today; GLB-3.02, `docs/prd/contacts-source-of-truth.md`). Its label is the given and the family name joined by one space, the organization only if both are empty, never the nickname, in Unicode normal form C and never trimmed; a name that fails the label rule skips the card, it is not rewritten. The nickname is for `--find` only.
+_Avoid_: Contact (an identity the gate holds a label for), vCard (one provider of cards)
+
+**Card identity**:
+A phone number or a mail address on a card, in the gate's canonical spelling (`labels.contact_identity`; a number as E.164, in national form only as the default region dials it, for joining, and then marked as a guess). The only kinds of identity a card can hold; it is the key a label or a message source is joined by, never the name.
+_Avoid_: Alias, handle (a **handle** is what the gate serves)
+
 **Sidecar**:
 An offline command of the operator's command line that stays out of the gate and runs only when the operator starts it. `glovebox label suggest` is one: it reads the metadata of the operator's own message sources (who, which direction, when; never text; and, for a WhatsApp chat under a LID, the LID map of whatsmeow's `session.db`, for those two columns only; and, on a terminal, the **held names** of those chats), ranks the people of a vCard by **contact days** (distinct channel and calendar day on which the operator wrote to the person, each scored `0.5 ** (age_days / 365)`), lists the people it did not propose and the **unmatched identities** that are on no card, and proposes operator labels that the operator confirms, or, one line at a time, takes from a card or a **held name** or types, on a terminal; after the write it counts, from the gate's database opened read-only, how many stored items each label it wrote matches, and the others as one total.
 _Avoid_: Agent, worker, sync

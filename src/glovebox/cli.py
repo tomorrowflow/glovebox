@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 from glovebox import answered_stats, classification_stats, davcalendar, imapmail, label_diagnose
 from glovebox.access import OPERATIONS, Access, AccessError
 from glovebox.config import ConfigError, Settings
+from glovebox.contacts.book import BookEmpty, BookUnreadable
+from glovebox.contacts.vcard_book import VCardBook
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
 from glovebox.label_import import plan_import, write_labels
 from glovebox.sources import (
@@ -32,7 +34,6 @@ from glovebox.store import Store
 from glovebox.suggest import command as suggest
 from glovebox.suggest.command import DEFAULT_MORE, DEFAULT_TOP, MAX_MORE, MAX_TOP
 from glovebox.suggest.events import SuggestError
-from glovebox.vcard import parse_cards
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -413,12 +414,11 @@ def _import_contact_labels(
     """Show what a vCard file would label and write it only once the operator confirms: the
     labels are the operator's because the operator chose the file and confirmed the plan."""
     try:
-        text = args.file.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError) as error:
+        cards = VCardBook(args.file).cards()
+    except BookUnreadable as error:
         raise AccessError(f"cannot read {args.file} as a UTF-8 text file: {error}") from None
-    cards = parse_cards(text)
-    if not cards:
-        raise AccessError(f"{args.file} holds no vCard")
+    except BookEmpty:
+        raise AccessError(f"{args.file} holds no vCard") from None
     plan = plan_import(cards, dict(access.contact_labels()))
     for line in plan.lines():
         print(line, file=out)

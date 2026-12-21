@@ -21,6 +21,9 @@ from string import ascii_lowercase
 from typing import TextIO
 
 from glovebox.access import Access
+from glovebox.contacts.book import Book, BookEmpty, BookUnreadable
+from glovebox.contacts.card import Card
+from glovebox.contacts.vcard_book import VCardBook
 from glovebox.label_import import shown, write_label_identities
 from glovebox.suggest import imap, imessage, label_matches, o365, signal_desktop, whatsapp
 from glovebox.suggest.ask import STOP, Question, ask
@@ -45,7 +48,6 @@ from glovebox.suggest.unproposed import (
     in_order,
     not_proposed,
 )
-from glovebox.vcard import Card, parse_cards
 
 DEFAULT_TOP = 100
 MAX_TOP = 250
@@ -85,7 +87,10 @@ def run(
     more: int = DEFAULT_MORE,
     find: str | None = None,
     include_bulk: bool = False,
+    book: Book | None = None,
 ) -> int:
+    """`contacts` is the vCard file the operator exported; `book` replaces the reader of that
+    file as the source of the people, and the file is then only named in the cleanup hint."""
     contacts = contacts.expanduser()  # a quoted `~/…` reaches us unexpanded, as in the docs
     config = load_config(config_path)
     for source in config.sources:
@@ -106,7 +111,7 @@ def run(
     if more > MAX_MORE:
         print(f"--more is capped at {MAX_MORE}", file=out)
         more = MAX_MORE
-    cards = _cards_of(contacts)
+    cards = _cards_of(VCardBook(contacts) if book is None else book)
     labels = _existing_labels(config.gate_db)
     window = timedelta(days=365 * config.window_years)
     people, skipped = people_of(cards, code)
@@ -555,14 +560,13 @@ def _source_line(
     )
 
 
-def _cards_of(contacts: Path) -> list[Card]:
+def _cards_of(book: Book) -> list[Card]:
     try:
-        cards = parse_cards(contacts.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeDecodeError):
+        return book.cards()
+    except BookUnreadable:
         raise SuggestError("the vCard file cannot be read as a UTF-8 text file") from None
-    if not cards:
-        raise SuggestError("the vCard file holds no vCard")
-    return cards
+    except BookEmpty:
+        raise SuggestError("the vCard file holds no vCard") from None
 
 
 def _existing_labels(gate_db: Path) -> dict[str, str]:
