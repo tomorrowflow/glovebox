@@ -169,6 +169,7 @@ def test_an_identity_on_two_cards_belongs_to_neither_and_keeps_its_label(world: 
 
     assert "kept as stored: 1 shared between cards, 0 tied" in shown.out
     assert "shared: Alpha Shared, Beta Shared" in shown.out  # the names, on a terminal
+    assert "`glovebox contacts duplicates` groups such cards" in shown.out
     assert "Shared" not in counts.out and "kept as stored: 1 shared between cards" in counts.out
     assert "nothing to change" in shown.out and world.labels() == {
         LANDLINE: ("Office Line", "gate")
@@ -190,6 +191,8 @@ def test_a_messenger_only_identity_tied_to_two_cards_is_ambiguous_and_keeps_its_
     shown = world.run(book, typed="n\n")
 
     assert "1 tied to two cards" in shown.out
+    assert "tied to two cards: Dave Fixture, Erin Stub" in shown.out  # listed, on a terminal
+    assert "Dave" not in world.run(book, terminal=False).out
     assert world.labels()[CARA_LID] == ("Dan Fixture", "gate")
     assert "(tie)" not in shown.out  # it follows neither card
 
@@ -263,7 +266,8 @@ def test_a_person_the_gate_labeled_on_no_card_is_offered_a_card_and_a_yes_adds_n
 
     assert 'new cards in "Glovebox" (1):' in shown.out
     assert f"c1  new card  Carol Placeholder  {CAROL}  on no card" in shown.out
-    assert 'add 1 card to "Glovebox"? [y/N/p]' in shown.out
+    assert 'add 1 card to "Glovebox" in iCloud (CardDAV, default container)? [y/N/p]' in shown.out
+    assert "nothing confirmed" not in shown.out  # something was: the card, which is not built
     assert "a card is not added to Contacts yet: nothing was added" in shown.out
     assert shown.status == 1 and world.labels() == {CAROL: ("Carol Placeholder", "gate")}
     assert world.access.last_reconciliation() is None

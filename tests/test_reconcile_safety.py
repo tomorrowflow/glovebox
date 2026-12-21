@@ -106,6 +106,43 @@ def test_a_file_and_the_flags_of_the_reconciliation_do_not_mix(world: World) -> 
     assert book.reads == 0
 
 
+def test_a_short_read_confirmed_for_something_else_does_not_lower_the_baseline(
+    world: World,
+) -> None:
+    book = a_removal(world)
+    book.replace(*book.cards(), person("Kim", "Other", emails=("kim@example.test",)))
+    world.label("kim@example.test", "Kim Old", "contacts")
+    world.stamp(containers=1, cards=20)  # the last run saw 20 cards; this read has 2
+
+    assert world.run(book, typed="y\n").status == 0  # the rename of Kim, with removals held
+
+    last = world.access.last_reconciliation()
+    assert last is not None and (last.at, last.containers, last.cards) == (NOW, 1, 20)
+    assert "removals are not proposed" in world.run(book, typed="n\n").out  # still held
+
+
+def test_a_number_in_national_form_with_no_region_holds_the_removals_back(world: World) -> None:
+    book = a_removal(world)
+    book.replace(*book.cards(), person("Tom", "Berg", numbers=("0170 5550104",)))
+
+    held = world.run(book, typed="n\n")
+    joined = world.run(book, "--default-region", "DE", typed="n\n")
+
+    assert "no --default-region is given" in held.out and "x1" not in held.out
+    assert "--fewer-cards" not in held.out  # that flag does not help here
+    assert "x1  remove  Cara Placeholder" in joined.out
+
+
+def test_a_card_that_could_not_be_read_holds_the_removals_back(world: World) -> None:
+    book = a_removal(world)
+    book.replace(*book.cards(), Card(problem="unreadable", numbers=(CARA,)))
+
+    result = world.run(book, "--fewer-cards", typed="n\n")
+
+    assert "removals are not proposed: a card could not be read" in result.out
+    assert "x1" not in result.out and world.labels()[CARA][0] == "Cara Placeholder"
+
+
 def test_a_read_with_fewer_containers_proposes_no_removal_and_says_so(world: World) -> None:
     book = a_removal(world)
     world.stamp(containers=2, cards=1)

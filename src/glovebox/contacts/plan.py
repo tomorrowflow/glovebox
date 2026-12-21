@@ -19,8 +19,8 @@ from glovebox.contacts.book import BookRead
 from glovebox.contacts.card import card_label, card_name
 from glovebox.contacts.identities import card_identities
 from glovebox.formats import is_label, minute
-from glovebox.label_import import E164, shown
-from glovebox.labels import is_mailbox
+from glovebox.label_import import E164, number_text, shown
+from glovebox.labels import PHONE_NUMBER, is_mailbox
 
 # A WhatsApp ID of a number, or of one of its devices: a spelling of the number, never a key of
 # a card (`15550101@s.whatsapp.net`, `15550101:12@s.whatsapp.net`).
@@ -31,6 +31,8 @@ MESSENGER_DOMAINS = frozenset({"s.whatsapp.net", "lid", "c.us", "hid"})
 NEW, RENAME, REMOVE, NEW_CARD, MARKED = "new", "rename", "remove", "new card", "marked"
 FEWER_CONTAINERS = "the read has fewer containers than the last reconciliation saw"
 FEWER_CARDS = "the read has more than a tenth fewer cards than the last reconciliation saw"
+UNREADABLE = "a card could not be read"
+NO_REGION = "the book has numbers in national form and no --default-region is given"
 
 Stored = tuple[str, str]  # a label and its origin
 
@@ -90,7 +92,7 @@ class Plan:
     withheld: str | None  # why removals are not proposed (an incomplete read), if they are not
     withheld_count: int
     shared: tuple[Shared, ...]
-    tied_to_two: int
+    tied_to_two: tuple[Shared, ...]
     bad_names: tuple[str, ...]  # a card whose name is no valid label, for the terminal
     gate_only: int
     national: int
@@ -156,13 +158,15 @@ def plan_reconciliation(
         return set().union(*(owners.get(key, set()) for key in tied.get(identity, ())))
 
     followers: dict[int, list[str]] = {}  # card -> the messenger-only identities that follow it
-    tied_to_two = 0
+    tied_to_two: list[Shared] = []
     for identity in messenger_only:
         places = tied_cards(identity)
         if len(places) == 1:
             followers.setdefault(next(iter(places)), []).append(identity)
         elif places:
-            tied_to_two += 1
+            tied_to_two.append(
+                Shared(tuple(card_name(cards[place]) or "" for place in sorted(places)))
+            )
 
     def owned(place: int) -> list[str]:
         return [key for key in on_card[place] if owners[key] == {place}]
@@ -221,7 +225,8 @@ def plan_reconciliation(
             line = Line(_mark("r", renames), RENAME, label, old, identities, mine, changes, place)
             renames.append(line)
 
-    allowed, withheld = _removals_allowed(read, last, fewer_cards)
+    withheld = _withheld_reason(read, last, fewer_cards, country_code)
+    allowed = withheld is None
     removals: list[Line] = []
     new_cards: list[Line] = []
     claimed: set[str] = set()
@@ -280,7 +285,7 @@ def plan_reconciliation(
         withheld=withheld,
         withheld_count=withheld_count,
         shared=shared,
-        tied_to_two=tied_to_two,
+        tied_to_two=tuple(tied_to_two),
         bad_names=tuple(bad_names),
         gate_only=gate_only,
         national=national,
@@ -313,19 +318,33 @@ def _decide(
         follows.append(LabelChange(identity, label, label, CONTACTS_ORIGIN))
 
 
-def _removals_allowed(
-    read: BookRead, last: Reconciled | None, fewer_cards: bool
-) -> tuple[bool, str | None]:
-    """Whether a removal may be proposed, and if not why: a removal is the one change that a bad
-    read could make wrongly, so a read with fewer containers than the last confirmed
-    reconciliation saw, or with more than a tenth fewer cards, proposes none."""
+def _needs_region(text: str) -> bool:
+    """A number in national form: it is joined only where the default region is known."""
+    number = number_text(text)
+    return PHONE_NUMBER.fullmatch(number) is not None and not number.startswith("+")
+
+
+def _withheld_reason(
+    read: BookRead, last: Reconciled | None, fewer_cards: bool, country_code: str | None
+) -> str | None:
+    """Why no removal may be proposed, or None: a removal is the one change that a bad read
+    could make wrongly. A card that could not be read, or a number in national form with no
+    region to join it by, hides an identity, and a read with fewer containers than the last
+    confirmed reconciliation saw, or with more than a tenth fewer cards, may be a part of the
+    book; `fewer_cards` lifts only the last two."""
+    if any(card.problem is not None for card in read.cards):
+        return UNREADABLE
+    if country_code is None and any(
+        _needs_region(number) for card in read.cards for number in card.numbers
+    ):
+        return NO_REGION
     if last is None or fewer_cards:
-        return True, None
+        return None
     if read.containers < last.containers:
-        return False, FEWER_CONTAINERS
+        return FEWER_CONTAINERS
     if (last.cards - len(read.cards)) * 10 > last.cards:
-        return False, FEWER_CARDS
-    return True, None
+        return FEWER_CARDS
+    return None
 
 
 def lines_of(plan: Plan, *, names: bool) -> list[str]:
@@ -346,9 +365,13 @@ def lines_of(plan: Plan, *, names: bool) -> list[str]:
     lines += _section(plan.bulk, names)
     lines.append(f"removals ({len(plan.removals)}):")
     if plan.withheld is not None:
+        hint = (
+            "; run again with --fewer-cards if that many cards were deleted"
+            if plan.withheld in (FEWER_CONTAINERS, FEWER_CARDS)
+            else ""
+        )
         lines.append(
-            f"  removals are not proposed: {plan.withheld} ({plan.withheld_count} withheld);"
-            " run again with --fewer-cards if that many cards were deleted"
+            f"  removals are not proposed: {plan.withheld} ({plan.withheld_count} withheld){hint}"
         )
     lines += _section(plan.removals, names)
     lines.append(f'new cards in "Glovebox" ({len(plan.new_cards)}):')
@@ -356,14 +379,17 @@ def lines_of(plan: Plan, *, names: bool) -> list[str]:
     lines.append(f"added by Glovebox, no label ({len(plan.marked)})")
     lines += _section(plan.marked, names)
     lines.append(
-        f"kept as stored: {len(plan.shared)} shared between cards, {plan.tied_to_two} tied to two"
-        f" cards, {len(plan.bad_names)} card names that are no valid label,"
+        f"kept as stored: {len(plan.shared)} shared between cards, {len(plan.tied_to_two)} tied"
+        f" to two cards, {len(plan.bad_names)} card names that are no valid label,"
         f" {plan.gate_only} in the gate only"
     )
     if names:
-        lines += [
-            f"  shared: {', '.join(shown(name) for name in each.names)}" for each in plan.shared
-        ]
+        for kind, each in [("shared", s) for s in plan.shared] + [
+            ("tied to two cards", t) for t in plan.tied_to_two
+        ]:
+            lines.append(f"  {kind}: {', '.join(shown(name) for name in each.names)}")
+        if plan.shared or plan.tied_to_two:
+            lines.append("  `glovebox contacts duplicates` groups such cards (not yet available)")
         lines += [f"  no valid label: {shown(name)}" for name in plan.bad_names]
     lines.append(f"numbers in national form: {plan.national}")
     return lines

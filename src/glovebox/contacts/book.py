@@ -36,7 +36,7 @@ class Refusal(Enum):
         "Contacts did not give full access: enable Terminal under System Settings, "
         "Privacy & Security, Contacts"
     )
-    NO_PIN = "the config pins no container to read: run `glovebox contacts check` and pin one"
+    NO_PIN = "the config pins no container to read"
     CONTAINER_MISSING = "the pinned container is not there (is the account signed in?)"
     ENUMERATION = "the cards could not be read to the end"
 

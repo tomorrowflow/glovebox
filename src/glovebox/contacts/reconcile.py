@@ -17,6 +17,7 @@ from typing import TextIO
 from glovebox.access import Access, AccessError, LabelChange, Reconciled
 from glovebox.contacts.book import LiveBook
 from glovebox.contacts.plan import Line, Plan, line_text, lines_of, plan_reconciliation
+from glovebox.label_import import shown
 from glovebox.suggest.numbers import country_code
 
 STALE = "the address book or the labels changed while the plan was open: run again"
@@ -52,13 +53,23 @@ def reconcile(
     if asker.cards_wanted:
         print(NO_NEW_CARDS_YET, file=out)
     if not changes:
-        print(NOTHING_CONFIRMED, file=out)
+        if not asker.cards_wanted:
+            print(NOTHING_CONFIRMED, file=out)
         return 1
     if _plan(access, book, region, code, fewer_cards) != shown:
         raise AccessError(STALE)
-    access.apply_reconciliation(changes, [], Reconciled(now, shown.containers, shown.cards_read))
+    access.apply_reconciliation(changes, [], _reconciled(shown, now))
     print(f"wrote {len(changes)} label changes", file=out)
     return 0
+
+
+def _reconciled(plan: Plan, now: datetime) -> Reconciled:
+    """What the gate keeps of this run. A read that held its removals back is not a baseline:
+    keeping what the last confirmed run saw stops a short read, once confirmed for something
+    else, from making the next one look whole."""
+    if plan.withheld is None or plan.last is None:
+        return Reconciled(now, plan.containers, plan.cards_read)
+    return Reconciled(now, plan.last.containers, plan.last.cards)
 
 
 def _plan(
@@ -136,7 +147,8 @@ def _confirmed(plan: Plan, asker: _Asker) -> list[LabelChange]:
     if plan.new_cards:
         count = len(plan.new_cards)
         added = asker.section(
-            f'add {count} card{"s" if count > 1 else ""} to "Glovebox"?', plan.new_cards
+            f'add {count} card{"s" if count > 1 else ""} to "Glovebox" in {shown(plan.container)}?',
+            plan.new_cards,
         )
         asker.cards_wanted = bool(added)
     for line in plan.marked:
