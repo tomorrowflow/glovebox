@@ -193,7 +193,7 @@ The production host is the Mac mini, the same machine as test and a different us
 
 ### Deploying a release that migrates the database: back up first, and how to roll back
 
-The gate's database is the only state production keeps (handles, accounts, agent tokens, operator labels), and a release can change its schema. **Opening the database with the new code is what migrates it**, and any command does that, not the gate alone: the first `glovebox` command of the new release (`label list` included) migrates it, as does the first start of the gate. Nothing in the file says afterwards that the old release could read it, so the way back is the backup below, never an edit of the migrated file.
+The gate's database is the only state production keeps (handles, accounts, agent tokens, operator labels), and a release can change its schema. **Opening the database with the new code is what migrates it**, and any command does that, not the gate alone: the first `glovebox` command of the new release (`label list` included) migrates it, as does the first start of the gate. The way back is the backup below, never an edit of the migrated file.
 
 GLB-3.03 is the first such release. It adds a column `contact_labels.origin` (every existing label gets the origin `gate`) and two tables, `contact_ties` and `reconciliation`, which start empty. No label, handle, account or token changes, and the gate serves what it served. The same procedure holds for every later release that says it migrates.
 
@@ -236,7 +236,7 @@ Then deploy as in steps 3 to 8. The first start of the new release migrates the 
 5. Bootstrap the gate again (step 6) and run `check` (step 8).
 6. When the old release is confirmed healthy, delete the migrated copy by hand (it holds the same secrets): `rm "$GLOVEBOX_DB.migrated"`.
 
-A rollback that has to be rehearsed is rehearsed on the test tier, never on production: copy nothing from production into it (Data rule). The migration itself is proved by `tests/test_label_origin.py` on a database of the previous schema built from the fictional cast.
+To rehearse the procedure, use the test tier and its fictional cast, never a copy of production (Data rule). The migration itself is proved by `tests/test_label_origin.py` on a database of the previous schema built from the fictional cast.
 
 ### Publishing production to the tailnet
 
