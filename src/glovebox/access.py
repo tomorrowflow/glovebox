@@ -297,9 +297,9 @@ class Access:
         from `expected`, whoever wrote it, or that is the same text under another owner,
         refuses the whole write with `LabelsChanged`. So is a tie whose identity, once the
         lines are applied, has another label than the tie's (or none), a tie-only plan
-        included: for an identity no line touches that is the label the plan saw. A line that takes the label of a tied identity
-        away contradicts its tie and is refused the same way. A contact whose label goes loses
-        its ties.
+        included: for an identity no line touches that is the label the plan saw. A line that
+        takes the label of a tied identity away contradicts its tie and is refused the same
+        way. A contact whose label goes loses its ties.
         """
         checked = _checked_changes(changes)
         checked_ties = _checked_ties(ties)
@@ -587,6 +587,8 @@ def _checked_changes(changes: Sequence[LabelChange]) -> list[LabelChange]:
         label = None if change.label is None else _checked_label(change.label)
         if label is None and change.expected is None:
             raise AccessError("there is no label to take away")
+        if change.expected is None and change.expected_origin is not None:
+            raise AccessError("an addition has no label whose origin could be expected")
         checked.append(
             LabelChange(
                 _checked_contact(change.contact),

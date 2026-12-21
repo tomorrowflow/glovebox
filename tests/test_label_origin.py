@@ -491,6 +491,7 @@ def test_a_line_that_breaks_the_label_rule_writes_nothing(gate_db: Path) -> None
         LabelChange("", expected=None, label="Bob", origin="gate"),
         LabelChange(BOB, expected=None, label=None),  # a removal of nothing
         LabelChange(BOB, expected="Bob", label="Bob", expected_origin="elsewhere"),
+        LabelChange(BOB, expected=None, label="Bob", expected_origin="gate"),  # an addition
     ],
 )
 def test_a_line_that_is_malformed_is_refused(gate_db: Path, bad: LabelChange) -> None:
