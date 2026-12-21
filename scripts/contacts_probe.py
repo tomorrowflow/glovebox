@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Probe Apple's Contacts framework on this Mac, for the operator's acceptance run (GLB-3.01).
 
-Run it in Terminal.app in your own login on the Mac mini, never over SSH for the first run (a
-session with no window cannot show the permission prompt; running it over SSH once is itself one
-of the things the probe is asked). It prints one `key: value` line each: fixed words, yes or no,
-and counts, never a name, a number or an error message. It writes only to a container you name
-that passes the guard (not the system's default, at most 50 cards), and removes what it made.
+Run it in Terminal.app in your own login on the Mac mini (a session with no window cannot show
+the permission prompt; what happens over SSH is one of the things the probe is asked, and
+`docs/environments.md` says when to try it). It prints one `key: value` line each: fixed words,
+yes or no, and counts, never a name, a number or an error message. It writes only to a container
+you name that passes the guard (not the system's default, at most 50 cards), and removes what it
+made.
 
     pip install -c constraints.txt -e ".[contacts]"        # once, on the Mac
     .venv/bin/python scripts/contacts_probe.py read --ids  # status and containers
@@ -27,8 +28,9 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from glovebox.contacts.probe import Context, main
+from glovebox.contacts.probe_commands import main
 from glovebox.contacts.probe_framework import FrameworkBackend
+from glovebox.contacts.probe_model import Context
 
 CAST = Path(__file__).resolve().parent.parent / "fixtures" / "cast.json"
 

@@ -55,7 +55,7 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.mypy]
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "scripts/contacts_probe.py"]
 
 # IMAPClient, MSAL and recurring-ical-events ship no type information (no stubs, no
 # py.typed marker). PyObjC's `Contacts` and `Foundation` are installed on macOS only (the

@@ -1,12 +1,11 @@
 """What the Contacts probe prints, over a fake framework (GLB-3.01).
 
-The seam is `glovebox.contacts.probe.main`: argv and a `Context` in, lines and an exit status
-out, with a `FakeBackend` (tests/contacts_fake.py) for the framework. The real backend cannot run
-here; the probe is the operator's run on the Mac mini.
+The probe's entry point is `glovebox.contacts.probe_commands.main`: argv and a `Context` in,
+lines and an exit status out, with a `FakeBackend` (tests/contacts_fake.py) for the framework.
+The real backend cannot run here; the probe is the operator's run on the Mac mini.
 """
 
 import io
-import json
 import re
 import subprocess
 import sys
@@ -18,14 +17,16 @@ from typing import Any
 import pytest
 
 from glovebox.contacts.guard import MAX_TEST_CARDS, GuardRefused
-from glovebox.contacts.probe import (
+from glovebox.contacts.probe import Writer
+from glovebox.contacts.probe_commands import main
+from glovebox.contacts.probe_model import (
     Context,
     DeleteCard,
+    Failure,
     FrameworkUnavailable,
     Report,
-    Writer,
     is_marker_line,
-    main,
+    load_cast,
     marker_line,
     note_markers,
 )
@@ -38,10 +39,7 @@ TODAY = date(2026, 12, 21)
 TEST = "SENTINEL-CONTAINER-test"
 CLOUD = "SENTINEL-CONTAINER-cloud"
 LINE = re.compile(r"[a-z][a-z0-9_]*: ([a-z][a-z0-9_]*|[0-9]+)\Z")
-PEOPLE: list[tuple[str, str]] = [
-    (str(p["name"]).split(" ")[0], str(p["name"]).split(" ")[1])
-    for p in json.loads(CAST.read_text())["people"]
-]
+PEOPLE = [(person.given, person.family) for person in load_cast(CAST)]
 
 
 @dataclass
@@ -116,7 +114,7 @@ def test_read_prints_status_and_counts_per_container_and_no_card() -> None:
     result = probe(backend, "read")
 
     assert result.status == 0
-    assert result.lines | {} == {
+    assert result.lines == {
         "session": "local",
         "macos_major": "15",
         "framework_available": "yes",
@@ -306,7 +304,7 @@ def test_a_run_with_everything_working_answers_every_question_and_leaves_nothing
     result = run(backend)
 
     assert result.status == 0
-    assert result.lines | {} == {
+    assert result.lines == {
         "session": "local",
         "macos_major": "15",
         "framework_available": "yes",
@@ -343,6 +341,7 @@ def test_a_run_with_everything_working_answers_every_question_and_leaves_nothing
         "container_of_card_found": "yes",
         "container_of_card_is_the_test_container": "yes",
         "container_of_unified_card_found": "yes",
+        "container_of_unified_card_is_the_test_container": "yes",
         "group_delete": "yes",
         "group_removed": "yes",
         "cards_lost_by_group_delete": "0",
@@ -359,7 +358,7 @@ def test_a_run_with_everything_working_answers_every_question_and_leaves_nothing
     assert_only_fixed_text(result)
 
 
-def test_every_save_names_the_test_container_and_no_card_of_the_cloud_is_read() -> None:
+def test_every_save_names_the_test_container_and_no_field_of_a_cloud_card_is_read() -> None:
     backend = world()
 
     run(backend)
@@ -367,6 +366,22 @@ def test_every_save_names_the_test_container_and_no_card_of_the_cloud_is_read() 
     assert backend.saves
     assert {save.container for save in backend.saves} == {TEST}
     assert set(backend.card_reads) == {TEST}
+
+
+def test_a_card_that_appears_in_the_container_meanwhile_is_not_removed_with_the_probes() -> None:
+    backend = world()
+    stranger = backend.seed(TEST, "Someone", "Else")
+
+    def another_card_arrives() -> None:
+        backend.seed(TEST, "Newly", "Synced")
+
+    backend.after_save = another_card_arrives
+
+    result = run(backend)
+
+    assert result.lines["cards_after"] == str(backend.card_count(TEST))
+    assert backend.containers_by_id[TEST].cards[stranger].given == "Someone"
+    assert {c.given for c in backend.containers_by_id[TEST].cards.values()} >= {"Newly", "Someone"}
 
 
 def test_when_the_note_save_is_refused_the_date_field_is_the_marker() -> None:
@@ -435,6 +450,17 @@ def test_a_part_that_does_not_fail_leaves_the_question_untested() -> None:
     assert result.lines["atomic_unsaved_group_save_failed"] == "no"
     assert result.lines["atomic_unsaved_group_all_or_nothing"] == "untested"
     assert result.lines["cards_after"] == result.lines["cards_before"]
+
+
+def test_a_unified_read_the_framework_refuses_does_not_lose_the_group_delete_answer() -> None:
+    backend = world()
+    backend.unified_failure = Failure("predicate_invalid", 400)
+
+    result = run(backend)
+
+    assert result.lines["reading_failure"] == "predicate_invalid"
+    assert result.lines["reading_error_code"] == "400"
+    assert result.lines["delete_group_keeps_cards"] == "yes"
 
 
 def test_deleting_a_group_that_takes_its_cards_with_it_is_reported() -> None:
@@ -608,6 +634,43 @@ def test_the_report_refuses_text_that_is_not_a_fixed_word() -> None:
     for text in ("Alice Example", "a@example.test", "+15550100", "", "Yes"):
         with pytest.raises(ValueError, match="not a fixed word"):
             report.line("key", text)
+
+
+def test_containers_that_cannot_be_listed_leave_the_guard_closed() -> None:
+    backend = world()
+    backend.containers_failure = Failure("default_container_unknown")
+
+    result = run(backend)
+
+    assert result.status == 1
+    assert result.lines["guard"] == "refused"
+    assert result.lines["guard_reason"] == "containers_unreadable"
+    assert result.lines["containers_failure"] == "default_container_unknown"
+    assert backend.saves == []
+
+
+@pytest.mark.parametrize("command", ["read", "run", "merge-check"])
+def test_an_exception_outside_a_step_prints_no_text_of_its_own(command: str) -> None:
+    backend = world()
+    backend.crash_on_containers = "SENTINEL-ERROR-TEXT"
+
+    result = probe(backend, command, *(["--container", TEST] if command != "read" else []))
+
+    assert result.status == 1
+    assert result.lines["probe_failure"] == "exception"
+    assert_only_fixed_text(result)
+    assert backend.saves == []
+
+
+def test_a_cast_that_is_too_short_is_an_exception_and_nothing_is_written(tmp_path: Path) -> None:
+    short = tmp_path / "cast.json"
+    short.write_text('{"people": []}')
+    backend = world()
+    out = io.StringIO()
+    context = Context(lambda: backend, out, True, lambda prompt: "y", TODAY, "local", 15, short)
+
+    assert main(["run", "--container", TEST], context) == 1
+    assert backend.saves == []
 
 
 def test_a_card_that_the_backend_raises_on_is_a_failure_line_not_a_crash() -> None:

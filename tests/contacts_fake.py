@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 
 from glovebox.contacts.guard import ContainerRecord
-from glovebox.contacts.probe import (
+from glovebox.contacts.probe_model import (
     AccessAnswer,
     AddCard,
     AddGroup,
@@ -84,6 +84,9 @@ class FakeBackend:
         self.access_requests = 0
         self.after_save: Callable[[], None] | None = None  # the book changes under the probe
         self.crash_on_save: str | None = None  # a framework call that raises with this text
+        self.unified_failure: Failure | None = None  # a unified read the framework refuses
+        self.crash_on_containers: str | None = None
+        self.containers_failure: Failure | None = None
         self._serial = 0
 
     # -- setting up
@@ -140,6 +143,10 @@ class FakeBackend:
         return AccessAnswer(True, self.status == "authorized")
 
     def containers(self) -> Sequence[ContainerRecord]:
+        if self.crash_on_containers is not None:
+            raise RuntimeError(self.crash_on_containers)
+        if self.containers_failure is not None:
+            raise BackendFailure(self.containers_failure)
         return [
             ContainerRecord(c.identifier, c.kind, len(c.cards), len(c.groups), c.is_default)
             for c in self.containers_by_id.values()
@@ -147,6 +154,8 @@ class FakeBackend:
 
     def cards(self, container: str, *, unified: bool, keys: CardKeys) -> Sequence[CardRecord]:
         self.card_reads.append(container)
+        if unified and self.unified_failure is not None:
+            raise BackendFailure(self.unified_failure)
         if keys.note and self.note_policy == "fetch_error":
             raise BackendFailure(UNAUTHORIZED)
         stored = list(self.containers_by_id[container].cards.values())

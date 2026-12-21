@@ -45,5 +45,5 @@ def check_test_container(containers: Sequence[ContainerRecord], identifier: str)
     if container.is_default:
         raise GuardRefused("container_is_default")
     if container.cards > MAX_TEST_CARDS:
-        raise GuardRefused("container_holds_more_than_50_cards")
+        raise GuardRefused(f"container_holds_more_than_{MAX_TEST_CARDS}_cards")
     return container

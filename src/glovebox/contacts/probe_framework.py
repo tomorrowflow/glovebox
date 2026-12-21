@@ -2,7 +2,7 @@
 
 Only the operator runs it, on the Mac mini, in Terminal: `.venv/bin/pip install -c constraints.txt
 -e ".[contacts]"` first. It holds no decision. It turns framework objects into the plain records
-of `probe.py`, runs the save requests it is handed, and names a failure by a fixed word. The
+of `probe_model.py`, runs the save requests it is handed, and names a failure by a fixed word. The
 framework is imported inside `FrameworkBackend.__init__`, so that this module loads where PyObjC
 is not installed, and nothing else in Glovebox imports it.
 
@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from glovebox.contacts.guard import ContainerRecord
-from glovebox.contacts.probe import (
+from glovebox.contacts.probe_model import (
     AccessAnswer,
     AddCard,
     AddGroup,
@@ -113,7 +113,13 @@ class FrameworkBackend:
     # -- reading
 
     def containers(self) -> Sequence[ContainerRecord]:
-        default = str(self._store.defaultContainerIdentifier())
+        """Every container with its counts. A card is counted by its identifier alone: no field
+        of a card is fetched here. An unknown default container fails closed, since the guard
+        refuses the default."""
+        default = self._store.defaultContainerIdentifier()
+        if not default:
+            raise BackendFailure(Failure("default_container_unknown"))
+        default = str(default)
         found, error = self._store.containersMatchingPredicate_error_(None, None)
         if found is None:
             raise _raised(error)
@@ -163,6 +169,9 @@ class FrameworkBackend:
     # -- writing
 
     def save(self, request: SaveRequest) -> SaveOutcome:
+        if not request.container:
+            # An empty or missing container identifier would mean the default container.
+            raise BackendFailure(Failure("no_container_named"))
         framework_request = self._c.CNSaveRequest.alloc().init()
         cards: list[Any] = []
         groups: list[Any] = []
@@ -193,12 +202,11 @@ class FrameworkBackend:
                 existing = self._existing_group(request.container, operation.identifier)
                 framework_request.deleteGroup_(existing.mutableCopy())
             elif isinstance(operation, DeleteCard):
-                for contact in self._fetch(
-                    self._c.CNContact.predicateForContactsWithIdentifiers_([operation.identifier]),
-                    [],
-                    unified=False,
-                ):
-                    framework_request.deleteContact_(contact.mutableCopy())
+                held = self._fetch(self._in_container(request.container), [], unified=False)
+                existing = [c for c in held if str(c.identifier()) == operation.identifier]
+                if not existing:
+                    raise BackendFailure(Failure("record_does_not_exist"))
+                framework_request.deleteContact_(existing[0].mutableCopy())
         ok, error = self._store.executeSaveRequest_error_(framework_request, None)
         return SaveOutcome(bool(ok), None if ok else _failure(error))
 
@@ -280,7 +288,6 @@ class FrameworkBackend:
         """Contacts matching a predicate, with the identifier and the given keys, one record per
         stored card (`unified=False`) or one per person (`unified=True`)."""
         wanted = [self._c.CNContactIdentifierKey, *keys]
-        found: list[Any] = []
         if unified:
             result, error = self._store.unifiedContactsMatchingPredicate_keysToFetch_error_(
                 predicate, wanted, None
@@ -291,6 +298,7 @@ class FrameworkBackend:
         request = self._c.CNContactFetchRequest.alloc().initWithKeysToFetch_(wanted)
         request.setPredicate_(predicate)
         request.setUnifyResults_(False)
+        found: list[Any] = []
 
         def collect(contact: Any, stop: Any) -> None:
             found.append(contact)
