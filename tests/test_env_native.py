@@ -974,14 +974,7 @@ def test_a_changed_gate_setting_in_the_env_file_reaches_the_running_gate_on_the_
             first = running_pid(env)
             (tmp_path / ".env").write_text(token + after)
             assert env.main(["up"]) == 0
-
-            def restarted() -> bool:
-                try:
-                    return running_pid(env) != first
-                except FileNotFoundError:  # `serve` removes it between the old gate and the new
-                    return False
-
-            wait_for(restarted)
+            wait_for_pid(env, replacing=first)
             wait_for(lambda: seen.read_text() == restarted_with)
         except BaseException as failure:  # the driver runs in a thread: report it from here
             failures.append(failure)
@@ -1334,6 +1327,62 @@ def running_pid(env: ModuleType) -> int:
     return int(env.pid_file("gate").read_text().split()[0])
 
 
+def wait_for_pid(env: ModuleType, replacing: int | None = None, seconds: float = 10) -> int:
+    """Poll for the gate's pid, and for one other than `replacing` when it is given.
+
+    `serve` removes the pid file between stopping the old process and starting the new one, so
+    an absent file means not ready yet. A file that is there but is not a pid still raises.
+    """
+    found: list[int] = []
+
+    def ready() -> bool:
+        try:
+            pid = running_pid(env)
+        except FileNotFoundError:
+            return False
+        if pid == replacing:
+            return False
+        found.append(pid)
+        return True
+
+    wait_for(ready, seconds)
+    return found[-1]
+
+
+def test_waiting_for_a_pid_retries_through_a_pid_file_that_is_briefly_absent(
+    env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "run").mkdir()
+    path = env.pid_file("gate")
+    path.write_text("111 up one\n")
+    # Between the polls the file is removed, left absent for one poll, then written for the new pid.
+    between_polls = iter([path.unlink, lambda: path.write_text("222 up two\n")])
+    monkeypatch.setattr(time, "sleep", lambda seconds: next(between_polls)())
+
+    assert wait_for_pid(env, replacing=111) == 222
+
+
+def test_waiting_for_a_pid_still_times_out_when_the_pid_file_never_comes_back(
+    env: ModuleType, tmp_path: Path
+) -> None:
+    (tmp_path / "run").mkdir()
+
+    with pytest.raises(AssertionError, match="timed out"):
+        wait_for_pid(env, replacing=111, seconds=0.1)
+
+
+@pytest.mark.parametrize("contents", ["", "not-a-pid up one\n"])
+def test_waiting_for_a_pid_raises_on_a_malformed_pid_file_instead_of_retrying(
+    env: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contents: str
+) -> None:
+    (tmp_path / "run").mkdir()
+    env.pid_file("gate").write_text(contents)
+    monkeypatch.setattr(time, "sleep", lambda seconds: pytest.fail("retried a malformed file"))
+
+    with pytest.raises((ValueError, IndexError)):
+        wait_for_pid(env, replacing=111)
+
+
 def test_serve_runs_the_service_while_up_is_wanted_and_stops_it_on_down(
     serving: ModuleType,
 ) -> None:
@@ -1365,14 +1414,12 @@ def test_serve_restarts_the_service_when_the_wanted_release_changes_only(
 
     def script() -> None:
         env.write_desired("up one")
-        wait_for(lambda: env.pid_file("gate").exists())
-        pids.append(running_pid(env))
+        pids.append(wait_for_pid(env))
         env.write_desired("up one")  # `up` again: the same release
         time.sleep(0.3)
         pids.append(running_pid(env))
         env.write_desired("up two")
-        wait_for(lambda: running_pid(env) != pids[0])
-        pids.append(running_pid(env))
+        pids.append(wait_for_pid(env, replacing=pids[0]))
 
     run_serve(env, script)
 
@@ -1385,11 +1432,9 @@ def test_serve_restarts_a_service_that_died(serving: ModuleType) -> None:
 
     def script() -> None:
         env.write_desired("up one")
-        wait_for(lambda: env.pid_file("gate").exists())
-        pids.append(running_pid(env))
+        pids.append(wait_for_pid(env))
         os.kill(pids[0], signal.SIGKILL)
-        wait_for(lambda: env.pid_file("gate").exists() and running_pid(env) != pids[0])
-        pids.append(running_pid(env))
+        pids.append(wait_for_pid(env, replacing=pids[0]))
 
     run_serve(env, script)
 
