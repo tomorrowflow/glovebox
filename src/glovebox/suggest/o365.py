@@ -10,8 +10,11 @@ write) and writes refreshed tokens back only to its own. Token handling, includi
 of a token that could write, is `glovebox.o365`'s.
 
 Only `toRecipients`, `ccRecipients`, `sentDateTime`, `from` and `receivedDateTime` are ever
-selected; `body`, `bodyPreview` and `subject` are never requested. A `429` or `503` is waited
-out as its `Retry-After` says. The events of a message are those of `suggest.mail`.
+selected; `body`, `bodyPreview` and `subject` are never requested. `from` and the recipients are
+whole address objects, so Graph's answer can hold a display name (`emailAddress.name`) beside each
+address: `_addresses_of` takes the `address` and nothing else, and the name is discarded. A `429`
+or `503` is waited out as its `Retry-After` says. The events of a message are those of
+`suggest.mail`.
 """
 
 import http.client
@@ -111,12 +114,11 @@ def _same_file(first: Path, second: Path) -> bool:
 def read_events(
     source: SourceConfig,
     since: datetime,
-    identities: Collection[str],
     gate_files: Collection[Path],
 ) -> SourceRead:
-    """The events of the source since `since`, of the `identities` only. `gate_files` are the
-    login files of the gate's accounts, which the sidecar must not use. The entry has passed
-    `check`."""
+    """The events of the source since `since`, of every address: which are on a card is decided
+    when the events are ranked. `gate_files` are the login files of the gate's accounts, which
+    the sidecar must not use. The entry has passed `check`."""
     started = time.monotonic()
     credentials = source.path("credentials")
     if is_gate_login(credentials, gate_files):
@@ -135,10 +137,10 @@ def read_events(
         try:
             fields = ("toRecipients", "ccRecipients")
             for mail in _mail(GRAPH_BASE, session, SENT_PATH, fields, "sentDateTime", since):
-                events += events_of(mail, CHANNEL, "sent", identities)
+                events += events_of(mail, CHANNEL, "sent")
             inbox = _mail(GRAPH_BASE, session, INBOX_PATH, ("from",), "receivedDateTime", since)
             for mail in inbox:
-                events += events_of(mail, CHANNEL, "received", identities)
+                events += events_of(mail, CHANNEL, "received")
         finally:
             remember(credentials, session)  # the token may have been refreshed while reading
     except SourceBlocked:
@@ -195,7 +197,8 @@ def _mail_of(message: object, fields: tuple[str, ...], time_field: str) -> Mail 
 
 def _addresses_of(value: object) -> list[str]:
     """The addresses of a recipient list (`[{"emailAddress": {"address": ...}}]`) or of one
-    sender (`{"emailAddress": {...}}`)."""
+    sender (`{"emailAddress": {...}}`). The `name` beside an address, which Graph may send, is
+    never taken."""
     entries = value if isinstance(value, list) else [value]
     found = []
     for entry in entries:

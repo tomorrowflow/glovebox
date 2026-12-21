@@ -9,7 +9,11 @@ other header is ever asked for, and nothing is stored, copied or changed on the 
 gate's `imapmail` command set is a different one, but the two find the Sent folder with the
 same function, `imapmail.find_sent_folder`.
 
-The events of a message are those of `suggest.mail`; their time is the server's `INTERNALDATE`.
+The events of a message are those of `suggest.mail`; their time is the server's `INTERNALDATE`,
+never the `Date` header the sender wrote, and the only fields asked for are `To`, `Cc` and `From`:
+a subject and every other header are never asked for. An address field comes whole, so the server's
+answer can hold a display name beside each address: `_addresses` keeps the addresses and discards
+the names as it parses, and nothing else of them is used.
 """
 
 import imaplib
@@ -17,7 +21,7 @@ import re
 import ssl
 import sys
 import time
-from collections.abc import Collection, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from email import message_from_bytes
@@ -90,9 +94,9 @@ def check(source: SourceConfig) -> None:
         raise SuggestError(problem)
 
 
-def read_events(source: SourceConfig, since: datetime, identities: Collection[str]) -> SourceRead:
-    """The events of the source since `since`, of the `identities` only: an address that is on
-    no card is never kept. The entry has passed `check`."""
+def read_events(source: SourceConfig, since: datetime) -> SourceRead:
+    """The events of the source since `since`, of every address: which are on a card is decided
+    when the events are ranked. The entry has passed `check`."""
     started = time.monotonic()
     location = location_of(str(source.options["source"]))
     try:
@@ -119,9 +123,9 @@ def read_events(source: SourceConfig, since: datetime, identities: Collection[st
                 sent = source.options.get("sent_folder") or _sent_folder(connection)
                 sent_mail = _mail(connection, f"{who}, Sent folder", str(sent), since, SENT_FIELDS)
                 for mail in sent_mail:
-                    events += events_of(mail, CHANNEL, "sent", identities)
+                    events += events_of(mail, CHANNEL, "sent")
                 for mail in _mail(connection, f"{who}, INBOX", "INBOX", since, ("From",)):
-                    events += events_of(mail, CHANNEL, "received", identities)
+                    events += events_of(mail, CHANNEL, "received")
             finally:
                 _close(connection)
     except (imaplib.IMAP4.error, OSError, ValueError):
@@ -182,6 +186,8 @@ def _mail(
 
 
 def _addresses(header: bytes, fields: tuple[str, ...]) -> tuple[str, ...]:
+    """The distinct addresses of the `fields` of a header block; a display name beside an address
+    is parsed and dropped here."""
     message = message_from_bytes(header)
     values = [str(value) for name in fields for value in message.get_all(name, [])]
     return distinct(address for _, address in getaddresses(values))

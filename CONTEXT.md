@@ -41,7 +41,7 @@ An offline command of the operator's command line that stays out of the gate and
 _Avoid_: Agent, worker, sync
 
 **Unmatched identity**:
-An identity (an address, a number or a messenger ID) that a messenger source recorded for a one-to-one chat in the window and that belongs to no person of the vCard (a person is a card that could be read and whose name is a valid label; an identity that two cards share is on a card) and has no operator label. `glovebox label suggest` lists them, with the identities of one number as one candidate (a WhatsApp LID joined to its number through the LID map, a Signal conversation's number and `serviceId`), and the operator types the label, or, on a terminal, takes a **held name** the line offers. The identities of one chat are labeled together.
+An identity (an address, a number or a messenger ID) that a messenger source recorded for a one-to-one chat in the window, or an address that mail was received from and that the operator wrote to (a **mail sender**, GLB-2.11: an address that looks like a newsletter or no-reply sender is hidden unless `--include-bulk`, and its label is only ever typed), and that belongs to no person of the vCard (a person is a card that could be read and whose name is a valid label; an identity that two cards share is on a card) and has no operator label. `glovebox label suggest` lists them, with the identities of one number as one candidate (a WhatsApp LID joined to its number through the LID map, a Signal conversation's number and `serviceId`), and the operator types the label, or, on a terminal, takes a **held name** the line offers. The identities of one chat are labeled together.
 _Avoid_: Unknown contact, orphan
 
 **Held name**:

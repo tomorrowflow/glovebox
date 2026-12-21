@@ -163,6 +163,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     contact_suggest.add_argument(
+        "--include-bulk",
+        action="store_true",
+        help=(
+            "also list the mail senders on no card whose address looks like a newsletter or a "
+            "no-reply address (hidden by default, and counted), so that a person with such an "
+            "address can be found with --find and labeled; it changes nothing that --top and "
+            "--yes write"
+        ),
+    )
+    contact_suggest.add_argument(
         "--yes", action="store_true", help="write without asking after showing the plan"
     )
 
@@ -257,6 +267,7 @@ def run(
                 stdin=stdin,
                 more=args.more,
                 find=args.find,
+                include_bulk=args.include_bulk,
             )
         settings = Settings.from_env(env)
         if args.command in ("classification", "answered"):
