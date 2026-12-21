@@ -2,6 +2,8 @@
 
 An operator label is the name an agent sees for a contact (`sender_label`) or an account (`account_label`); the rules and the reason they are permitted are in the addendum to [ADR 0001](adr/0001-guarantee-and-non-claims.md). You set them on the gate host, never through MCP.
 
+**Planned, not built (GLB-3.00, decided 2026-12-21):** Contacts on the Mac mini becomes the source of contact labels, read live by `label import`, `label suggest` and a new `contacts duplicates`, and the vCard export goes away. The spec is [`docs/prd/contacts-source-of-truth.md`](prd/contacts-source-of-truth.md). This guide describes what the code does today, and each ticket of that spec changes the part it ships.
+
 ```sh
 glovebox label add --contact ella@example.test --label "Ella"   # one contact, typed by hand
 glovebox label remove --contact ella@example.test
