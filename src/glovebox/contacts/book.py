@@ -47,7 +47,6 @@ class BookRefused(Exception):
 
     def __init__(self, reason: Refusal) -> None:
         super().__init__(reason.value)
-        self.reason = reason
 
 
 @dataclass(frozen=True)
