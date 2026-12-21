@@ -121,6 +121,21 @@ def test_a_short_read_confirmed_for_something_else_does_not_lower_the_baseline(
     assert "removals are not proposed" in world.run(book, typed="n\n").out  # still held
 
 
+def test_withheld_removals_leave_both_origins_of_a_mixed_key_and_still_offer_the_card(
+    world: World,
+) -> None:
+    book = a_removal(world)
+    world.label(CARA_JID, "Cara Placeholder")  # the gate's own label on the same number
+    world.stamp(containers=2, cards=1)
+
+    result = world.run(book, typed="n\n")
+
+    assert "removals are not proposed: the read has fewer containers" in result.out
+    assert "x1" not in result.out and f"c1  new card  Cara Placeholder  {CARA}" in result.out
+    assert world.labels()[CARA] == ("Cara Placeholder", "contacts")
+    assert world.labels()[CARA_JID] == ("Cara Placeholder", "gate")
+
+
 def test_a_number_in_national_form_with_no_region_holds_the_removals_back(world: World) -> None:
     book = a_removal(world)
     book.replace(*book.cards(), person("Tom", "Berg", numbers=("0170 5550104",)))

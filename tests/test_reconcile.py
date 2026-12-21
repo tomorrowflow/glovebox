@@ -233,7 +233,7 @@ def test_a_removal_takes_only_labels_from_contacts_and_keeps_those_the_gate_wrot
 
     assert f"x1  remove  Cara Placeholder  {CARA}  on no card" in shown.out
     assert f"{CARA}, {CARA_JID}" not in shown.out  # the gate's label is not on the removal line
-    assert f"c1  new card  Cara Placeholder  {CARA_JID}  on no card" in shown.out
+    assert f"c1  new card  Cara Placeholder  {CARA}  on no card" in shown.out  # the number
     assert shown.status == 0
     assert world.labels() == {
         CARA_JID: ("Cara Placeholder", "gate"),
@@ -242,7 +242,7 @@ def test_a_removal_takes_only_labels_from_contacts_and_keeps_those_the_gate_wrot
     assert world.access.contact_ties() == [(CARA_LID, CARA)]  # its label stayed, so its tie did
     # what the gate kept is still offered a card, and the LID that no card holds is its own
     again = world.run(book, typed="n\n")
-    assert f"c1  new card  Cara Placeholder  {CARA_JID}" in again.out
+    assert f"c1  new card  Cara Placeholder  {CARA}" in again.out
     assert "x1" not in again.out and "1 in the gate only" in again.out
 
 

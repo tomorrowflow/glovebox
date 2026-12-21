@@ -242,7 +242,7 @@ def plan_reconciliation(
         if from_gate:
             label = stored[key if key in from_gate else from_gate[0]][0]
             mark = _mark("c", new_cards)
-            new_cards.append(Line(mark, NEW_CARD, label, (), tuple(from_gate), (), (), None))
+            new_cards.append(Line(mark, NEW_CARD, label, (), (key,), (), (), None))
         if not from_contacts:
             continue
         if not allowed:
