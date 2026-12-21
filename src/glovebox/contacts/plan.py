@@ -234,25 +234,30 @@ def plan_reconciliation(
     for key in sorted(rows):
         if owners.get(key):
             continue
+        # One number or address can hold labels of both origins: a removal takes the labels
+        # Contacts wrote and no other, and what the gate wrote is offered a card as before.
         members = rows[key]
         from_contacts = [identity for identity in members if stored[identity][1] == CONTACTS_ORIGIN]
-        if not from_contacts:
-            label = stored[key if key in members else members[0]][0]
+        from_gate = [identity for identity in members if stored[identity][1] == GATE_ORIGIN]
+        if from_gate:
+            label = stored[key if key in from_gate else from_gate[0]][0]
             mark = _mark("c", new_cards)
-            new_cards.append(Line(mark, NEW_CARD, label, (), (key,), (), (), None))
-        elif not allowed:
+            new_cards.append(Line(mark, NEW_CARD, label, (), tuple(from_gate), (), (), None))
+        if not from_contacts:
+            continue
+        if not allowed:
             withheld_count += 1
         else:
-            going = list(members)
             with_it = [
                 identity
                 for identity in messenger_only
                 if key in tied.get(identity, ())
+                and stored[identity][1] == CONTACTS_ORIGIN
                 and not tied_cards(identity)
                 and identity not in claimed
             ]
             claimed.update(with_it)
-            going += with_it
+            going = from_contacts + with_it
             changes = tuple(
                 LabelChange(identity, stored[identity][0], None, CONTACTS_ORIGIN)
                 for identity in going

@@ -67,7 +67,7 @@ An import never removes a label. A contact that is already labeled is shown as `
 | `new` | an identity of an adopted card has no label | `apply 1 new, 1 renamed, 3 that follow their card? [y/N/p]` |
 | `rename (old → new)` | an identity's label is not its card's label (a card the operator merged or renamed, and the WhatsApp IDs and the LID tied to it) | the same question |
 | follows its card | the label is already the card's and the gate wrote it: confirming makes its origin `contacts`. Counted, not listed | the same question |
-| `remove` | a label whose origin is `contacts`, on a number or address that is on no card, with the WhatsApp IDs of that number and the identities tied only to it | `remove 1 label? [y/N/p]` |
+| `remove` | a label whose origin is `contacts`, on a number or address that is on no card, with the other labels Contacts wrote for that number (its WhatsApp IDs, the identities tied only to it). A label the gate wrote for the same number (`label add`) is never removed: it stays, and is offered a card | `remove 1 label? [y/N/p]` |
 | `new card` | a label the gate wrote, on a number or address that is on no card | `add 1 card to "Glovebox"? [y/N/p]`. Adding a card is ticket 7: a `y` adds nothing yet and says so |
 | `added by Glovebox, no label` | a card carries Glovebox's mark and none of its identities has a label | one line at a time, never in bulk |
 | kept as stored | an identity on two cards, one tied to two cards, a card whose name is no valid label, a person who is only an ID | counted, nothing asked |

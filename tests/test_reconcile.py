@@ -220,11 +220,37 @@ def test_a_card_that_lost_an_identity_proposes_the_removal_with_what_belonged_to
     assert world.access.contact_ties() == []
 
 
-def test_a_removal_declined_is_proposed_again_and_a_tied_identity_goes_on_its_line(
+def test_a_removal_takes_only_the_labels_from_contacts_and_leaves_the_gates_own_aliases(
+    world: World,
+) -> None:
+    world.label(CARA, "Cara Placeholder", "contacts")
+    world.label(CARA_JID, "Cara Placeholder")  # typed with `label add`: origin gate
+    world.label(CARA_LID, "Cara Placeholder")  # tied to the number, origin gate
+    world.tie(CARA_LID, CARA, "Cara Placeholder")
+    book = FakeBook(person("Ella", "Aaltonen", emails=(ELLA,)))
+
+    shown = world.run(book, typed="y\nn\n")
+
+    assert f"x1  remove  Cara Placeholder  {CARA}  on no card" in shown.out
+    assert CARA_JID not in shown.out.split("new cards in")[0]  # not on the removal line
+    assert f"c1  new card  Cara Placeholder  {CARA_JID}  on no card" in shown.out
+    assert shown.status == 0
+    assert world.labels() == {
+        CARA_JID: ("Cara Placeholder", "gate"),
+        CARA_LID: ("Cara Placeholder", "gate"),
+    }
+    assert world.access.contact_ties() == [(CARA_LID, CARA)]  # its label stayed, so its tie did
+    # what the gate kept is still offered a card, and the LID that no card holds is its own
+    again = world.run(book, typed="n\n")
+    assert f"c1  new card  Cara Placeholder  {CARA_JID}" in again.out
+    assert "x1" not in again.out and "1 in the gate only" in again.out
+
+
+def test_a_removal_declined_is_proposed_again_and_a_tied_identity_from_contacts_goes_on_its_line(
     world: World,
 ) -> None:
     world.label(CAROL, "Carol Placeholder", "contacts")
-    world.label(CARA_LID, "Carol Placeholder")
+    world.label(CARA_LID, "Carol Placeholder", "contacts")
     world.tie(CARA_LID, CAROL, "Carol Placeholder")
     book = FakeBook(person("Ella", "Aaltonen", emails=(ELLA,)))
 
@@ -236,8 +262,21 @@ def test_a_removal_declined_is_proposed_again_and_a_tied_identity_goes_on_its_li
     assert "0 in the gate only" in first.out  # the LID is on the removal line: it is not left
     assert world.labels() == {
         CAROL: ("Carol Placeholder", "contacts"),
-        CARA_LID: ("Carol Placeholder", "gate"),
+        CARA_LID: ("Carol Placeholder", "contacts"),
     }
+
+
+def test_a_tied_identity_the_gate_wrote_stays_when_its_number_is_removed(world: World) -> None:
+    world.label(CAROL, "Carol Placeholder", "contacts")
+    world.label(CARA_LID, "Carol Placeholder")  # origin gate
+    world.tie(CARA_LID, CAROL, "Carol Placeholder")
+    book = FakeBook(person("Ella", "Aaltonen", emails=(ELLA,)))
+
+    shown = world.run(book, typed="y\n")
+
+    assert f"x1  remove  Carol Placeholder  {CAROL}  on no card" in shown.out
+    assert world.labels() == {CARA_LID: ("Carol Placeholder", "gate")}
+    assert "1 in the gate only" in world.run(book, terminal=False).out
 
 
 def test_a_tie_to_an_identity_on_no_card_whose_label_the_gate_wrote_stays_in_the_gate_only(
