@@ -62,6 +62,7 @@ class LabelsChanged(AccessError):
     """A label is not what a reconciliation plan saw. The message names no contact."""
 
 
+LABELS_CHANGED = "the labels changed while the plan was open: run again"
 GATE_ORIGIN = "gate"
 CONTACTS_ORIGIN = "contacts"
 ORIGINS = (GATE_ORIGIN, CONTACTS_ORIGIN)
@@ -78,6 +79,17 @@ class LabelChange:
     expected: str | None
     label: str | None
     origin: str = GATE_ORIGIN
+
+
+@dataclass(frozen=True)
+class LabelTie:
+    """A tie of a reconciliation's write: the messenger-only `identity`, the `card_identity`
+    it was found beside, and the `label` the plan saw the identity end with. The write refuses
+    a tie whose identity has another label (or none) by then, as it does a changed line."""
+
+    identity: str
+    card_identity: str
+    label: str
 
 
 @dataclass(frozen=True)
@@ -268,7 +280,7 @@ class Access:
     def apply_reconciliation(
         self,
         changes: Sequence[LabelChange],
-        ties: Sequence[tuple[str, str]],
+        ties: Sequence[LabelTie],
         reconciled: Reconciled,
     ) -> None:
         """Write a confirmed reconciliation: every line of `changes`, the `ties` (each a
@@ -277,24 +289,25 @@ class Access:
 
         Each line is checked inside the transaction against the label its contact has by then;
         one that differs from `expected`, whoever wrote it, refuses the whole write with
-        `LabelsChanged`. A contact whose label goes loses its ties. A tie is for a contact that
-        has a label once the write is done.
+        `LabelsChanged`. So is a tie whose identity, once the lines are applied, has another
+        label than the one the plan saw (or none), a tie-only plan included. A contact whose
+        label goes loses its ties.
         """
         checked = _checked_changes(changes)
-        checked_ties = {(_checked_contact(a), _checked_contact(b)) for a, b in ties}
+        checked_ties = _checked_ties(ties)
         stamp = _checked_reconciled(reconciled)
         with db.transaction(self._path) as database:
             key = db.meta_key(database, "handle_key")
             if any(_label_of(database, change.contact) != change.expected for change in checked):
-                raise LabelsChanged("the labels changed while the plan was open: run again")
+                raise LabelsChanged(LABELS_CHANGED)
             for change in checked:
                 _write_change(database, key, change)
-            for identity, card in sorted(checked_ties):
-                if _label_of(database, identity) is None:
-                    raise AccessError("a tie is for an identity that has a label")
+            for tie in checked_ties:
+                if _label_of(database, tie.identity) != tie.label:
+                    raise LabelsChanged(LABELS_CHANGED)
                 database.execute(
                     "insert or ignore into contact_ties (identity, card_identity) values (?, ?)",
-                    (identity, card),
+                    (tie.identity, tie.card_identity),
                 )
             database.execute(
                 "insert or replace into reconciliation (only_row, at, containers, cards)"
@@ -572,6 +585,21 @@ def _checked_changes(changes: Sequence[LabelChange]) -> list[LabelChange]:
     if len({change.contact for change in checked}) != len(checked):
         raise AccessError("a contact is in one line of a reconciliation only")
     return checked
+
+
+def _checked_ties(ties: Sequence[LabelTie]) -> list[LabelTie]:
+    """The ties with canonical identities and labels in normal form C, each once."""
+    return sorted(
+        {
+            LabelTie(
+                _checked_contact(tie.identity),
+                _checked_contact(tie.card_identity),
+                _checked_label(tie.label),
+            )
+            for tie in ties
+        },
+        key=lambda tie: (tie.identity, tie.card_identity, tie.label),
+    )
 
 
 def _checked_reconciled(reconciled: Reconciled) -> tuple[str, int, int]:

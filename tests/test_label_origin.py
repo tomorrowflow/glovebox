@@ -18,7 +18,14 @@ from typing import Any
 import pytest
 
 from glovebox import db
-from glovebox.access import Access, AccessError, LabelChange, LabelsChanged, Reconciled
+from glovebox.access import (
+    Access,
+    AccessError,
+    LabelChange,
+    LabelsChanged,
+    LabelTie,
+    Reconciled,
+)
 from glovebox.labels import contact_digest
 from tests.client import LIST_TOOL, agent_client
 from tests.conftest import GateStarter, RunningGate, operator
@@ -209,7 +216,7 @@ def test_one_write_adds_changes_removes_and_sets_origins_ties_and_the_time(
             LabelChange(DAVE, expected="Dave", label=None),
             LabelChange(BOB_LID, expected=None, label="Bob Sample", origin="contacts"),
         ],
-        [(BOB_LID, BOB)],
+        [LabelTie(BOB_LID, BOB, "Bob Sample")],
         reconciled(),
     )
 
@@ -242,7 +249,7 @@ def test_a_tie_needs_a_labeled_identity_and_a_label_that_goes_takes_its_ties_alo
             LabelChange(BOB, expected=None, label="Bob Sample", origin="contacts"),
             LabelChange(BOB_LID, expected=None, label="Bob Sample", origin="contacts"),
         ],
-        [(BOB_LID, BOB)],
+        [LabelTie(BOB_LID, BOB, "Bob Sample")],
         reconciled(),
     )
     assert access.contact_ties() == [(BOB_LID, BOB)]
@@ -253,7 +260,9 @@ def test_a_tie_needs_a_labeled_identity_and_a_label_that_goes_takes_its_ties_alo
     assert access.contact_ties() == []
 
     with pytest.raises(AccessError):
-        access.apply_reconciliation([], [("98765432109999@lid", BOB)], reconciled())
+        access.apply_reconciliation(
+            [], [LabelTie("98765432109999@lid", BOB, "Bob Sample")], reconciled()
+        )
     assert access.contact_ties() == []
 
 
@@ -261,7 +270,7 @@ def test_removing_a_label_by_hand_takes_its_ties_along(gate_db: Path) -> None:
     access = Access(gate_db)
     access.apply_reconciliation(
         [LabelChange(BOB_LID, expected=None, label="Bob Sample", origin="gate")],
-        [(BOB_LID, BOB)],
+        [LabelTie(BOB_LID, BOB, "Bob Sample")],
         reconciled(),
     )
 
@@ -273,10 +282,87 @@ def test_removing_a_label_by_hand_takes_its_ties_along(gate_db: Path) -> None:
 def test_a_tie_written_twice_is_one_tie(gate_db: Path) -> None:
     access = Access(gate_db)
     change = [LabelChange(BOB_LID, expected=None, label="Bob Sample", origin="gate")]
-    access.apply_reconciliation(change, [(BOB_LID, BOB), (BOB_LID, BOB)], reconciled())
-    access.apply_reconciliation([], [(BOB_LID, BOB), (BOB_LID, CARA)], reconciled())
+    tie = LabelTie(BOB_LID, BOB, "Bob Sample")
+    access.apply_reconciliation(change, [tie, tie], reconciled())
+    access.apply_reconciliation([], [tie, LabelTie(BOB_LID, CARA, "Bob Sample")], reconciled())
 
     assert access.contact_ties() == [(BOB_LID, BOB), (BOB_LID, CARA)]
+
+
+def stale_tie_world(gate_db: Path) -> Access:
+    """A gate where the plan saw BOB_LID as "Bob Sample" and made a tie-only plan for it."""
+    access = Access(gate_db)
+    access.set_contact_labels([(BOB_LID, "Bob Sample")])
+    return access
+
+
+@pytest.mark.parametrize("meanwhile", ["relabeled", "removed"])
+def test_a_tie_only_plan_does_not_commit_against_a_label_that_changed_after_planning(
+    gate_db: Path, meanwhile: str
+) -> None:
+    access = stale_tie_world(gate_db)
+    plan = [LabelTie(BOB_LID, BOB, "Bob Sample")]
+
+    if meanwhile == "relabeled":
+        operator(gate_db, "label", "add", "--contact", BOB_LID, "--label", "Robert")
+    else:
+        operator(gate_db, "label", "remove", "--contact", BOB_LID)
+    with pytest.raises(LabelsChanged):
+        access.apply_reconciliation([], plan, reconciled())
+
+    assert access.contact_ties() == []
+    assert labels(gate_db) == ({BOB_LID: "Robert"} if meanwhile == "relabeled" else {})
+    assert access.last_reconciliation() is None
+
+
+def test_a_tie_only_plan_that_still_holds_is_written(gate_db: Path) -> None:
+    access = stale_tie_world(gate_db)
+
+    access.apply_reconciliation([], [LabelTie(BOB_LID, BOB, "Bob Sample")], reconciled())
+
+    assert access.contact_ties() == [(BOB_LID, BOB)]
+    assert access.last_reconciliation() == reconciled()
+
+
+def test_a_tie_only_plan_waiting_for_the_lock_sees_the_label_that_landed_first(
+    gate_db: Path,
+) -> None:
+    access = stale_tie_world(gate_db)
+    outcome: list[BaseException | None] = []
+
+    def reconcile() -> None:
+        try:
+            access.apply_reconciliation([], [LabelTie(BOB_LID, BOB, "Bob Sample")], reconciled())
+            outcome.append(None)
+        except BaseException as error:
+            outcome.append(error)
+
+    with db.transaction(gate_db) as database:  # a `label add` holds the write lock
+        writer = threading.Thread(target=reconcile)
+        writer.start()
+        time.sleep(0.3)
+        database.execute(
+            "update contact_labels set label = 'Robert' where identity = ?", (BOB_LID,)
+        )
+    writer.join(timeout=30)
+
+    assert len(outcome) == 1 and isinstance(outcome[0], LabelsChanged)
+    assert access.contact_ties() == []
+    assert access.last_reconciliation() is None
+
+
+def test_a_tie_must_carry_the_label_its_identity_ends_with(gate_db: Path) -> None:
+    access = stale_tie_world(gate_db)
+
+    with pytest.raises(LabelsChanged):
+        access.apply_reconciliation(
+            [LabelChange(BOB_LID, expected="Bob Sample", label="Bob S", origin="contacts")],
+            [LabelTie(BOB_LID, BOB, "Bob Sample")],
+            reconciled(),
+        )
+
+    assert labels(gate_db) == {BOB_LID: "Bob Sample"}
+    assert access.contact_ties() == []
 
 
 def test_a_label_that_is_not_what_the_plan_saw_refuses_the_whole_write(gate_db: Path) -> None:
@@ -290,7 +376,7 @@ def test_a_label_that_is_not_what_the_plan_saw_refuses_the_whole_write(gate_db: 
                 LabelChange(BOB, expected="Bob", label="Bob Sample", origin="contacts"),
                 LabelChange(ELLA, expected="Eli", label="Ella Aaltonen", origin="contacts"),
             ],
-            [(BOB_LID, BOB)],
+            [LabelTie(BOB_LID, BOB, "Bob Sample")],
             reconciled(),
         )
 
