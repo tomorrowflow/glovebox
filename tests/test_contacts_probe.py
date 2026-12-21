@@ -876,23 +876,30 @@ def test_the_script_describes_itself() -> None:
     assert "merge-check" in result.stdout
 
 
-def loaded_contacts_modules(*imports: str) -> str:
-    code = (
-        f"import sys, {', '.join(imports)}\n"
-        "print(sorted(m for m in sys.modules if m.startswith('glovebox.contacts')))\n"
-    )
+def loaded_modules(module: str) -> set[str]:
+    """The modules a fresh interpreter has loaded after importing `module`."""
+    code = f"import sys, {module}\nprint('\\n'.join(sys.modules))\n"
     result = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=True
     )
-    return result.stdout.strip()
+    return set(result.stdout.split())
 
 
 def test_the_gate_never_imports_the_contacts_package() -> None:
-    assert loaded_contacts_modules("glovebox.server") == "[]"
+    assert not {m for m in loaded_modules("glovebox.server") if m.startswith("glovebox.contacts")}
 
 
-def test_the_commands_never_load_the_probe_or_the_framework() -> None:
-    loaded = loaded_contacts_modules("glovebox.cli")
+def test_the_commands_load_the_book_seam_but_never_the_probe_or_the_framework() -> None:
+    loaded = loaded_modules("glovebox.cli")
 
-    assert "probe" not in loaded
-    assert "guard" not in loaded
+    assert "glovebox.contacts.book" in loaded
+    probe_side = {
+        "glovebox.contacts.guard",
+        "glovebox.contacts.probe",
+        "glovebox.contacts.probe_model",
+        "glovebox.contacts.probe_commands",
+        "glovebox.contacts.probe_framework",
+        "Contacts",
+        "objc",
+    }
+    assert not probe_side & loaded
