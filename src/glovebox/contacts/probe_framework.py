@@ -139,7 +139,11 @@ class FrameworkBackend:
         return records
 
     def cards(self, container: str, *, unified: bool, keys: CardKeys) -> Sequence[CardRecord]:
-        fetched = [self._c.CNContactGivenNameKey, self._c.CNContactFamilyNameKey]
+        fetched = [
+            self._c.CNContactGivenNameKey,
+            self._c.CNContactFamilyNameKey,
+            self._c.CNContactOrganizationNameKey,
+        ]
         if keys.note:
             fetched.append(self._c.CNContactNoteKey)
         if keys.dates:
@@ -152,8 +156,11 @@ class FrameworkBackend:
             GroupRecord(
                 identifier=str(group.identifier()),
                 name=str(group.name()),
-                members=len(
-                    self._fetch(self._in_group(str(group.identifier())), [], unified=False)
+                member_ids=tuple(
+                    str(member.identifier())
+                    for member in self._fetch(
+                        self._in_group(str(group.identifier())), [], unified=False
+                    )
                 ),
             )
             for group in self._groups(container)
@@ -216,6 +223,8 @@ class FrameworkBackend:
         contact = self._c.CNMutableContact.alloc().init()
         contact.setGivenName_(card.given)
         contact.setFamilyName_(card.family)
+        if card.organization is not None:
+            contact.setOrganizationName_(card.organization)
         if card.note is not None:
             contact.setNote_(card.note)
         if card.dates:
@@ -263,6 +272,7 @@ class FrameworkBackend:
             family=str(contact.familyName()),
             note=note,
             dates=dates,
+            organization=str(contact.organizationName() or ""),
         )
 
     def _in_container(self, identifier: str) -> Any:

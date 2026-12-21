@@ -23,7 +23,10 @@ from typing import Protocol, TextIO
 from glovebox.contacts.guard import ContainerRecord
 
 MARKER_WORDS = "added by Glovebox"
+PROBE_WORDS = "Glovebox probe"
 
+_OWNER = re.compile(r"Glovebox probe ([0-9a-f]{8})\Z")
+_GROUP = re.compile(r"Glovebox probe ([0-9a-f]{8}) [0-9]+\Z")
 _MARKER_LINE = re.compile(r"added by Glovebox ([0-9]{4})-([0-9]{2})-([0-9]{2})\Z")
 _WORD = re.compile(r"[a-z][a-z0-9_]*\Z")
 
@@ -61,13 +64,18 @@ class CardRecord:
     family: str
     note: str | None = None
     dates: tuple[DateField, ...] = ()
+    organization: str = ""  # always fetched, like the name: it carries the probe's ownership
 
 
 @dataclass(frozen=True)
 class GroupRecord:
     identifier: str
     name: str
-    members: int
+    member_ids: tuple[str, ...] = ()
+
+    @property
+    def members(self) -> int:
+        return len(self.member_ids)
 
 
 @dataclass(frozen=True)
@@ -93,6 +101,7 @@ class AddCard:
     dates: tuple[DateField, ...] = ()
     phone: str | None = None
     email: str | None = None
+    organization: str | None = None
 
 
 @dataclass(frozen=True)
@@ -197,6 +206,27 @@ class Report:
     def _write(self, key: str, text: str) -> None:
         self._out.write(f"{key}: {text}\n")
         self._out.flush()
+
+
+def owner_name(token: str) -> str:
+    """The organization name of a card the probe made: its proof of ownership. The shared marker
+    is no proof, since anyone can write it, and the probe's own note and date are what it
+    measures, so ownership rides on a field the probe does not test."""
+    return f"{PROBE_WORDS} {token}"
+
+
+def group_name(token: str, number: int) -> str:
+    return f"{PROBE_WORDS} {token} {number}"
+
+
+def owner_token(organization: str) -> str | None:
+    found = _OWNER.match(organization)
+    return found[1] if found else None
+
+
+def group_token(name: str) -> str | None:
+    found = _GROUP.match(name)
+    return found[1] if found else None
 
 
 def marker_line(day: date) -> str:

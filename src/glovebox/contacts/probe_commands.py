@@ -13,11 +13,11 @@ from dataclasses import replace
 from glovebox.contacts.guard import ContainerRecord, GuardRefused
 from glovebox.contacts.probe import (
     DATE_KEYS,
-    GROUP_PREFIX,
     MARKER_KEYS,
     MERGE_PERSON,
     Run,
     Writer,
+    find_owned,
     probe_atomic,
     probe_date,
     probe_group,
@@ -247,32 +247,36 @@ def cmd_merge_check(
 def cmd_cleanup(
     backend: Backend, report: Report, args: argparse.Namespace, context: Context
 ) -> int:
-    """Remove the cards that carry the marker and the groups `Glovebox probe N` from the test
-    container: what merge-setup left behind."""
+    """Remove from the test container what an earlier run of the probe left behind, and only what
+    it can prove is the probe's (`find_owned`): never a card that only carries the shared marker,
+    never a group that only has a probe-like name. Those are counted and left."""
     writer = Writer(backend, args.container)
     if _verify(report, writer) is None:
         return 1
     cards, _ = _marker_read(lambda keys: list(writer.raw_cards(keys)))
-    marked = [card.identifier for card in cards if date_markers(card) or note_markers(card.note)]
-    groups = [
-        group.identifier
-        for group in backend.groups(args.container)
-        if group.name.startswith(GROUP_PREFIX)
-    ]
-    report.line("cleanup_cards", len(marked))
-    report.line("cleanup_groups", len(groups))
-    if not (marked or groups):
+    owned = find_owned(cards, backend.groups(args.container), load_cast(context.cast))
+    report.line("cleanup_cards", len(owned.cards))
+    report.line("cleanup_groups", len(owned.groups))
+    report.line("cleanup_skipped_cards", owned.skipped_cards)
+    report.line("cleanup_skipped_groups", owned.skipped_groups)
+    marked_not_ours = sum(
+        1
+        for card in cards
+        if card.identifier not in owned.cards and (date_markers(card) or note_markers(card.note))
+    )
+    report.line("cleanup_marked_not_ours", marked_not_ours)
+    if not (owned.cards or owned.groups):
         return 0
     if not _confirmed(
         report,
         context,
-        f"remove {len(marked)} marked cards and {len(groups)} probe groups"
+        f"remove {len(owned.cards)} cards and {len(owned.groups)} groups that the probe made"
         " from the test container? [y/N] ",
     ):
         return 1
     operations: list[Operation] = [
-        *(DeleteGroup(identifier) for identifier in groups),
-        *(DeleteCard(identifier) for identifier in marked),
+        *(DeleteGroup(identifier) for identifier in owned.groups),
+        *(DeleteCard(identifier) for identifier in owned.cards),
     ]
     outcome = writer.save(operations)
     report.line("cleanup_save", outcome.ok)
@@ -303,7 +307,10 @@ def build_parser() -> argparse.ArgumentParser:
         ("run", "the automatic probes in the test container; removes what it makes"),
         ("merge-setup", "add two fictional cards to merge by hand in Contacts"),
         ("merge-check", "after the merge: does the marker survive, and how is it read"),
-        ("cleanup", "remove the marked cards and the probe groups from the test container"),
+        (
+            "cleanup",
+            "remove the cards and groups the probe can prove it made from the test container",
+        ),
     ):
         command = commands.add_parser(name, help=text)
         command.add_argument("--container", required=True, help="identifier from `read --ids`")

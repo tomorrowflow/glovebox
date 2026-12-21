@@ -38,6 +38,7 @@ class StoredCard:
     family: str
     note: str = ""
     dates: tuple[DateField, ...] = ()
+    organization: str = ""
     link: str | None = None  # cards with the same link are one unified card
 
 
@@ -94,10 +95,26 @@ class FakeBackend:
     def add_container(self, identifier: str, kind: str, *, default: bool = False) -> None:
         self.containers_by_id[identifier] = StoredContainer(identifier, kind, default)
 
-    def seed(self, container: str, given: str, family: str, note: str = "") -> str:
+    def seed(
+        self,
+        container: str,
+        given: str,
+        family: str,
+        note: str = "",
+        *,
+        dates: tuple[DateField, ...] = (),
+        organization: str = "",
+    ) -> str:
         identifier = self._next("seed")
         self.containers_by_id[container].cards[identifier] = StoredCard(
-            identifier, given, family, note
+            identifier, given, family, note, dates, organization
+        )
+        return identifier
+
+    def seed_group(self, container: str, name: str, members: Sequence[str] = ()) -> str:
+        identifier = self._next("seedgroup")
+        self.containers_by_id[container].groups[identifier] = StoredGroup(
+            identifier, name, set(members)
         )
         return identifier
 
@@ -171,7 +188,7 @@ class FakeBackend:
 
     def groups(self, container: str) -> Sequence[GroupRecord]:
         return [
-            GroupRecord(g.identifier, g.name, len(g.members))
+            GroupRecord(g.identifier, g.name, tuple(sorted(g.members)))
             for g in self.containers_by_id[container].groups.values()
         ]
 
@@ -206,7 +223,14 @@ class FakeBackend:
                     dates = tuple(replace(d, label="other") for d in dates)
                 note = "" if self.note_policy == "dropped" else (operation.note or "")
                 cards.append(
-                    StoredCard(self._next("card"), operation.given, operation.family, note, dates)
+                    StoredCard(
+                        self._next("card"),
+                        operation.given,
+                        operation.family,
+                        note,
+                        dates,
+                        operation.organization or "",
+                    )
                 )
             elif isinstance(operation, AddGroup):
                 groups.append(StoredGroup(self._next("group"), operation.name))
@@ -252,4 +276,5 @@ class FakeBackend:
             card.family,
             card.note if keys.note else None,
             card.dates if keys.dates else (),
+            card.organization,
         )

@@ -20,15 +20,23 @@ from glovebox.contacts.guard import MAX_TEST_CARDS, GuardRefused
 from glovebox.contacts.probe import Writer
 from glovebox.contacts.probe_commands import main
 from glovebox.contacts.probe_model import (
+    MARKER_WORDS,
+    AddCard,
+    AddGroup,
     Context,
+    DateField,
     DeleteCard,
     Failure,
     FrameworkUnavailable,
     Report,
+    group_name,
+    group_token,
     is_marker_line,
     load_cast,
     marker_line,
     note_markers,
+    owner_name,
+    owner_token,
 )
 from tests.contacts_fake import FakeBackend
 
@@ -595,6 +603,111 @@ def test_cleanup_removes_marked_cards_and_probe_groups_and_nothing_else() -> Non
     assert (result.lines["cleanup_cards"], result.lines["cleanup_groups"]) == ("2", "0")
     assert result.lines["cards_after"] == "1"
     assert backend.card_count(CLOUD) == 120
+
+
+SHARED_MARKER = marker_line(TODAY)
+MARKER_DATE = DateField(MARKER_WORDS, TODAY.year, TODAY.month, TODAY.day)
+
+
+def seed_unrelated_records(backend: FakeBackend) -> dict[str, str]:
+    """Records that were in the container before any probe run and that look like the probe's:
+    cards with the shared marker, a card with a probe-like organization and the wrong name,
+    groups named like the probe's. None of them is proven to be the probe's."""
+    alice, bob = PEOPLE[0], PEOPLE[1]
+    ids = {
+        "marked_note": backend.seed(TEST, *alice, SHARED_MARKER),
+        "marked_date": backend.seed(TEST, *bob, dates=(MARKER_DATE,)),
+        "stranger_with_org": backend.seed(
+            TEST, "Someone", "Else", organization=owner_name("cafebabe")
+        ),
+        "loose_org": backend.seed(TEST, *PEOPLE[2], organization="Glovebox probe"),
+    }
+    ids["old_group"] = backend.seed_group(TEST, "Glovebox probe 1", [ids["marked_note"]])
+    ids["token_group_unowned_member"] = backend.seed_group(
+        TEST, group_name("deadbeef", 1), [ids["marked_note"]]
+    )
+    ids["empty_other_group"] = backend.seed_group(TEST, "Glovebox probe deadbeef", [])
+    return ids
+
+
+def remaining(backend: FakeBackend) -> set[str]:
+    container = backend.containers_by_id[TEST]
+    return set(container.cards) | set(container.groups)
+
+
+def test_cleanup_after_a_restart_removes_only_what_it_can_prove_the_probe_made() -> None:
+    backend = world()
+    unrelated = seed_unrelated_records(backend)
+    merge_setup(backend)
+
+    result = probe(backend, "cleanup", "--container", TEST)
+
+    assert result.status == 0
+    assert (result.lines["cleanup_cards"], result.lines["cleanup_groups"]) == ("2", "0")
+    assert result.lines["cleanup_skipped_cards"] == "1"
+    assert result.lines["cleanup_skipped_groups"] == "1"
+    assert result.lines["cleanup_marked_not_ours"] == "2"
+    assert remaining(backend) == set(unrelated.values())
+    assert_only_fixed_text(result)
+
+
+def test_cleanup_removes_a_group_and_cards_of_an_earlier_run_but_not_a_group_with_a_stranger() -> (
+    None
+):
+    backend = world()
+    unrelated = seed_unrelated_records(backend)
+    token = "0badf00d"
+    ours = [
+        backend.seed(TEST, *PEOPLE[2], organization=owner_name(token)),
+        backend.seed(TEST, *PEOPLE[3], organization=owner_name(token)),
+    ]
+    backend.seed_group(TEST, group_name(token, 3), ours)
+    mixed = backend.seed_group(TEST, group_name(token, 4), [ours[0], unrelated["marked_date"]])
+
+    result = probe(backend, "cleanup", "--container", TEST)
+
+    assert (result.lines["cleanup_cards"], result.lines["cleanup_groups"]) == ("2", "1")
+    assert result.lines["cleanup_skipped_groups"] == "2"
+    left = remaining(backend)
+    assert left == {*unrelated.values(), mixed}
+
+
+def test_a_run_removes_only_its_own_artifacts_beside_lookalikes() -> None:
+    backend = world()
+    unrelated = seed_unrelated_records(backend)
+    other_run = backend.seed(TEST, *PEOPLE[2], organization=owner_name("0badf00d"))
+    before = remaining(backend)
+    assert other_run in before
+
+    result = run(backend)
+
+    assert result.status == 0
+    assert remaining(backend) == before
+    assert set(unrelated.values()) <= remaining(backend)
+    assert result.lines["cards_after"] == result.lines["cards_before"]
+
+
+def test_every_card_and_group_a_run_makes_carries_one_proof_of_ownership() -> None:
+    backend = world()
+
+    run(backend)
+
+    cards = [
+        operation
+        for save in backend.saves
+        for operation in save.operations
+        if isinstance(operation, AddCard)
+    ]
+    groups = [
+        operation
+        for save in backend.saves
+        for operation in save.operations
+        if isinstance(operation, AddGroup)
+    ]
+    tokens = {owner_token(card.organization or "") for card in cards}
+    tokens |= {group_token(group.name) for group in groups}
+    assert len(tokens) == 1
+    assert None not in tokens
 
 
 def test_cleanup_declined_removes_nothing_and_with_nothing_to_remove_asks_nothing() -> None:

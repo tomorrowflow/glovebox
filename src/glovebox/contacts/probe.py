@@ -10,6 +10,7 @@ Writes go to one container the operator names, and only after `check_test_contai
 fresh listing before every save; every save names that container, never the framework's default.
 """
 
+import secrets
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -27,15 +28,18 @@ from glovebox.contacts.probe_model import (
     DateField,
     DeleteCard,
     DeleteGroup,
+    GroupRecord,
     Operation,
     Person,
     Report,
     SaveOutcome,
     SaveRequest,
+    group_name,
+    group_token,
     marker_line,
+    owner_name,
+    owner_token,
 )
-
-GROUP_PREFIX = "Glovebox probe"
 
 # Which person of the fictional cast (fixtures/cast.json) each step uses.
 NOTE_PERSON = 0
@@ -83,14 +87,61 @@ class Saved:
     groups: list[str]
 
 
+@dataclass(frozen=True)
+class Artifacts:
+    """What the probe can prove it made. A card or group that only looks like one is `skipped`."""
+
+    cards: list[str]
+    groups: list[str]
+    skipped_cards: int
+    skipped_groups: int
+
+
+def find_owned(
+    cards: Sequence[CardRecord],
+    groups: Sequence[GroupRecord],
+    cast: Sequence[Person],
+    token: str | None = None,
+) -> Artifacts:
+    """The probe's own cards and groups, by positive proof of ownership.
+
+    A card is the probe's if its organization name is the probe's owner name (a run's random
+    token) and it is named like the cast; a group is, if its name is the probe's group name and
+    every member is a card of the probe. The shared marker `added by Glovebox` and a group name
+    that only starts like the probe's are no proof: anyone can write them, so a card or group
+    that has them and not the proof is left alone. With `token`, only that run's.
+    """
+    names = {(person.given, person.family) for person in cast}
+    owned: set[str] = set()
+    skipped_cards = 0
+    for card in cards:
+        found = owner_token(card.organization)
+        if found is None or (token is not None and found != token):
+            continue
+        if (card.given, card.family) in names:
+            owned.add(card.identifier)
+        else:
+            skipped_cards += 1
+    owned_groups: list[str] = []
+    skipped_groups = 0
+    for group in groups:
+        found = group_token(group.name)
+        if found is None or (token is not None and found != token):
+            continue
+        if set(group.member_ids) <= owned:
+            owned_groups.append(group.identifier)
+        else:
+            skipped_groups += 1
+    return Artifacts(sorted(owned), owned_groups, skipped_cards, skipped_groups)
+
+
 @dataclass
 class Run:
     writer: Writer
     report: Report
     today: date
     cast: list[Person]
-    created_cards: list[str] = field(default_factory=list)
-    created_groups: list[str] = field(default_factory=list)
+    token: str = field(default_factory=lambda: secrets.token_hex(4))
 
     def __post_init__(self) -> None:
         if len(self.cast) < CAST_NEEDED:
@@ -104,26 +155,25 @@ class Run:
     def container(self) -> str:
         return self.writer.container
 
+    def group_name(self, number: int) -> str:
+        return group_name(self.token, number)
+
     def save(self, operations: Sequence[Operation]) -> Saved:
         """Save, and note what appeared in the container, so that a half-made save is found too.
-        A card counts as made by the probe only if it is named like the cast."""
+        What appeared counts as the probe's only with proof of ownership (`find_owned`)."""
         cards = {card.identifier for card in self.writer.raw_cards()}
         groups = {group.identifier for group in self.backend.groups(self.container)}
         outcome = self.writer.save(operations)
-        cast = {(person.given, person.family) for person in self.cast}
-        new_cards = [
-            card.identifier
-            for card in self.writer.raw_cards()
-            if card.identifier not in cards and (card.given, card.family) in cast
-        ]
-        new_groups = [
-            group.identifier
-            for group in self.backend.groups(self.container)
-            if group.identifier not in groups and group.name.startswith(GROUP_PREFIX)
-        ]
-        self.created_cards.extend(new_cards)
-        self.created_groups.extend(new_groups)
+        mine = self.mine()
+        new_cards = [i for i in mine.cards if i not in cards]
+        new_groups = [i for i in mine.groups if i not in groups]
         return Saved(outcome, new_cards, new_groups)
+
+    def mine(self) -> Artifacts:
+        """What this run made and the container still holds, by proof of ownership."""
+        return find_owned(
+            self.writer.raw_cards(), self.backend.groups(self.container), self.cast, self.token
+        )
 
     def card(
         self,
@@ -135,7 +185,9 @@ class Run:
         email: str | None = None,
     ) -> AddCard:
         person = self.cast[index]
-        return AddCard(person.given, person.family, note, dates, phone, email)
+        return AddCard(
+            person.given, person.family, note, dates, phone, email, owner_name(self.token)
+        )
 
     def person_cards(self, *, unified: bool, keys: CardKeys) -> list[CardRecord]:
         person = self.cast[MERGE_PERSON]
@@ -145,21 +197,12 @@ class Run:
         ]
 
     def remove_created(self) -> None:
-        """Remove what this run made, by identifier, and only what is still there."""
+        """Remove what this run made and can still prove it made, and nothing else."""
         try:
-            cards = {card.identifier for card in self.writer.raw_cards()}
-            groups = {group.identifier for group in self.backend.groups(self.container)}
+            mine = self.mine()
             operations: list[Operation] = [
-                *(
-                    DeleteGroup(identifier)
-                    for identifier in self.created_groups
-                    if identifier in groups
-                ),
-                *(
-                    DeleteCard(identifier)
-                    for identifier in self.created_cards
-                    if identifier in cards
-                ),
+                *(DeleteGroup(identifier) for identifier in mine.groups),
+                *(DeleteCard(identifier) for identifier in mine.cards),
             ]
             if operations:
                 self.report.line("cleanup_save", self.writer.save(operations).ok)
@@ -280,7 +323,7 @@ def probe_atomic(run: Run) -> None:
     for index, (name, bad_part) in enumerate(_INJECTIONS, start=1):
         before_cards = len(run.writer.raw_cards())
         before_groups = len(run.backend.groups(run.container))
-        saved = _two_cards_in_a_group(run, f"{GROUP_PREFIX} {index}", bad_part)
+        saved = _two_cards_in_a_group(run, run.group_name(index), bad_part)
         prefix = f"atomic_{name}"
         cards_left = len(run.writer.raw_cards()) - before_cards
         groups_left = len(run.backend.groups(run.container)) - before_groups
@@ -325,7 +368,7 @@ def probe_reading(run: Run, cards: Sequence[str]) -> None:
 def probe_group(run: Run) -> None:
     """One save with cards and memberships, how they read, and what deleting the group does."""
     report, container = run.report, run.container
-    saved = _two_cards_in_a_group(run, f"{GROUP_PREFIX} 3")
+    saved = _two_cards_in_a_group(run, run.group_name(3))
     report.line("membership_save", saved.outcome.ok)
     if not saved.outcome.ok:
         report.failure("membership_save", saved.outcome.failure)
