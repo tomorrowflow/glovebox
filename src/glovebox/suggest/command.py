@@ -111,7 +111,7 @@ def run(
     if more > MAX_MORE:
         print(f"--more is capped at {MAX_MORE}", file=out)
         more = MAX_MORE
-    cards = _cards_of(book or VCardBook(contacts))
+    cards = _cards_of(VCardBook(contacts) if book is None else book)
     labels = _existing_labels(config.gate_db)
     window = timedelta(days=365 * config.window_years)
     people, skipped = people_of(cards, code)
