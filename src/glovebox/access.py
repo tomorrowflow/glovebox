@@ -229,9 +229,8 @@ class Access:
         """Take a contact's label away; True if it had one."""
         identity = _checked_contact(contact)
         with db.transaction(self._path) as database:
-            removed = database.execute("delete from contact_labels where identity = ?", (identity,))
-            database.execute("delete from contact_ties where identity = ?", (identity,))
-        return removed.rowcount > 0
+            removed = _delete_label(database, identity)
+        return removed > 0
 
     def contact_labels(self) -> list[tuple[str, str]]:
         """Every labeled contact, as its canonical identity and its label, by identity."""
@@ -591,10 +590,17 @@ def _label_of(database: sqlite3.Connection, identity: str) -> str | None:
     return None if row is None else str(row[0])
 
 
+def _delete_label(database: sqlite3.Connection, identity: str) -> int:
+    """Take a contact's label away, and with it the ties of that identity. Returns how many
+    labels went."""
+    removed = database.execute("delete from contact_labels where identity = ?", (identity,))
+    database.execute("delete from contact_ties where identity = ?", (identity,))
+    return removed.rowcount
+
+
 def _write_change(database: sqlite3.Connection, key: bytes, change: LabelChange) -> None:
     if change.label is None:
-        database.execute("delete from contact_labels where identity = ?", (change.contact,))
-        database.execute("delete from contact_ties where identity = ?", (change.contact,))
+        _delete_label(database, change.contact)
     else:
         database.execute(
             "insert into contact_labels (identity, digest, label, origin) values (?, ?, ?, ?)"

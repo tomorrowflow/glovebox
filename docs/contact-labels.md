@@ -12,7 +12,7 @@ glovebox label list --origins                                   # each label's o
 glovebox account label NAME "Work mail"                          # an account (--clear removes it)
 ```
 
-Each label has an **origin** (GLB-3.03): `contacts` for a label a confirmed reconciliation wrote from a card, `gate` for every other one (`label add`, an import, and every label from before origins existed). `label list --origins` prints it as a third column and ends with `last reconciled: never` or the time and the counts of the last confirmed reconciliation. Nothing writes `contacts` yet: the reconciliation that does is planned (see the note above). Neither the origin nor the ties that a reconciliation records is served to an agent.
+Each label has an **origin** (GLB-3.03): `contacts` for a label a confirmed reconciliation wrote from a card, `gate` for every other one (`label add`, an import, and every label from before origins existed). `label list --origins` prints it as a third column and ends with `last reconciled: never` or the time and the counts of the last confirmed reconciliation. Nothing writes `contacts` yet: the reconciliation that does is ticket 4 of [the Contacts spec](prd/contacts-source-of-truth.md), and `Access.apply_reconciliation` is the write it will use. Neither the origin nor the ties that a reconciliation records is served to an agent.
 
 ## How an agent finds a contact by its label
 
