@@ -198,9 +198,9 @@ def mailbox(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Mailbox]
         yield Mailbox(request.param, tmp_path, gate_db(tmp_path), stack, request)
 
 
-def lines_of(output: str, tag: str = "u") -> list[str]:
-    """The lines that open an entry of a section, such as ` u1  imap pat@sender.test`."""
-    return [line for line in output.splitlines() if re.match(rf" {tag}\d+  ", line)]
+def lines_of(output: str) -> list[str]:
+    """The lines that open a candidate of "not on a card", such as ` u1  imap pat@sender.test`."""
+    return [line for line in output.splitlines() if re.match(r" u\d+  ", line)]
 
 
 def test_a_sender_on_no_card_is_listed_by_its_address_and_the_servers_dates(
