@@ -8,7 +8,8 @@ address.
 """
 
 import re
-from dataclasses import dataclass
+
+from glovebox.contacts.card import Card
 
 READ_VERSIONS = ("3.0", "4.0")
 WRONG_VERSION = "the vCard version is not 3.0 or 4.0"
@@ -17,14 +18,6 @@ LINE_BREAK = re.compile(r"\r\n|\n|\r")
 ESCAPE = re.compile(r"\\(.)", re.DOTALL)
 # One component of a structured value (`N`): up to the next `;` that is not escaped.
 COMPONENT = re.compile(r"((?:\\.|[^\\;])*)(?:;|$)", re.DOTALL)
-
-
-@dataclass(frozen=True)
-class Card:
-    name: str | None = None
-    emails: tuple[str, ...] = ()
-    numbers: tuple[str, ...] = ()
-    problem: str | None = None  # why the card was not read; nothing else is set then
 
 
 def parse_cards(text: str) -> list[Card]:
@@ -80,24 +73,28 @@ def _card(properties: list[tuple[str, str]]) -> Card:
 
     if (values("VERSION") or [""])[0].strip() not in READ_VERSIONS:
         return Card(problem=WRONG_VERSION)
+    given, family = _names(values("FN"), values("N"))
     return Card(
-        name=_name(values("FN"), values("N")),
+        given_name=given,
+        family_name=family,
         emails=tuple(_unescaped(value) for value in values("EMAIL")),
         numbers=tuple(_unescaped(value) for value in values("TEL")),
     )
 
 
-def _name(formatted: list[str], structured: list[str]) -> str | None:
-    """The first formatted name that is not blank, else the given name and the family name of
-    `N` as given. The text is kept as decoded, spaces and all: whether it is a valid label is
-    for the label rule to say, and a name that fails it is skipped, never rewritten here."""
+def _names(formatted: list[str], structured: list[str]) -> tuple[str, str]:
+    """The given and the family name of a card. The first formatted name (`FN`) that is not
+    blank is the one name the file gives, so it is carried whole as the given name; failing
+    that, the given and the family name of `N` as given. The text is kept as decoded, spaces
+    and all: whether it is a valid label is for the label rule to say, and a name that fails it
+    is skipped, never rewritten here."""
     for value in formatted:
         if (name := _unescaped(value)).strip():
-            return name
+            return name, ""
     if not structured:
-        return None
+        return "", ""
     family, given, *_ = [*COMPONENT.findall(structured[0]), "", ""]
-    return " ".join(part for part in (_unescaped(given), _unescaped(family)) if part) or None
+    return _unescaped(given), _unescaped(family)
 
 
 def _unescaped(value: str) -> str:
