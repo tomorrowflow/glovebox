@@ -3,11 +3,10 @@
 Every test runs against both mail sources, the `imap` fake server of `tests/suggest_imap.py` and
 the Microsoft stand-in of `tests/o365.py`, through one `Mailbox` that puts the same synthetic mail
 into either. The command is run in this process, on a terminal or not. Every name and address is
-fictional; subjects, bodies, display names and a `Date` header carry sentinels. A display name is
-in the provider's answer by construction (it comes inside the address field of both sources), so
-the sentinels prove non-use, not non-receipt: they must reach neither the plan, nor a search, nor
-the gate's database, and the two parse tests below show a name in the input being discarded. The
-clock is the pinned `tests.conftest.NOW`.
+fictional; subjects, bodies, display names (of senders and of recipients) and a `Date` header
+carry sentinels. A display name is in the provider's answer by construction, inside the address
+field of both sources, so the sentinels prove non-use, not non-receipt: they must reach neither
+the plan, nor a search, nor the gate's database. The clock is the pinned `tests.conftest.NOW`.
 """
 
 import io
@@ -20,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from glovebox.suggest import command, imap, o365
+from glovebox.suggest import command
 from tests.conftest import operator
 from tests.suggest_fixtures import (
     NOW_AT,
@@ -48,7 +47,8 @@ ELLA = "ella@example.test"
 PAT = "pat@sender.test"
 QUIN = "quin@sender.test"
 RITA = "rita@sender.test"
-NAME = "SNAME-5821"  # a display name, which both sources send inside the address field
+NAME = "SNAME-5821"  # a sender's display name, which both sources send inside the address field
+RECIPIENT_NAME = "RECIPIENT-NAME-5821"  # a recipient's, as `tests/test_suggest_o365.py` sends it
 SUBJECT = "SUBJ-5821"
 BODY = "BODY-5821"
 OLD_DATE = "Mon, 01 Jan 1990 00:00:00 +0000"
@@ -108,7 +108,9 @@ class Mailbox:
     def _serve(self) -> Path:
         if self.kind == "imap":
             sent = [
-                _decoyed(message(uid, at_age(age), to=to))
+                _decoyed(
+                    message(uid, at_age(age), to=[f'"{RECIPIENT_NAME}" <{who}>' for who in to])
+                )
                 for uid, (age, to) in enumerate(self.written, start=1)
             ]
             inbox = [
@@ -277,14 +279,6 @@ def test_an_address_on_a_card_keeps_its_person_and_a_label_or_a_skipped_card_dec
     assert mailbox.labels() == before  # a dry run writes nothing, and no label is touched
 
 
-def test_a_display_name_in_an_address_field_is_discarded_by_both_sources() -> None:
-    header = f'From: "{NAME}" <{PAT.upper()}>, "{NAME} Two" <{QUIN}>\r\n\r\n'.encode()
-
-    assert imap._addresses(header, ("From",)) == (PAT, QUIN)
-    assert o365._addresses_of({"emailAddress": {"name": NAME, "address": PAT}}) == [PAT]
-    assert o365._addresses_of([{"emailAddress": {"name": NAME}}]) == []  # an address-less entry
-
-
 def test_only_the_address_and_the_servers_date_are_asked_for_and_used(mailbox: Mailbox) -> None:
     mailbox.exchange(PAT, wrote=(1, 2, 3), heard=(4,))
 
@@ -296,7 +290,7 @@ def test_only_the_address_and_the_servers_date_are_asked_for_and_used(mailbox: M
     assert ": 4 events dated 2026-01-06 to 2026-01-09," in output  # the server's dates
     assert "last 2026-01-09" in output  # never the `Date` the sender wrote
     stored = "\n".join(mailbox.labels())
-    for sentinel in (NAME, SUBJECT, BODY, BODY_SENTINEL, "1990"):
+    for sentinel in (NAME, RECIPIENT_NAME, SUBJECT, BODY, BODY_SENTINEL, "1990"):
         assert sentinel not in output
         assert sentinel not in stored
     assert [line for line in mailbox.labels() if PAT in line] == [f"{PAT}\tPat Doe"]
