@@ -284,14 +284,17 @@ class Access:
         reconciled: Reconciled,
     ) -> None:
         """Write a confirmed reconciliation: every line of `changes`, the `ties` (each a
-        messenger-only identity and the card identity it was found beside) and the time and
-        counts of `reconciled`, in one transaction, or nothing at all.
+        messenger-only identity, the card identity it was found beside and the label that
+        identity has when the plan is done) and the time and counts of `reconciled`, in one
+        transaction, or nothing at all.
 
         Each line is checked inside the transaction against the label its contact has by then;
         one that differs from `expected`, whoever wrote it, refuses the whole write with
         `LabelsChanged`. So is a tie whose identity, once the lines are applied, has another
-        label than the one the plan saw (or none), a tie-only plan included. A contact whose
-        label goes loses its ties.
+        label than the tie's (or none), a tie-only plan included: for an identity no line
+        touches that is the label the plan saw. A line that takes the label of a tied identity
+        away contradicts its tie and is refused the same way. A contact whose label goes loses
+        its ties.
         """
         checked = _checked_changes(changes)
         checked_ties = _checked_ties(ties)

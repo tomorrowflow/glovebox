@@ -289,34 +289,71 @@ def test_a_tie_written_twice_is_one_tie(gate_db: Path) -> None:
     assert access.contact_ties() == [(BOB_LID, BOB), (BOB_LID, CARA)]
 
 
-def stale_tie_world(gate_db: Path) -> Access:
-    """A gate where the plan saw BOB_LID as "Bob Sample" and made a tie-only plan for it."""
+def bob_lid_labeled_gate(gate_db: Path) -> Access:
+    """A gate where BOB_LID has the label "Bob Sample", as a plan of ties saw it."""
     access = Access(gate_db)
     access.set_contact_labels([(BOB_LID, "Bob Sample")])
     return access
 
 
-@pytest.mark.parametrize("meanwhile", ["relabeled", "removed"])
+def reconcile_while_another_command_holds_the_lock(
+    gate_db: Path,
+    access: Access,
+    changes: list[LabelChange],
+    ties: list[LabelTie],
+    identity: str,
+    new_label: str,
+) -> BaseException | None:
+    """Start the write while another command holds the write lock, let that command relabel
+    `identity` and commit, and return what the write raised (None if it went through)."""
+    outcome: list[BaseException | None] = []
+
+    def reconcile() -> None:
+        try:
+            access.apply_reconciliation(changes, ties, reconciled())
+            outcome.append(None)
+        except BaseException as error:
+            outcome.append(error)
+
+    with db.transaction(gate_db) as database:
+        writer = threading.Thread(target=reconcile)
+        writer.start()
+        time.sleep(0.3)  # the writer is waiting for the lock, or about to
+        database.execute(
+            "update contact_labels set label = ? where identity = ?", (new_label, identity)
+        )
+    writer.join(timeout=30)
+
+    assert not writer.is_alive()
+    assert len(outcome) == 1
+    return outcome[0]
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "left"),
+    [
+        (("label", "add", "--contact", BOB_LID, "--label", "Robert"), {BOB_LID: "Robert"}),
+        (("label", "remove", "--contact", BOB_LID), {}),
+    ],
+    ids=["relabeled", "removed"],
+)
 def test_a_tie_only_plan_does_not_commit_against_a_label_that_changed_after_planning(
-    gate_db: Path, meanwhile: str
+    gate_db: Path, meanwhile: tuple[str, ...], left: dict[str, str]
 ) -> None:
-    access = stale_tie_world(gate_db)
+    access = bob_lid_labeled_gate(gate_db)
     plan = [LabelTie(BOB_LID, BOB, "Bob Sample")]
 
-    if meanwhile == "relabeled":
-        operator(gate_db, "label", "add", "--contact", BOB_LID, "--label", "Robert")
-    else:
-        operator(gate_db, "label", "remove", "--contact", BOB_LID)
+    operator(gate_db, *meanwhile)
     with pytest.raises(LabelsChanged):
         access.apply_reconciliation([], plan, reconciled())
 
     assert access.contact_ties() == []
-    assert labels(gate_db) == ({BOB_LID: "Robert"} if meanwhile == "relabeled" else {})
+    assert labels(gate_db) == left
     assert access.last_reconciliation() is None
 
 
 def test_a_tie_only_plan_that_still_holds_is_written(gate_db: Path) -> None:
-    access = stale_tie_world(gate_db)
+    access = bob_lid_labeled_gate(gate_db)
 
     access.apply_reconciliation([], [LabelTie(BOB_LID, BOB, "Bob Sample")], reconciled())
 
@@ -327,32 +364,19 @@ def test_a_tie_only_plan_that_still_holds_is_written(gate_db: Path) -> None:
 def test_a_tie_only_plan_waiting_for_the_lock_sees_the_label_that_landed_first(
     gate_db: Path,
 ) -> None:
-    access = stale_tie_world(gate_db)
-    outcome: list[BaseException | None] = []
+    access = bob_lid_labeled_gate(gate_db)
 
-    def reconcile() -> None:
-        try:
-            access.apply_reconciliation([], [LabelTie(BOB_LID, BOB, "Bob Sample")], reconciled())
-            outcome.append(None)
-        except BaseException as error:
-            outcome.append(error)
+    outcome = reconcile_while_another_command_holds_the_lock(
+        gate_db, access, [], [LabelTie(BOB_LID, BOB, "Bob Sample")], BOB_LID, "Robert"
+    )
 
-    with db.transaction(gate_db) as database:  # a `label add` holds the write lock
-        writer = threading.Thread(target=reconcile)
-        writer.start()
-        time.sleep(0.3)
-        database.execute(
-            "update contact_labels set label = 'Robert' where identity = ?", (BOB_LID,)
-        )
-    writer.join(timeout=30)
-
-    assert len(outcome) == 1 and isinstance(outcome[0], LabelsChanged)
+    assert isinstance(outcome, LabelsChanged)
     assert access.contact_ties() == []
     assert access.last_reconciliation() is None
 
 
 def test_a_tie_must_carry_the_label_its_identity_ends_with(gate_db: Path) -> None:
-    access = stale_tie_world(gate_db)
+    access = bob_lid_labeled_gate(gate_db)
 
     with pytest.raises(LabelsChanged):
         access.apply_reconciliation(
@@ -509,24 +533,12 @@ def test_a_label_add_that_lands_while_the_write_waits_for_the_lock_refuses_it_wh
         LabelChange(BOB, expected="Bob", label="Bob Sample", origin="contacts"),
         LabelChange(CARA, expected=None, label="Cara", origin="contacts"),
     ]
-    outcome: list[BaseException | None] = []
 
-    def reconcile() -> None:
-        try:
-            access.apply_reconciliation(plan, [], reconciled())
-            outcome.append(None)
-        except BaseException as error:
-            outcome.append(error)
+    outcome = reconcile_while_another_command_holds_the_lock(
+        gate_db, access, plan, [], BOB, "Robert"
+    )
 
-    with db.transaction(gate_db) as database:  # the other command holds the write lock
-        writer = threading.Thread(target=reconcile)
-        writer.start()
-        time.sleep(0.3)  # the writer is waiting for the lock, or about to
-        database.execute("update contact_labels set label = 'Robert' where identity = ?", (BOB,))
-    writer.join(timeout=30)
-
-    assert not writer.is_alive()
-    assert len(outcome) == 1 and isinstance(outcome[0], LabelsChanged)
+    assert isinstance(outcome, LabelsChanged)
     assert labels(gate_db) == {BOB: "Robert"}
     assert access.last_reconciliation() is None
 
