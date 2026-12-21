@@ -13,12 +13,11 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
+from glovebox.contacts.card import Card, card_label
+from glovebox.contacts.identities import card_identities
 from glovebox.formats import is_label
-from glovebox.label_import import E164, address_identity
-from glovebox.labels import normalized_label
-from glovebox.suggest.numbers import card_number_identity
+from glovebox.label_import import E164
 from glovebox.suggest.whatsapp import DIRECT_SUFFIX
-from glovebox.vcard import Card
 
 
 @dataclass(frozen=True)
@@ -67,21 +66,16 @@ def people_of(cards: Sequence[Card], country_code: str | None) -> tuple[list[Per
     people: list[Person] = []
     skipped = 0
     for card in cards:
-        name = normalized_label(card.name or "")
+        name = card_label(card) or ""
         if card.problem is not None or not is_label(name):
             skipped += 1
             continue
-        found: dict[str, Identity] = {}
-        for email in card.emails:
-            identity, _ = address_identity(email)
-            if identity is not None:
-                found.setdefault(identity, Identity(identity, "card"))
-        for number in card.numbers:
-            identity, rewritten = card_number_identity(number, country_code)
-            if identity is not None and (identity not in found or found[identity].kind != "card"):
-                found[identity] = Identity(identity, "rewritten" if rewritten else "card")
+        found = tuple(
+            Identity(identity.value, "rewritten" if identity.rewritten else "card")
+            for identity in card_identities(card, country_code)
+        )
         if found:
-            people.append(Person(name, tuple(found.values())))
+            people.append(Person(name, found))
     return people, skipped
 
 
@@ -91,14 +85,12 @@ def card_names(cards: Sequence[Card], country_code: str | None) -> dict[str, tup
     is no valid label, or the card could not be read with confidence."""
     names: dict[str, list[str]] = {}
     for card in cards:
-        if not card.name:
+        name = card_label(card)
+        if not name:
             continue
-        name = normalized_label(card.name)
-        values = [address_identity(email)[0] for email in card.emails]
-        values += [card_number_identity(number, country_code)[0] for number in card.numbers]
-        for identity in values:
-            if identity is not None and name not in names.setdefault(identity, []):
-                names[identity].append(name)
+        for identity in card_identities(card, country_code):
+            if name not in names.setdefault(identity.value, []):
+                names[identity.value].append(name)
     return {identity: tuple(found) for identity, found in names.items()}
 
 
