@@ -49,7 +49,8 @@ DEFAULT_DECISION_MODEL = "tev1:4b"
 VALIDATION_VERSION = 5
 # Bumped when the prompt or the request sent to a model changes, for the same reason. GLB-2.09
 # changed only the deadline wording of the request that carries a thread's earlier messages, and
-# left it at 6 so that no account's stored classifications are made again for it.
+# left it at 6 so that no account's stored classifications are made again for it; GLB-2.12 did the
+# same with the deadline and proposed-times wording of that request.
 INFERENCE_VERSION = 6
 # The same for the decision model's questions, for the chat model's narrower request after it and
 # for which items that request is made.
