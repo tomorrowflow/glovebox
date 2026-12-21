@@ -75,10 +75,10 @@ DEADLINE_IN_THREAD = f"""\
 deadline, whatever the earlier messages say. If it states none, the deadline of an earlier \
 message counts only when the message to judge is about that deadline itself: it chases what \
 an earlier message asked for by a date, or names that time ("Is it done yet?", "Will that be \
-ready by then?"). A message that only answers, accepts or follows up on an earlier one, and a \
-date or time that an earlier message names for anything else, such as a day proposed for a \
-meeting, is not its deadline. Where the answer would rest on a guess, answer "unknown": an \
-empty deadline is better than a wrong one."""
+ready by then?"). A message that only answers or accepts an earlier one inherits no date from \
+it, and a date or time that an earlier message names for anything else, such as a day \
+proposed for a meeting, is not its deadline. Where the answer would rest on a guess, answer \
+"unknown": an empty deadline is better than a wrong one."""
 URGENCY_DEFINITION = """\
 "high" if it needs attention today or very soon, "normal", "low" if it can wait, or \
 "unknown" if you cannot tell."""

@@ -291,7 +291,7 @@ async def test_a_date_in_unrelated_history_is_not_the_messages_deadline(
 
 
 @pytest.mark.anyio
-async def test_a_deadline_the_message_refers_to_in_an_earlier_one_still_counts(
+async def test_a_chase_of_a_deadline_an_earlier_message_set_still_counts(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
     document = thread_document(
@@ -328,16 +328,21 @@ async def test_the_messages_own_explicit_deadline_decides_whatever_the_history_s
             "dm-dave",
             [OPERATOR, DAVE],
             say(
-                "d1", DAVE, "2026-01-05T11:30:00Z", text="Die Rechnung: 85,00 EUR, fällig bis 12.1."
+                "d1",
+                DAVE,
+                "2026-01-05T11:30:00Z",
+                text="Das Protokoll hatte ich dir am 9.1. geschickt.",
             ),
-            say("d2", DAVE, "2026-01-05T11:45:00Z", text="Bitte bis zum 23. Januar überweisen."),
+            say(
+                "d2", DAVE, "2026-01-05T11:45:00Z", text="Schick mir die Unterschrift bis zum 14.!"
+            ),
         )
     )
 
     async with hybrid_gate(start_gate, tmp_path, document) as models:
-        system, user = models.chat_request("Bitte bis zum 23. Januar überweisen.")
+        system, user = models.chat_request("Schick mir die Unterschrift bis zum 14.!")
 
-    assert "fällig bis 12.1." in user  # the history holds a date, the message its own
+    assert "am 9.1." in user  # the history holds a date, the message its own
     asked = key_line(system, "deadline")
     # The date the message states is its deadline whatever earlier messages say, and only when it
     # states none does the deadline of an earlier one come into question.
@@ -346,7 +351,7 @@ async def test_the_messages_own_explicit_deadline_decides_whatever_the_history_s
 
 
 @pytest.mark.anyio
-async def test_a_short_reply_that_points_back_takes_the_deadline_it_points_to(
+async def test_a_short_reply_about_the_deadline_itself_may_take_the_earlier_one(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
     document = thread_document(
@@ -397,7 +402,7 @@ async def test_a_reply_that_only_answers_an_earlier_message_does_not_inherit_its
     asked = key_line(system, "deadline")
     # Answering or accepting an earlier message is no reference to a deadline, so the day it
     # proposed stays in `proposed_times` and out of `deadline`.
-    assert "only answers, accepts or follows up on an earlier one" in asked
+    assert "only answers or accepts an earlier one inherits no date" in asked
     assert "such as a day proposed for a meeting" in asked
     assert key_line(system, "proposed_times") == PROPOSED_TIMES_IN_THREAD
 
