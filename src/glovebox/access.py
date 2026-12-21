@@ -286,23 +286,12 @@ class Access:
         stamp = _checked_reconciled(reconciled)
         with db.transaction(self._path) as database:
             key = db.meta_key(database, "handle_key")
-            changed = 0
-            for change in checked:
-                row = database.execute(
-                    "select label from contact_labels where identity = ?", (change.contact,)
-                ).fetchone()
-                changed += (None if row is None else row[0]) != change.expected
-            if changed:
+            if any(_label_of(database, change.contact) != change.expected for change in checked):
                 raise LabelsChanged("the labels changed while the plan was open: run again")
             for change in checked:
                 _write_change(database, key, change)
             for identity, card in sorted(checked_ties):
-                if (
-                    database.execute(
-                        "select 1 from contact_labels where identity = ?", (identity,)
-                    ).fetchone()
-                    is None
-                ):
+                if _label_of(database, identity) is None:
                     raise AccessError("a tie is for an identity that has a label")
                 database.execute(
                     "insert or ignore into contact_ties (identity, card_identity) values (?, ?)",
@@ -593,6 +582,13 @@ def _checked_reconciled(reconciled: Reconciled) -> tuple[str, int, int]:
     if reconciled.at.tzinfo is None:
         raise AccessError("the time of a reconciliation has a time zone")
     return (minute(reconciled.at.astimezone(UTC)), *counts)
+
+
+def _label_of(database: sqlite3.Connection, identity: str) -> str | None:
+    row = database.execute(
+        "select label from contact_labels where identity = ?", (identity,)
+    ).fetchone()
+    return None if row is None else str(row[0])
 
 
 def _write_change(database: sqlite3.Connection, key: bytes, change: LabelChange) -> None:

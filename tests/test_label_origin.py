@@ -491,7 +491,7 @@ def test_writes_racing_with_label_adds_leave_each_identity_one_writers_whole_ans
         thread.join(timeout=60)
 
     final = labels(gate_db)
-    typed = {identity for identity in identities[::4]}
+    typed = set(identities[::4])
     if result == [True]:
         # Every line applied; a `label add` that came after it replaced one label and its origin.
         assert set(final.values()) <= {"New", "Typed"}
