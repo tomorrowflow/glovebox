@@ -17,17 +17,20 @@ from typing import Any
 import pytest
 
 from glovebox.contacts.guard import MAX_TEST_CARDS, GuardRefused
-from glovebox.contacts.probe import Writer
+from glovebox.contacts.probe import Writer, find_owned
 from glovebox.contacts.probe_commands import main
 from glovebox.contacts.probe_model import (
     MARKER_WORDS,
     AddCard,
     AddGroup,
+    CardRecord,
     Context,
     DateField,
     DeleteCard,
+    DeleteGroup,
     Failure,
     FrameworkUnavailable,
+    GroupRecord,
     Report,
     group_name,
     group_token,
@@ -263,16 +266,54 @@ def test_the_guard_is_checked_again_before_every_save() -> None:
     assert result.lines["cleanup_save"] == "no"
 
 
-def test_a_delete_of_something_outside_the_container_is_refused() -> None:
+@pytest.mark.parametrize("token", [None, "0badf00d"])
+def test_a_delete_of_something_outside_the_container_is_refused(token: str | None) -> None:
     backend = world()
-    outsider = backend.seed(CLOUD, "Outside", "Card")
+    outsider = backend.seed(CLOUD, "Outside", "Card", organization=owner_name("0badf00d"))
 
     with pytest.raises(GuardRefused) as refused:
-        Writer(backend, TEST).save([DeleteCard(outsider)])
+        Writer(backend, TEST, load_cast(CAST), token).save([DeleteCard(outsider)])
 
-    assert refused.value.reason == "delete_outside_container"
+    assert refused.value.reason == "delete_not_proven_ours"
     assert backend.saves == []
     assert backend.card_count(CLOUD) == 121
+
+
+def test_the_writer_refuses_to_delete_a_marked_card_or_a_same_name_group_in_the_container() -> None:
+    backend = world()
+    unrelated = seed_unrelated_records(backend)
+    writer = Writer(backend, TEST, load_cast(CAST), None)
+
+    for key in ("marked_note", "marked_date", "stranger_with_org", "loose_org"):
+        with pytest.raises(GuardRefused) as refused:
+            writer.save([DeleteCard(unrelated[key])])
+        assert refused.value.reason == "delete_not_proven_ours"
+    for key in ("old_group", "token_group_unowned_member", "empty_other_group"):
+        with pytest.raises(GuardRefused):
+            writer.save([DeleteGroup(unrelated[key])])
+    assert backend.saves == []
+    assert remaining(backend) == set(unrelated.values())
+
+
+def test_a_group_with_the_probes_name_is_owned_only_on_proof() -> None:
+    cast = load_cast(CAST)
+    ours = CardRecord("c1", *PEOPLE[2], organization=owner_name("0badf00d"))
+    other_run = CardRecord("c2", *PEOPLE[3], organization=owner_name("1badf00d"))
+    stranger = CardRecord("c3", *PEOPLE[3])
+    groups = [
+        GroupRecord("empty", group_name("0badf00d", 1)),
+        GroupRecord("proven", group_name("0badf00d", 2), ("c1",)),
+        GroupRecord("other_runs_member", group_name("0badf00d", 3), ("c1", "c2")),
+        GroupRecord("stranger_member", group_name("0badf00d", 4), ("c1", "c3")),
+    ]
+
+    restart = find_owned([ours, other_run, stranger], groups, cast, None)
+    run = find_owned([ours, other_run, stranger], groups, cast, "0badf00d")
+
+    assert restart.groups == ("proven",)
+    assert (restart.cards, restart.skipped_groups) == (("c1", "c2"), 3)
+    assert run.groups == ("empty", "proven")
+    assert run.cards == ("c1",)
 
 
 # -- every write is confirmed
@@ -592,7 +633,22 @@ def test_merge_check_when_the_note_cannot_be_read_still_reports_the_date() -> No
 # -- cleanup
 
 
-def test_cleanup_removes_marked_cards_and_probe_groups_and_nothing_else() -> None:
+def test_cleanup_leaves_a_card_a_merge_gave_another_company_and_counts_its_marker() -> None:
+    backend = world()
+    merge_setup(backend)
+    for card in backend.containers_by_id[TEST].cards.values():
+        card.organization = "Somebody Else Inc"
+
+    result = probe(backend, "cleanup", "--container", TEST)
+
+    assert result.status == 0
+    assert (result.lines["cleanup_cards"], result.lines["cleanup_groups"]) == ("0", "0")
+    assert result.lines["cleanup_marked_not_ours"] == "2"
+    assert backend.card_count(TEST) == 2
+    assert result.prompts == []
+
+
+def test_cleanup_removes_the_cards_of_a_merge_setup_and_nothing_else() -> None:
     backend = world()
     backend.seed(TEST, "Own", "Card")
     merge_setup(backend)

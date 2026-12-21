@@ -7,6 +7,7 @@ Contacts probe", has the whole run.
 """
 
 import argparse
+import secrets
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 
@@ -17,7 +18,6 @@ from glovebox.contacts.probe import (
     MERGE_PERSON,
     Run,
     Writer,
-    find_owned,
     probe_atomic,
     probe_date,
     probe_group,
@@ -33,11 +33,8 @@ from glovebox.contacts.probe_model import (
     CardRecord,
     Context,
     DateField,
-    DeleteCard,
-    DeleteGroup,
     Failure,
     FrameworkUnavailable,
-    Operation,
     Report,
     date_markers,
     load_cast,
@@ -69,11 +66,11 @@ def _start(
     backend: Backend, report: Report, args: argparse.Namespace, context: Context
 ) -> tuple[Run, ContainerRecord] | None:
     """The guard on the named container, and a run over it, or None if the guard refuses."""
-    writer = Writer(backend, args.container)
+    writer = Writer(backend, args.container, load_cast(context.cast), secrets.token_hex(4))
     container = _verify(report, writer)
     if container is None:
         return None
-    return Run(writer, report, context.today, load_cast(context.cast)), container
+    return Run(writer, report, context.today), container
 
 
 def _confirmed(report: Report, context: Context, prompt: str) -> bool:
@@ -250,21 +247,24 @@ def cmd_cleanup(
     """Remove from the test container what an earlier run of the probe left behind, and only what
     it can prove is the probe's (`find_owned`): never a card that only carries the shared marker,
     never a group that only has a probe-like name. Those are counted and left."""
-    writer = Writer(backend, args.container)
+    writer = Writer(backend, args.container, load_cast(context.cast), None)
     if _verify(report, writer) is None:
         return 1
-    cards, _ = _marker_read(lambda keys: list(writer.raw_cards(keys)))
-    owned = find_owned(cards, backend.groups(args.container), load_cast(context.cast))
+    owned = writer.owned()
     report.line("cleanup_cards", len(owned.cards))
     report.line("cleanup_groups", len(owned.groups))
     report.line("cleanup_skipped_cards", owned.skipped_cards)
     report.line("cleanup_skipped_groups", owned.skipped_groups)
-    marked_not_ours = sum(
-        1
-        for card in cards
-        if card.identifier not in owned.cards and (date_markers(card) or note_markers(card.note))
+    cards, _ = _marker_read(lambda keys: list(writer.raw_cards(keys)))
+    ours = set(owned.cards)
+    report.line(
+        "cleanup_marked_not_ours",
+        sum(
+            1
+            for card in cards
+            if card.identifier not in ours and (date_markers(card) or note_markers(card.note))
+        ),
     )
-    report.line("cleanup_marked_not_ours", marked_not_ours)
     if not (owned.cards or owned.groups):
         return 0
     if not _confirmed(
@@ -274,11 +274,7 @@ def cmd_cleanup(
         " from the test container? [y/N] ",
     ):
         return 1
-    operations: list[Operation] = [
-        *(DeleteGroup(identifier) for identifier in owned.groups),
-        *(DeleteCard(identifier) for identifier in owned.cards),
-    ]
-    outcome = writer.save(operations)
+    outcome = writer.save(owned.deletions())
     report.line("cleanup_save", outcome.ok)
     report.line("cards_after", len(writer.raw_cards()))
     return 0 if outcome.ok else 1

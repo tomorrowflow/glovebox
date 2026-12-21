@@ -25,8 +25,8 @@ from glovebox.contacts.guard import ContainerRecord
 MARKER_WORDS = "added by Glovebox"
 PROBE_WORDS = "Glovebox probe"
 
-_OWNER = re.compile(r"Glovebox probe ([0-9a-f]{8})\Z")
-_GROUP = re.compile(r"Glovebox probe ([0-9a-f]{8}) [0-9]+\Z")
+_OWNER = re.compile(rf"{PROBE_WORDS} ([0-9a-f]{{8}})\Z")
+_GROUP = re.compile(rf"{PROBE_WORDS} ([0-9a-f]{{8}}) [0-9]+\Z")
 _MARKER_LINE = re.compile(r"added by Glovebox ([0-9]{4})-([0-9]{2})-([0-9]{2})\Z")
 _WORD = re.compile(r"[a-z][a-z0-9_]*\Z")
 
@@ -72,10 +72,6 @@ class GroupRecord:
     identifier: str
     name: str
     member_ids: tuple[str, ...] = ()
-
-    @property
-    def members(self) -> int:
-        return len(self.member_ids)
 
 
 @dataclass(frozen=True)
