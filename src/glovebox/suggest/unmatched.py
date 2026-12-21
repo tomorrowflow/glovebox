@@ -16,7 +16,7 @@ been received from it, and a likely newsletter or no-reply address is hidden unl
 
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import ClassVar
 
@@ -41,7 +41,7 @@ class Candidate:
     hints: Hints  # the names the messengers hold for it (GLB-2.04), where a terminal asked
     # The rule (`suggest.bulk`) that marks a sender only mail recorded as a likely newsletter or
     # no-reply address; None for any other. Such a sender is listed only under `--include-bulk`.
-    bulk: str | None = None
+    bulk_rule_name: str | None
 
     def matches(self, text: str, country_code: str | None) -> bool:
         """Whether `text` names the candidate: part of one of its identities, of its number, of
@@ -62,10 +62,10 @@ class Unmatched:
     candidates: list[Candidate]  # at least one contact day; the eligible first, best score first
     count: int  # every unmatched messenger identity in the window, with a contact day or not
     # Every address that only mail recorded, that mail was received from, with a contact day or not.
-    mail_count: int = 0
+    mail_count: int
     # The senders that `--include-bulk` would add to `candidates`: with a contact day, and an
     # address that a rule of `suggest.bulk` marks. Empty when the option is on.
-    hidden: list[Candidate] = field(default_factory=list)
+    hidden_bulk: list[Candidate]
 
 
 def find_unmatched(
@@ -130,7 +130,8 @@ def find_unmatched(
             hints_of(name for i in channels for name in held_names.get(i, ())),
             bulk_rule(identities[0]) if mail_only else None,
         )
-        (likely_bulk if candidate.bulk and not include_bulk else candidates).append(candidate)
+        listed = candidates if include_bulk or not candidate.bulk_rule_name else likely_bulk
+        listed.append(candidate)
     candidates.sort(key=lambda c: (not c.standing.eligible, -c.standing.score, c.identities))
     return Unmatched(candidates, len(counted), len(mail_counted), likely_bulk)
 

@@ -180,7 +180,7 @@ def run(
         *_print_section(ON_A_CARD, unproposed, more, find, code, out),
         *_print_section(NOT_ON_A_CARD, found.candidates, more, find, code, out),
     ]
-    if find is not None and (matching := sum(c.matches(find, code) for c in found.hidden)):
+    if find is not None and (matching := sum(c.matches(find, code) for c in found.hidden_bulk)):
         print(
             f'hidden mail senders matching "{shown(find.strip())}": {matching} '
             "(--include-bulk lists them)",
@@ -201,9 +201,10 @@ def _mail_counts(found: Unmatched, include_bulk: bool) -> list[tuple[str, int | 
     and listed with `--include-bulk`. Pages never change them."""
     bulk: tuple[str, int | str]
     if include_bulk:
-        bulk = (BULK_LISTED, sum(1 for candidate in found.candidates if candidate.bulk))
+        listed = sum(1 for candidate in found.candidates if candidate.bulk_rule_name)
+        bulk = (BULK_LISTED, listed)
     else:
-        bulk = (BULK_HIDDEN, f"{len(found.hidden)} (--include-bulk lists them)")
+        bulk = (BULK_HIDDEN, f"{len(found.hidden_bulk)} (--include-bulk lists them)")
     return [("unmatched mail senders", found.mail_count), bulk]
 
 
@@ -424,9 +425,9 @@ def _candidate_lines(
         f"     {key}) {hint.text}  {', '.join(hint.sources)}: {hint.author.value}"
         for key, hint in keyed
     ]
-    if candidate.bulk:
+    if candidate.bulk_rule_name:
         lines.append(
-            f"     likely newsletter or no-reply ({candidate.bulk}): "
+            f"     likely newsletter or no-reply ({candidate.bulk_rule_name}): "
             "listed because of --include-bulk"
         )
     hints = candidate.hints

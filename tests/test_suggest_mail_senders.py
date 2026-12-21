@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -119,11 +120,11 @@ class Mailbox:
             return sidecar_config(self.tmp_path, self.db, source, *self.others)
         stand_in = self.request.getfixturevalue("microsoft")
         stand_in.sent_messages = [
-            sent_message(f"S{number}", age, list(to))
+            _created_long_ago(sent_message(f"S{number}", age, list(to)))
             for number, (age, to) in enumerate(self.written)
         ]
         stand_in.messages = [
-            received_message(f"R{number}", age, who)
+            _created_long_ago(received_message(f"R{number}", age, who))
             for number, (age, who) in enumerate(self.heard_from)
         ]
         login = sign_in(stand_in, self.tmp_path / "o365-sidecar.json")
@@ -172,6 +173,12 @@ def _decoyed(item: Message) -> Message:
     """The message with a subject and a `Date` the server could serve and the sidecar never asks
     for."""
     item.headers = {**item.headers, "Subject": SUBJECT, "Date": OLD_DATE}
+    return item
+
+
+def _created_long_ago(item: dict[str, Any]) -> dict[str, Any]:
+    """The Graph message with another date it could serve and the sidecar never asks for."""
+    item["createdDateTime"] = "1990-01-01T00:00:00Z"
     return item
 
 
@@ -282,6 +289,8 @@ def test_only_the_address_and_the_servers_date_are_asked_for_and_read(mailbox: M
         assert sentinel not in output
         assert sentinel not in stored
     assert [line for line in mailbox.labels() if PAT in line] == [f"{PAT}\tPat Doe"]
+    _, searched = mailbox.run(find=NAME)  # a display name is not searched either
+    assert lines_of(searched) == []
 
 
 def test_likely_bulk_senders_are_hidden_and_the_count_is_apart_from_the_pages(
@@ -343,6 +352,7 @@ def test_an_address_a_messenger_recorded_too_is_no_mail_sender_and_is_never_hidd
     _, output = mailbox.run()
 
     assert [both in line for line in lines_of(output)] == [True]
+    assert "     4 contact days, last 2026-01-09," in output  # three iMessage days and one mail day
     assert "unmatched messenger IDs: 1" in output
     assert "unmatched mail senders: 0" in output
     assert f"{BULK_HIDDEN}: 0" in output
