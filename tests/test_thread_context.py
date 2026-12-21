@@ -281,8 +281,8 @@ async def test_a_date_in_unrelated_history_is_not_the_messages_deadline(
 
     assert "Dienstag, der 27." in user  # the model is shown the history that has a date in it
     asked = key_line(system, "deadline")
-    # Only a deadline the message itself states or refers to counts, and a day an earlier message
-    # names that the message neither states nor refers to is "unknown".
+    # Only a deadline the message itself states or points back to counts, and a day an earlier
+    # message names that the message has no connection to is "unknown".
     assert asked == DEADLINE_IN_THREAD
     assert "the message to judge" in asked
     assert "states or points back" in asked

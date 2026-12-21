@@ -367,7 +367,7 @@ def _is_amount(text: str) -> bool:
     return re.fullmatch(AMOUNT_PATTERN, text) is not None
 
 
-def choose(eval_set: EvalSet, only: str) -> EvalSet:
+def restrict_to(eval_set: EvalSet, only: str) -> EvalSet:
     """The set cut to the messages whose IDs `only` lists, comma-separated, in the set's order.
     An empty list, or an ID the set does not hold, is refused without naming it."""
     wanted = [name.strip() for name in only.split(",")]
@@ -618,7 +618,7 @@ def main() -> int:
     try:
         eval_set = load_set(arguments.set)
         if arguments.only is not None:
-            eval_set = choose(eval_set, arguments.only)
+            eval_set = restrict_to(eval_set, arguments.only)
         config = local_endpoint(arguments.config)
         check_range(eval_set, config.deadline_range)
         if use_earlier:
