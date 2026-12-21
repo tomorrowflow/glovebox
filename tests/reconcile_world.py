@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from glovebox import cli
-from glovebox.access import Access, LabelChange, LabelTie, Reconciled
+from glovebox.access import GATE_ORIGIN, Access, LabelChange, LabelTie, Reconciled
 from glovebox.contacts.card import Card
 from tests.conftest import clean_environment
 from tests.fake_book import FakeBook
@@ -96,11 +96,11 @@ class World:
         """Identity to (label, origin), as the gate holds them."""
         return {i: (label, origin) for i, label, origin in self.access.contact_label_origins()}
 
-    def label(self, identity: str, label: str, origin: str = "gate") -> None:
+    def label(self, identity: str, label: str, origin: str = GATE_ORIGIN) -> None:
         """A label as `label add` writes it (origin `gate`), or, for the origin `contacts`, as a
         confirmed reconciliation left it, so that a test starts from a stated state."""
         self.access.set_contact_label(identity, label)
-        if origin != "gate":
+        if origin != GATE_ORIGIN:
             self.access.apply_reconciliation(
                 [LabelChange(identity, label, label, origin)],
                 [],

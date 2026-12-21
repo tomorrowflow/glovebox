@@ -45,12 +45,20 @@ What the quarantined classifier makes of one message of the operator's own: `com
 _Avoid_: Promise, task, todo (the gate does not know the operator did it)
 
 **Card**:
-One contact of the operator's address book as a `Book` hands it over (`src/glovebox/contacts/card.py`): a plain record of its given, family and organization names, its nickname, its mail addresses and its phone numbers, as the book holds them (a vCard file today; GLB-3.02, `docs/prd/contacts-source-of-truth.md`). Its label is the given and the family name joined by one space, the organization only if both are empty, never the nickname, in Unicode normal form C and never trimmed; a name that fails the label rule skips the card, it is not rewritten. The nickname is for `--find` only.
+One contact of the operator's address book as a `Book` hands it over (`src/glovebox/contacts/card.py`): a plain record of its given, family and organization names, its nickname, its mail addresses and its phone numbers, and whether it carries Glovebox's mark (`marked`, no authority), as the book holds them (a vCard file today; GLB-3.02, `docs/prd/contacts-source-of-truth.md`). Its label is the given and the family name joined by one space, the organization only if both are empty, never the nickname, in Unicode normal form C and never trimmed; a name that fails the label rule skips the card, it is not rewritten. The nickname is for `--find` only.
 _Avoid_: Contact (an identity the gate holds a label for), vCard (one provider of cards)
 
 **Card identity**:
 A phone number or a mail address on a card, in the gate's canonical spelling (`labels.contact_identity`; a number as E.164, in national form only as the default region dials it, for joining, and then marked as a guess). The only kinds of identity a card can hold; it is the key a label or a message source is joined by, never the name.
 _Avoid_: Alias, handle (a **handle** is what the gate serves)
+
+**Adopted card**:
+A card with at least one identity that has a label in the gate. A reconciliation is about adopted cards only: a card the operator never confirmed is not labeled because it is in the book, and nothing is joined to a card by a name (GLB-3.04, `src/glovebox/contacts/plan.py`). A card that carries Glovebox's mark and has no labeled identity is not adopted by the mark: it is asked about, line by line.
+_Avoid_: Linked card (the operator's merge in Contacts), imported card
+
+**Reconciliation plan**:
+What `glovebox label import --contacts` would change in the gate, shown before anything is written: `new`, `rename`, `follows its card` (counted), `remove`, `new card` and `added by Glovebox, no label` lines, and the counts of what is kept as stored. Names are shown on a terminal only; elsewhere it is counts and nothing is asked or written. Each section is confirmed apart (anything but `y` declines and nothing is remembered), there is no `--yes`, and a plan that differs when it is computed again after the last answer writes nothing (GLB-3.04, `src/glovebox/contacts/reconcile.py`). Not usable until a reader of Contacts ships.
+_Avoid_: Sync, import (the vCard import is another command)
 
 **Sidecar**:
 An offline command of the operator's command line that stays out of the gate and runs only when the operator starts it. `glovebox label suggest` is one: it reads the metadata of the operator's own message sources (who, which direction, when; never text; and, for a WhatsApp chat under a LID, the LID map of whatsmeow's `session.db`, for those two columns only; and, on a terminal, the **held names** of those chats), ranks the people of a vCard by **contact days** (distinct channel and calendar day on which the operator wrote to the person, each scored `0.5 ** (age_days / 365)`), lists the people it did not propose and the **unmatched identities** that are on no card, and proposes operator labels that the operator confirms, or, one line at a time, takes from a card or a **held name** or types, on a terminal; after the write it counts, from the gate's database opened read-only, how many stored items each label it wrote matches, and the others as one total.

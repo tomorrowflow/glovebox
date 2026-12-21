@@ -190,9 +190,9 @@ def plan_reconciliation(
         if not is_adopted:
             unlabeled = tuple(key for key in owned(place) if not on_card[place][key])
             if unlabeled:
-                changes = tuple(LabelChange(key, None, label, CONTACTS_ORIGIN) for key in unlabeled)
+                changes = _additions(unlabeled, label)
                 marked.append(
-                    Line(f"m{len(marked) + 1}", MARKED, label, (), unlabeled, (), changes, place)
+                    Line(_mark("m", marked), MARKED, label, (), unlabeled, (), changes, place)
                 )
             continue
         added: list[str] = []
@@ -205,8 +205,10 @@ def plan_reconciliation(
         for identity in followers.get(place, []):
             _decide(identity, stored[identity], label, changed, follows)
         if added:
-            changes = tuple(LabelChange(key, None, label, CONTACTS_ORIGIN) for key in added)
-            new.append(Line(f"n{len(new) + 1}", NEW, label, (), tuple(added), (), changes, place))
+            line = Line(
+                _mark("n", new), NEW, label, (), tuple(added), (), _additions(added, label), place
+            )
+            new.append(line)
         if changed:
             identities = tuple(identity for identity, _ in changed)
             old = tuple(sorted({text for _, text in changed}))
@@ -216,9 +218,7 @@ def plan_reconciliation(
             mine = tuple(
                 identity for identity in identities if identity in followers.get(place, [])
             )
-            line = Line(
-                f"r{len(renames) + 1}", RENAME, label, old, identities, mine, changes, place
-            )
+            line = Line(_mark("r", renames), RENAME, label, old, identities, mine, changes, place)
             renames.append(line)
 
     allowed, withheld = _removals_allowed(read, last, fewer_cards)
@@ -233,7 +233,7 @@ def plan_reconciliation(
         from_contacts = [identity for identity in members if stored[identity][1] == CONTACTS_ORIGIN]
         if not from_contacts:
             label = stored[key if key in members else members[0]][0]
-            mark = f"c{len(new_cards) + 1}"
+            mark = _mark("c", new_cards)
             new_cards.append(Line(mark, NEW_CARD, label, (), (key,), (), (), None))
         elif not allowed:
             withheld_count += 1
@@ -253,7 +253,7 @@ def plan_reconciliation(
                 for identity in going
             )
             label = stored[from_contacts[0]][0]
-            mark = f"x{len(removals) + 1}"
+            mark = _mark("x", removals)
             removals.append(
                 Line(mark, REMOVE, label, (), tuple(going), tuple(with_it), changes, None)
             )
@@ -285,6 +285,16 @@ def plan_reconciliation(
         gate_only=gate_only,
         national=national,
     )
+
+
+def _mark(letter: str, lines: Sequence[Line]) -> str:
+    """The mark of the next line of a section: `n1`, `r2`, ..., which the operator can name."""
+    return f"{letter}{len(lines) + 1}"
+
+
+def _additions(keys: Sequence[str], label: str) -> tuple[LabelChange, ...]:
+    """The lines that label each of `keys` (which has no label) with `label`, from Contacts."""
+    return tuple(LabelChange(key, None, label, CONTACTS_ORIGIN) for key in keys)
 
 
 def _decide(
