@@ -15,9 +15,10 @@ from typing import TextIO
 from urllib.parse import urlsplit
 
 from glovebox import answered_stats, classification_stats, davcalendar, imapmail, label_diagnose
-from glovebox.access import OPERATIONS, Access, AccessError
+from glovebox.access import OPERATIONS, Access, AccessError, Reconciled
 from glovebox.config import ConfigError, Settings
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
+from glovebox.formats import minute
 from glovebox.label_import import plan_import, write_labels
 from glovebox.sources import (
     BEARER_KINDS,
@@ -102,7 +103,12 @@ def build_parser() -> argparse.ArgumentParser:
     contact_add.add_argument(
         "--label", required=True, dest="text", help="1 to 40 letters, digits, ' .-_'"
     )
-    contact_commands.add_parser("list", help="list labeled contacts")
+    contact_list = contact_commands.add_parser("list", help="list labeled contacts")
+    contact_list.add_argument(
+        "--origins",
+        action="store_true",
+        help="add each label's origin (gate or contacts) and the time of the last reconciliation",
+    )
     contact_import = contact_commands.add_parser(
         "import",
         help="label contacts from an exported vCard file; shows the plan, writes on confirmation",
@@ -401,10 +407,23 @@ def _contact_labels(args: argparse.Namespace, access: Access, out: TextIO, stdin
         print("took its label away" if removed else "it had no label", file=out)
     elif args.action == "import":
         return _import_contact_labels(args, access, out, stdin)
+    elif args.origins:
+        for identity, text, origin in access.contact_label_origins():
+            print(f"{identity}\t{text}\t{origin}", file=out)
+        print(_last_reconciled(access.last_reconciliation()), file=out)
     else:
         for identity, text in access.contact_labels():
             print(f"{identity}\t{text}", file=out)
     return 0
+
+
+def _last_reconciled(last: Reconciled | None) -> str:
+    if last is None:
+        return "last reconciled: never"
+    return (
+        f"last reconciled: {minute(last.at)} with {last.containers} containers"
+        f" and {last.cards} cards"
+    )
 
 
 def _import_contact_labels(

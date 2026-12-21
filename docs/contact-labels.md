@@ -8,8 +8,11 @@ An operator label is the name an agent sees for a contact (`sender_label`) or an
 glovebox label add --contact ella@example.test --label "Ella"   # one contact, typed by hand
 glovebox label remove --contact ella@example.test
 glovebox label list
+glovebox label list --origins                                   # each label's origin, and when it was last reconciled
 glovebox account label NAME "Work mail"                          # an account (--clear removes it)
 ```
+
+Each label has an **origin** (GLB-3.03): `contacts` for a label a confirmed reconciliation wrote from a card, `gate` for every other one (`label add`, an import, and every label from before origins existed). `label list --origins` prints it as a third column and ends with `last reconciled: never` or the time and the counts of the last confirmed reconciliation. Nothing writes `contacts` yet: the reconciliation that does is planned (see the note above). Neither the origin nor the ties that a reconciliation records is served to an agent.
 
 ## How an agent finds a contact by its label
 
