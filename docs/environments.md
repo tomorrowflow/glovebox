@@ -154,7 +154,7 @@ The operator does this as `frogger` on the Mac mini. Tickets and agents never ad
 The production host is the Mac mini, the same machine as test and a different user (ADR 0007, 2026-11-21). Nothing is installed there until the operator runs ticket 04.
 
 1. Pick a `main` commit that is green on test: its CI passed, and the test environment has run it (`ensure-test` reports `at <commit>`, and `python3 scripts/env.py check` passes as `glovebox-test`).
-2. As `frogger`, stop the gate if an earlier deployment loaded it, before touching the checkout, the virtualenv or the plist. A loaded agent keeps running the old code, and `launchctl bootstrap` of a label that is already loaded fails or leaves the old process in place, so `check` could then pass against the previous release. This is safe to repeat and does nothing on the first deployment:
+2. (A release that migrates the database, GLB-3.03 and later: take the backup of "Deploying a release that migrates the database" below right after this step.) As `frogger`, stop the gate if an earlier deployment loaded it, before touching the checkout, the virtualenv or the plist. A loaded agent keeps running the old code, and `launchctl bootstrap` of a label that is already loaded fails or leaves the old process in place, so `check` could then pass against the previous release. This is safe to repeat and does nothing on the first deployment:
 
    ```sh
    launchctl bootout gui/$(id -u)/glovebox.prod.gate 2>/dev/null || true
@@ -189,7 +189,54 @@ The production host is the Mac mini, the same machine as test and a different us
    Leave out `--credentials` for a source that has no credentials file, such as `--kind imessage` or `--kind whatsapp` (the latter's source is wacli's store directory, `wacli.db` inside it; pairing and the acceptance run are in `docs/whatsapp.md`, and the source is not registered on production until that run has passed). The mailbox.org mail source (`--kind mailbox_org_mail --source imaps://imap.mailbox.org`) requires one, holding the user name and the password on two lines; see `docs/mailbox-org-mail.md`, whose acceptance run must pass before the account is registered on production. The generic IMAP source (`--kind imap --source imaps://imap.mail.me.com`, any IMAPS server, the same reader and credentials file shape; iCloud setup and acceptance in `docs/imap.md`) is registered on production only after its own acceptance run. The mailbox.org calendar source (`--kind mailbox_org_calendar --source https://dav.mailbox.org`) requires a credentials file of the same shape; see `docs/mailbox-org-calendar.md`, with its own acceptance run. Any other CalDAV server (Synology, Nextcloud) is `--kind caldav --source https://HOST/PATH` with the same credentials file; see `docs/caldav.md`. `<name>` is your own label and never reaches an agent; agents see a random account handle and the source kind. `token issue` prints the token once and stores only its digest, so put it straight into the agent's own secret store; if it is lost, revoke it and issue another. Repeat `--account` to cover several accounts and `--operation` to limit a token to some read operations (`list_accounts`, `list_items`, `count_items`, `group_items`, `list_commitments`, `list_topics`, `get_availability`, `list_events`, `list_overlaps`; the default is all, and a token issued before an operation existed does not name it and must be reissued to use it). `token revoke` takes effect on the token's next request. `account remove` also drops the account's stored items and calendar events, clears its sync state and removes it from every token's scope. `account list` prints one tab-separated line per account, and its last column is the credentials status: `ok` only for an account with a credentials file the gate accepts, and `-` for a source that has no credentials file (the iMessage source reads `chat.db` and has none), which is not a fault.
 7. For the iMessage source: sign in to Messages under `frogger` in the GUI, and grant **Full Disk Access** to the process that reads `~/Library/Messages/chat.db`. That is the gate itself, which opens the file (source kind `imessage`, see `docs/imessage.md`), so macOS ties the grant to its real interpreter (`readlink -f ~/glovebox/.venv/bin/python`, which resolves to a Homebrew path). A Homebrew upgrade changes that path and silently revokes the grant, so check it after each upgrade. Grant it in System Settings, Privacy & Security, in the GUI session. Do not register the account on production until the isolated acceptance run in `docs/imessage.md` has passed: without a real, accepted source production stays parked, and a source that cannot be read reports `blocked`.
 8. Verify: `~/glovebox/.venv/bin/python ~/glovebox/scripts/env.py check --url <production MCP URL> --token-env GLOVEBOX_PROD_TOKEN` (the system `python3` on the mini is too old). The flag supplies the issued production agent token through that variable; without it the check reads `GLOVEBOX_TEST_TOKEN`. Export the variable in the shell that runs the check, and never print the token. It must exit 0; `unhealthy` covers a wrong `Host` as well as a wrong token (see "Publishing production to the tailnet", step 4). Because step 2 stopped the old gate and was confirmed, a pass is the new release answering. Then confirm that the credentials cannot be read by the agents' Linux users (ADR 0004; do this at merge and after every change to the files): for each agent user, `sudo -u <agent user> cat ~/.config/glovebox/<name>.credentials` and `sudo -u <agent user> sqlite3 "$GLOVEBOX_DB" .tables` must both fail with `Permission denied`, `ls -ld ~/.config/glovebox ~/.local/share/glovebox` must show `drwx------`, and `glovebox account list` must show `ok` as the credentials status of every account that has a credentials file (`-` for a source without one, such as iMessage). The gate and `account add` refuse a credentials file open to group or others, but they cannot see an agent that shares `frogger`'s user or reaches the file another way, so this check is the operator's.
-9. If `check` fails, stop the deployment by repeating step 2, restore the previous commit, rebuild the virtualenv (step 4) and bootstrap again (step 6), and investigate on throwaway or test.
+9. If `check` fails, stop the deployment by repeating step 2, restore the previous commit, rebuild the virtualenv (step 4) and bootstrap again (step 6), and investigate on throwaway or test. A release that migrates the database (below) also needs the database restored from the backup taken before step 3, because the database does not go back with the commit.
+
+### Deploying a release that migrates the database: back up first, and how to roll back
+
+The gate's database is the only state production keeps (handles, accounts, agent tokens, operator labels), and a release can change its schema. **Opening the database with the new code is what migrates it**, and any command does that, not the gate alone: the first `glovebox` command of the new release (`label list` included) migrates it, as does the first start of the gate. Nothing in the file says afterwards that the old release could read it, so the way back is the backup below, never an edit of the migrated file.
+
+GLB-3.03 is the first such release. It adds a column `contact_labels.origin` (every existing label gets the origin `gate`) and two tables, `contact_ties` and `reconciliation`, which start empty. No label, handle, account or token changes, and the gate serves what it served. The same procedure holds for every later release that says it migrates.
+
+**Before the first migration** (step 2 has stopped the gate and its absence is confirmed; do not check out the new commit or run any `glovebox` command of it yet). As `frogger`, with the old release still in `~/glovebox`:
+
+```sh
+set -a; . ~/.config/glovebox/gate.env; set +a
+install -d -m 700 ~/.local/share/glovebox/backups
+BACKUP=~/.local/share/glovebox/backups/gate-$(date +%Y%m%dT%H%M)-before-GLB-3.03.db
+sqlite3 "$GLOVEBOX_DB" ".backup '$BACKUP'"
+chmod 600 "$BACKUP"
+git -C ~/glovebox rev-parse HEAD > "$BACKUP.commit"
+sqlite3 "$BACKUP" "pragma integrity_check"
+sqlite3 "$BACKUP" "select count(*) from contact_labels; select count(*) from accounts; select count(*) from tokens"
+sqlite3 "$GLOVEBOX_DB" "select count(*) from contact_labels; select count(*) from accounts; select count(*) from tokens"
+```
+
+- `.backup` is SQLite's own online copy, so it is consistent even if the gate were still running; with the gate stopped a plain `cp` of the file would do as well, but `.backup` is the one form that is right in both cases.
+- The backup holds the database's secret key and the digests of every agent token, like the database itself, so it stays in a `700` directory outside the checkout, mode `600`, and is never copied elsewhere or printed.
+- `integrity_check` must print `ok`, and the three counts of the backup must equal the three of the live file. Compare counts only; read no label, name or token. The `.commit` file records which release the backup belongs to, which is the release to restore it with.
+- Keep the backup until the new release has run in production for as long as the operator wants to be able to go back, and delete it by hand after that (it holds the digests of tokens that may since have been revoked).
+
+Then deploy as in steps 3 to 8. The first start of the new release migrates the file. Afterwards `~/glovebox/.venv/bin/glovebox label list` prints the same labels as before, and `label list --origins` shows `gate` beside each and `last reconciled: never`.
+
+**Rolling back** (the release fails `check`, or the labels are not what they were). Do it in this order, so that no command of the new release touches the restored file:
+
+1. Stop the gate and confirm that nothing is left, exactly as in step 2.
+2. Check out the release the backup was taken at and rebuild the virtualenv (steps 3 and 4): `git -C ~/glovebox checkout --detach "$(cat "$BACKUP.commit")"`, with `BACKUP` the path of the backup to restore. From here on, run only the old release's `glovebox`: the new release's command line would migrate the file again.
+3. Put the migrated file aside, then restore the backup in its place. Keep the migrated file until the old release is confirmed healthy, so that nothing is lost by a wrong guess; a leftover `-journal` file belongs to the file it was written for and must not stay beside the restored one:
+
+   ```sh
+   set -a; . ~/.config/glovebox/gate.env; set +a
+   mv "$GLOVEBOX_DB" "$GLOVEBOX_DB.migrated"
+   rm -f "$GLOVEBOX_DB-journal"
+   cp "$BACKUP" "$GLOVEBOX_DB"
+   chmod 600 "$GLOVEBOX_DB"
+   ```
+
+4. The gate need not be running for the old release's command line (step 6a), so look at the restored file before the gate answers anyone: `~/glovebox/.venv/bin/glovebox token list` and `label list`, and compare the counts of lines with those the backup held. What was written after the backup is not in it: labels added or changed, accounts added, and agent tokens issued or revoked. A token issued since is gone, so an agent that was given one needs a new one, and a token revoked since is active again until the operator revokes it again (`token list` shows which are active). Do this now, before step 5.
+5. Bootstrap the gate again (step 6) and run `check` (step 8).
+6. When the old release is confirmed healthy, delete the migrated copy by hand (it holds the same secrets): `rm "$GLOVEBOX_DB.migrated"`.
+
+A rollback that has to be rehearsed is rehearsed on the test tier, never on production: copy nothing from production into it (Data rule). The migration itself is proved by `tests/test_label_origin.py` on a database of the previous schema built from the fictional cast.
 
 ### Publishing production to the tailnet
 
