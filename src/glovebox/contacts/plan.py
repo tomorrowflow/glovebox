@@ -200,7 +200,7 @@ def plan_reconciliation(
                 )
             continue
         added: list[str] = []
-        changed: list[tuple[str, str]] = []  # identity, the label it has
+        changed: list[str] = []  # the identities whose label is not the card's
         for key in owned(place):
             if key not in stored and not on_card[place][key]:
                 added.append(key)
@@ -214,11 +214,9 @@ def plan_reconciliation(
             )
             new.append(line)
         if changed:
-            identities = tuple(identity for identity, _ in changed)
-            old = tuple(sorted({text for _, text in changed}))
-            changes = tuple(
-                LabelChange(identity, text, label, CONTACTS_ORIGIN) for identity, text in changed
-            )
+            identities = tuple(changed)
+            old = tuple(sorted({stored[identity][0] for identity in changed}))
+            changes = tuple(_taken(identity, stored[identity], label) for identity in changed)
             mine = tuple(
                 identity for identity in identities if identity in followers.get(place, [])
             )
@@ -258,10 +256,7 @@ def plan_reconciliation(
             ]
             claimed.update(with_it)
             going = from_contacts + with_it
-            changes = tuple(
-                LabelChange(identity, stored[identity][0], None, CONTACTS_ORIGIN)
-                for identity in going
-            )
+            changes = tuple(_taken(identity, stored[identity], None) for identity in going)
             label = stored[from_contacts[0]][0]
             mark = _mark("x", removals)
             removals.append(
@@ -311,16 +306,22 @@ def _decide(
     identity: str,
     held: Stored,
     label: str,
-    changed: list[tuple[str, str]],
+    changed: list[str],
     follows: list[LabelChange],
 ) -> None:
     """A labeled identity of an adopted card either has another label than the card's (a
     rename), or has it with the origin `gate` (it follows its card), or is settled."""
     text, origin = held
     if text != label:
-        changed.append((identity, text))
+        changed.append(identity)
     elif origin == GATE_ORIGIN:
-        follows.append(LabelChange(identity, label, label, CONTACTS_ORIGIN))
+        follows.append(_taken(identity, held, label))
+
+
+def _taken(identity: str, held: Stored, label: str | None) -> LabelChange:
+    """The line that takes over a label the gate holds (`held`: its text and its origin, which
+    the write checks again) for Contacts: `label` is its new text, None to remove it."""
+    return LabelChange(identity, held[0], label, CONTACTS_ORIGIN, held[1])
 
 
 def _needs_region(text: str) -> bool:

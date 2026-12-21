@@ -289,6 +289,41 @@ def test_a_label_changed_after_the_check_is_refused_by_the_write_itself(world: W
     assert world.access.last_reconciliation() is None
 
 
+@pytest.mark.parametrize(
+    "book",
+    [
+        FakeBook(person("Ella", "Aaltonen", emails=(ELLA,))),  # a removal of CARA
+        FakeBook(person("Carla", "Placeholder", numbers=(CARA,))),  # a rename of CARA
+    ],
+    ids=["removal", "rename"],
+)
+def test_a_label_the_gate_took_over_with_the_same_text_is_kept_and_nothing_is_committed(
+    world: World, book: FakeBook
+) -> None:
+    """`label add` with the text the plan saw changes only the origin, to `gate`: the stale-plan
+    check has passed by then, so the write's own precondition must refuse it."""
+    world.label(CARA, "Cara Placeholder", "contacts")
+
+    class Racing(Access):
+        def apply_reconciliation(self, *args: Any) -> None:
+            self.set_contact_label(CARA, "Cara Placeholder")  # the same text, now the gate's
+            super().apply_reconciliation(*args)
+
+    with pytest.raises(LabelsChanged):
+        reconcile(
+            Racing(world.db),
+            book,
+            now=NOW,
+            region=None,
+            fewer_cards=False,
+            out=Terminal(),
+            stdin=Terminal("y\n"),
+        )
+
+    assert world.labels() == {CARA: ("Cara Placeholder", "gate")}
+    assert world.access.last_reconciliation() == EARLIER  # no baseline update either
+
+
 def test_an_interrupted_run_changes_nothing_and_the_next_run_has_the_same_plan(
     world: World,
 ) -> None:

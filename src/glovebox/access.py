@@ -73,12 +73,15 @@ class LabelChange:
     """One line of a reconciliation's write: the label `contact` must have when the write
     happens (`expected`, None for none) and the label it has afterwards (`label`, None to take
     it away) with its `origin`. An addition expects none, a removal ends with none, and a line
-    whose label stays is a change of origin."""
+    whose label stays is a change of origin. A label that is there must also have the origin the
+    plan saw (`expected_origin`; None checks none): the same text under another owner, a
+    `label add` that landed first, is as much a change as another text."""
 
     contact: str
     expected: str | None
     label: str | None
     origin: str = GATE_ORIGIN
+    expected_origin: str | None = None
 
 
 @dataclass(frozen=True)
@@ -301,7 +304,7 @@ class Access:
         stamp = _checked_reconciled(reconciled)
         with db.transaction(self._path) as database:
             key = db.meta_key(database, "handle_key")
-            if any(_label_of(database, change.contact) != change.expected for change in checked):
+            if not all(_as_planned(database, change) for change in checked):
                 raise LabelsChanged(LABELS_CHANGED)
             for change in checked:
                 _write_change(database, key, change)
@@ -577,13 +580,19 @@ def _checked_changes(changes: Sequence[LabelChange]) -> list[LabelChange]:
     be written, or a second line for one contact, refuses the write."""
     checked = []
     for change in changes:
-        if change.origin not in ORIGINS:
+        if change.origin not in ORIGINS or change.expected_origin not in (None, *ORIGINS):
             raise AccessError(f"an origin is {' or '.join(ORIGINS)}")
         label = None if change.label is None else _checked_label(change.label)
         if label is None and change.expected is None:
             raise AccessError("there is no label to take away")
         checked.append(
-            LabelChange(_checked_contact(change.contact), change.expected, label, change.origin)
+            LabelChange(
+                _checked_contact(change.contact),
+                change.expected,
+                label,
+                change.origin,
+                change.expected_origin,
+            )
         )
     if len({change.contact for change in checked}) != len(checked):
         raise AccessError("a contact is in one line of a reconciliation only")
@@ -612,6 +621,16 @@ def _checked_reconciled(reconciled: Reconciled) -> tuple[str, int, int]:
     if reconciled.at.tzinfo is None:
         raise AccessError("the time of a reconciliation has a time zone")
     return (minute(reconciled.at.astimezone(UTC)), *counts)
+
+
+def _as_planned(database: sqlite3.Connection, change: LabelChange) -> bool:
+    """Whether the contact still has the label, and the origin, that the plan saw."""
+    row = database.execute(
+        "select label, origin from contact_labels where identity = ?", (change.contact,)
+    ).fetchone()
+    if row is None or change.expected is None:
+        return row is None and change.expected is None
+    return row[0] == change.expected and change.expected_origin in (None, row[1])
 
 
 def _label_of(database: sqlite3.Connection, identity: str) -> str | None:
