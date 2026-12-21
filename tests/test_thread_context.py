@@ -351,6 +351,57 @@ async def test_the_messages_own_explicit_deadline_decides_whatever_the_history_s
 
 
 @pytest.mark.anyio
+async def test_a_deadline_that_names_a_day_only_is_asked_for_at_noon_so_its_day_survives_utc(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            say("d1", DAVE, "2026-01-05T11:30:00Z", text="Das Protokoll liegt bei dir."),
+            say(
+                "d2", DAVE, "2026-01-05T11:45:00Z", text="Schick mir die Unterschrift bis zum 14.!"
+            ),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        system, _ = models.chat_request("Schick mir die Unterschrift bis zum 14.!")
+
+    asked = key_line(system, "deadline")
+    # The gate keeps a deadline as a UTC minute and a day-only deadline written at midnight of
+    # the operator's zone is the day before in UTC, so the thread's request asks for noon. It
+    # stays the last thing before the leave-empty rule, which still ends the key.
+    assert "names a day and no time" in asked
+    assert "12:00" in asked
+    assert asked.index("12:00") < asked.index("better than a wrong one")
+    assert asked.endswith("better than a wrong one.")
+    # The reference time that gives the zone is in the same request, for the offset to write.
+    assert "Europe/Berlin" in system
+
+
+@pytest.mark.anyio
+async def test_the_plain_deadline_wording_asks_for_no_noon(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            say(
+                "d1", DAVE, "2026-01-05T11:45:00Z", text="Schick mir die Unterschrift bis zum 14.!"
+            ),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        system, _ = models.chat_request("Schick mir die Unterschrift bis zum 14.!")
+
+    assert key_line(system, "deadline") == DEADLINE_DEFINITION
+    assert "12:00" not in key_line(system, "deadline")
+
+
+@pytest.mark.anyio
 async def test_a_short_reply_about_the_deadline_itself_may_take_the_earlier_one(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:

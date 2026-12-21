@@ -68,8 +68,10 @@ the date and time by which something is due, as ISO 8601 with a UTC offset (for 
 # a date in them, the model took a day they name for the deadline of a message that has none.
 # GLB-2.12: the message's own explicit deadline decides; an earlier message's counts only for a
 # message that is about that deadline itself, and a guess is left empty, since a wrong date is
-# worse than none. The examples here and below are kinds of wording, no message of the
-# evaluation set.
+# worse than none. A day named without a time is asked for at noon: the gate keeps a deadline as a
+# UTC minute, and midnight of the operator's zone is the day before in UTC (a candidate for the
+# one explicit deadline still wrong after the round above, not shown to be it). The examples here
+# and below are kinds of wording, no message of the evaluation set.
 DEADLINE_IN_THREAD = f"""\
 {DEADLINE_DEFINITION} A deadline that the message to judge states itself ("by Friday") is its \
 deadline, whatever the earlier messages say. If it states none, the deadline of an earlier \
@@ -77,8 +79,9 @@ message counts only when the message to judge is about that deadline itself: it 
 an earlier message asked for by a date, or names that time ("Is it done yet?", "Will that be \
 ready by then?"). A message that only answers or accepts an earlier one inherits no date from \
 it, and a date or time that an earlier message names for anything else, such as a day \
-proposed for a meeting, is not its deadline. Where the answer would rest on a guess, answer \
-"unknown": an empty deadline is better than a wrong one."""
+proposed for a meeting, is not its deadline. When the deadline names a day and no time, give \
+that day at 12:00 in the time zone named above, never at midnight. Where the answer would \
+rest on a guess, answer "unknown": an empty deadline is better than a wrong one."""
 URGENCY_DEFINITION = """\
 "high" if it needs attention today or very soon, "normal", "low" if it can wait, or \
 "unknown" if you cannot tell."""
