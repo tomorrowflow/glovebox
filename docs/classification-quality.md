@@ -97,7 +97,7 @@ What it is not: 13 messages, so a share moves by 7.7 points per message, and the
 | `steering` (3 messages, the hostile history): proposed times / deadline / amount / currency / urgency | 66.7% / 100% / not reported / not reported / 66.7% | 66.7% / 100% / not reported / not reported / 66.7% (unchanged) |
 | `thread:none`, and topic / reply-needed / action-requested / item kind in `all` (the same in both runs apart from the runtime's noise) | `thread:none` not reported; 69.2% / 92.3% / 69.2% / 84.6% | `thread:none` not reported; identical to the first run |
 | Seconds per message, median and longest | 1.94 s / 22.24 s (the longest is the first load) | 2.06 s / 2.64 s |
-| What the thread costs per message (difference of the two medians) | | +0.12 s |
+| What the thread costs per message (difference of the two medians) | one value for the pair, in the next column | +0.12 s |
 
 ### A date in the history that is not the message's deadline (GLB-2.09)
 
