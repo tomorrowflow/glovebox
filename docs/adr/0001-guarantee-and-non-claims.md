@@ -64,6 +64,12 @@ Until now the `sender_label` filter of `list_items`, `count_items` and `group_it
 
 **Non-claim.** An agent can now test whether any label holds a given word, where it had to guess a whole label. This adds nothing it could not learn otherwise: `sender_label` is served on every item of its accounts and `group_items` by `sender_label` lists every label with its count, so an agent already reads the labels in use. The word match is a convenience for naming a contact, not a barrier, and this addendum does not claim it hides a label's words.
 
+### Addendum: mail senders on no card (GLB-2.11)
+
+The operator decided on 2026-12-20 (option B of GLB-2.06) that `glovebox label suggest` also lists the addresses that mail was received from and that are on no card, since a mailbox holds far more people than an address book does. Nothing about the guarantee moves. The sidecar reads of a message what it already read for the people of the cards, the address fields (`To`, `Cc`, `From`, or Graph's recipients and `from`) and the date the server gives, and for these senders it reads nothing more: no subject, body, flag, other header or display name. A sender's address is operator-visible on the terminal and is not a label by itself: the label is typed by the operator, one line at a time and on a terminal only, never in the bulk answer, never under `--yes`, and never taken from anything a sender wrote, since the line offers no name. It reaches the gate through the write path of `label import`, which only adds. A label is matched by the canonical address and never by a name, so nothing a sender calls themselves changes it. An address that looks like a newsletter or no-reply sender is hidden from the plan by default by rules that read the address alone (`docs/contact-labels.md`, "Mail senders on no card") and listed with `--include-bulk`; the hiding is a convenience for the operator's eye and gives no assurance about any sender.
+
+**Non-claim.** The sidecar now keeps, for the run and in memory only, every address of the window's Sent and inbox headers, where it kept those on a card before. Nothing is logged or written to a file, and only a label the operator types reaches the gate; the plan prints an address only on a line the operator is asked about, and counts for the others.
+
 ## Considered Options
 
 - **Claim blanket prompt-injection immunity.** Rejected: no reviewed source establishes it, and schema typing alone cannot prove it.

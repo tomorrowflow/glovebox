@@ -18,7 +18,15 @@ import pytest
 
 from glovebox.suggest import command
 from tests.conftest import operator
-from tests.suggest_fixtures import NOW_AT, address_book, at_age, card, sidecar_config
+from tests.suggest_fixtures import (
+    NOW_AT,
+    Messages,
+    address_book,
+    at_age,
+    card,
+    converse,
+    sidecar_config,
+)
 from tests.suggest_imap import BODY_SENTINEL, Folder, Message, imap_serving, message
 from tests.suggest_world import Terminal, section
 from tests.test_suggest_mail import SENT, gate_db, imap_login, imap_source
@@ -67,6 +75,8 @@ class Mailbox:
     request: pytest.FixtureRequest
     written: list[tuple[int, tuple[str, ...]]] = field(default_factory=list)
     heard_from: list[tuple[int, str]] = field(default_factory=list)
+    # Other sources of the config, entries as `sidecar_config` takes them, such as an iMessage one.
+    others: list[dict[str, object]] = field(default_factory=list)
     _config: Path | None = None
     # What the source was asked for so far, as a set of lower-cased field names; set when served.
     _asked: Callable[[], set[str]] = set
@@ -105,9 +115,8 @@ class Mailbox:
                 imap_serving([Folder("Sent", sent, special_use=SENT), Folder("INBOX", inbox)])
             )
             self._asked = lambda: _imap_fields(fake.fetch_items)
-            return sidecar_config(
-                self.tmp_path, self.db, imap_source(fake, imap_login(self.tmp_path))
-            )
+            source = imap_source(fake, imap_login(self.tmp_path))
+            return sidecar_config(self.tmp_path, self.db, source, *self.others)
         stand_in = self.request.getfixturevalue("microsoft")
         stand_in.sent_messages = [
             sent_message(f"S{number}", age, list(to))
@@ -119,7 +128,7 @@ class Mailbox:
         ]
         login = sign_in(stand_in, self.tmp_path / "o365-sidecar.json")
         self._asked = lambda: _graph_fields(graph_queries(stand_in))
-        return sidecar_config(self.tmp_path, self.db, o365_source(login))
+        return sidecar_config(self.tmp_path, self.db, o365_source(login), *self.others)
 
     def run(
         self,
@@ -320,6 +329,23 @@ def test_include_bulk_lists_the_hidden_senders_and_finds_a_person_among_them(
     assert section(found)[0] == 'not on a card, matching "family" (1 shown of 1):'
     assert lines_of(found) == [f" u1  {mailbox.kind} {family}"]
     assert mailbox.labels() == [f"{family}\tNina News"]
+
+
+def test_an_address_a_messenger_recorded_too_is_no_mail_sender_and_is_never_hidden(
+    mailbox: Mailbox,
+) -> None:
+    both = "noreply@shop.test"  # an Apple ID that looks like a no-reply address
+    messages = Messages(mailbox.tmp_path / "chat.db")
+    converse(messages, both, sent=[1, 2, 3], received=[4])
+    mailbox.others.append({"kind": "imessage", "path": str(messages.path)})
+    mailbox.exchange(both, wrote=(1,), heard=(2,))
+
+    _, output = mailbox.run()
+
+    assert [both in line for line in lines_of(output)] == [True]
+    assert "unmatched messenger IDs: 1" in output
+    assert "unmatched mail senders: 0" in output
+    assert f"{BULK_HIDDEN}: 0" in output
 
 
 def test_a_sender_is_named_one_line_at_a_time_and_never_in_bulk(mailbox: Mailbox) -> None:
