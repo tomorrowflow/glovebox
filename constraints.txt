@@ -32,6 +32,9 @@ pydantic==2.14.3
 pydantic_core==2.50.4
 Pygments==2.21.0
 PyJWT==2.15.1
+pyobjc-core==13.1; sys_platform == 'darwin'
+pyobjc-framework-Cocoa==13.1; sys_platform == 'darwin'
+pyobjc-framework-Contacts==13.1; sys_platform == 'darwin'
 pytest==9.2.0
 pytest-xdist==3.9.0
 python-dateutil==2.9.0.post0

@@ -147,6 +147,24 @@ Check these as `glovebox-test` before ticket 03:
 - **Isolation.** `glovebox-test`'s home directory is not readable by `frogger` or by the other users, and `glovebox-test` cannot read `frogger`'s.
 - **Network.** `up` runs `pip install` against PyPI, as `glovebox-test`.
 
+## The Contacts probe
+
+`scripts/contacts_probe.py` (GLB-3.01, `docs/prd/contacts-source-of-truth.md`, ticket 1) is an **operator-run** check of Apple's Contacts framework on the Mac mini. It is not part of the gate or of either tier: the test tier's user has no login session and no address book, so the probe runs in the operator's own login (`frogger`), in Terminal.app (screen sharing counts), from a checkout there. It needs the `contacts` extra, three pinned PyObjC wheels that install only on macOS: `.venv/bin/pip install -c constraints.txt -e ".[contacts]"`. Elsewhere the script prints `framework_available: no` and exits 1.
+
+It prints one `key: value` line each: a fixed word, yes or no, or a count, never a name, a number or an error message; the only identifier it can show is a container's, with `read --ids` on a terminal, since the operator needs one to name the test container. **It writes only to a test container** the operator names: not the system's default container, at most 50 cards (`glovebox.contacts.guard`, which the sidecar reuses). The guard is checked again on a fresh listing before every save, every save names that container (the framework's default is never used), and a delete is refused for anything the container does not hold. The probe never reads a card of another container and never writes to iCloud. Every write is confirmed with `y` on a terminal.
+
+**The test container.** In Contacts, Settings, Accounts, switch on "On My Mac" if it is not shown, or use a second account made for the purpose. It must not be the default account (Contacts, Settings, General, "Default Account"). It needs no cards: the probe adds fictional ones from `fixtures/cast.json` and removes them again.
+
+**The run**, from the checkout, in this order:
+
+1. **Over SSH first** (`ssh mini`, then the command below with `--timeout 15`): `.venv/bin/python scripts/contacts_probe.py read --timeout 15`. Note `status_before`, `access_request_returned` and `status_after`. If it leaves the status `denied`, `tccutil reset AddressBook` makes macOS ask again.
+2. **In Terminal on the mini:** `.venv/bin/python scripts/contacts_probe.py read --ids`. Note whether a permission dialog for Terminal appeared (the probe cannot see that; `status_before: not_determined` says one was due), then allow it. The output lists the containers by number with their type, cards, groups and whether each is the default; `--ids` adds the identifiers. Pick the test container's.
+3. `.venv/bin/python scripts/contacts_probe.py run --container ID`: the note, the labeled date, the two kinds of failing save, the group, and the clean-up. The last lines, `cards_before` and `cards_after`, `groups_before` and `groups_after`, must be equal.
+4. `.venv/bin/python scripts/contacts_probe.py merge-setup --container ID` adds two cards of one fictional person. In Contacts select both, Card, Merge Selected Cards, then `merge-check --container ID`; its `merge_result` says whether the two became one card or two linked ones.
+5. `.venv/bin/python scripts/contacts_probe.py cleanup --container ID` removes the cards that carry the marker and the groups `Glovebox probe N`.
+
+**Entering the answers.** Copy the lines (not the `container_N_id` ones) into the table in the ticket's section of `docs/prd/contacts-source-of-truth.md`: yes, no and counts. The operator's report is the same, never a name, a number or an identifier. Open questions 1 and 2 of that spec are then closed by the operator.
+
 ## Production runbook
 
 The operator does this as `frogger` on the Mac mini. Tickets and agents never administer production: no ticket installs, configures or restarts it, and no agent issues tokens or reads its host. An agent may use production only through the gate, with a scoped, operator-issued agent token (today the `main` agent, see "Publishing production to the tailnet"); that token reads permitted fields of the accounts it is issued for and nothing else. Production secrets and upstream credentials exist only on the production host in files that the agents' users cannot read (ADR 0004).

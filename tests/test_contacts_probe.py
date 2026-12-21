@@ -1,0 +1,656 @@
+"""What the Contacts probe prints, over a fake framework (GLB-3.01).
+
+The seam is `glovebox.contacts.probe.main`: argv and a `Context` in, lines and an exit status
+out, with a `FakeBackend` (tests/contacts_fake.py) for the framework. The real backend cannot run
+here; the probe is the operator's run on the Mac mini.
+"""
+
+import io
+import json
+import re
+import subprocess
+import sys
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from glovebox.contacts.guard import MAX_TEST_CARDS, GuardRefused
+from glovebox.contacts.probe import (
+    Context,
+    DeleteCard,
+    FrameworkUnavailable,
+    Report,
+    Writer,
+    is_marker_line,
+    main,
+    marker_line,
+    note_markers,
+)
+from tests.contacts_fake import FakeBackend
+
+ROOT = Path(__file__).resolve().parent.parent
+CAST = ROOT / "fixtures" / "cast.json"
+SCRIPT = ROOT / "scripts" / "contacts_probe.py"
+TODAY = date(2026, 12, 21)
+TEST = "SENTINEL-CONTAINER-test"
+CLOUD = "SENTINEL-CONTAINER-cloud"
+LINE = re.compile(r"[a-z][a-z0-9_]*: ([a-z][a-z0-9_]*|[0-9]+)\Z")
+PEOPLE: list[tuple[str, str]] = [
+    (str(p["name"]).split(" ")[0], str(p["name"]).split(" ")[1])
+    for p in json.loads(CAST.read_text())["people"]
+]
+
+
+@dataclass
+class Result:
+    status: int
+    text: str
+    prompts: list[str]
+
+    @property
+    def lines(self) -> dict[str, str]:
+        return dict(line.split(": ", 1) for line in self.text.splitlines())
+
+
+def world(**options: Any) -> FakeBackend:
+    """A book with the operator's cloud account (the default, full) and a test container."""
+    backend = FakeBackend(**options)
+    backend.add_container(CLOUD, "carddav", default=True)
+    for number in range(120):
+        backend.seed(
+            CLOUD, f"SENTINEL-GIVEN-{number}", f"SENTINEL-FAMILY-{number}", "SENTINEL-NOTE"
+        )
+    backend.add_container(TEST, "local")
+    return backend
+
+
+def probe(
+    backend: FakeBackend,
+    *argv: str,
+    interactive: bool = True,
+    answers: tuple[str, ...] = ("y",),
+    session: str = "local",
+) -> Result:
+    out, prompts, replies = io.StringIO(), [], list(answers)
+
+    def ask(prompt: str) -> str:
+        prompts.append(prompt)
+        return replies.pop(0)
+
+    context = Context(
+        backend_factory=lambda: backend,
+        out=out,
+        interactive=interactive,
+        ask=ask,
+        today=TODAY,
+        session=session,
+        macos_major=15,
+        cast=CAST,
+    )
+    status = main(argv, context)
+    return Result(status, out.getvalue(), prompts)
+
+
+def run(backend: FakeBackend, **options: Any) -> Result:
+    return probe(backend, "run", "--container", TEST, **options)
+
+
+def assert_only_fixed_text(result: Result) -> None:
+    for line in result.text.splitlines():
+        assert LINE.match(line), line
+    for forbidden in ("SENTINEL", *(word for person in PEOPLE for word in person)):
+        assert forbidden not in result.text
+        assert not any(forbidden in prompt for prompt in result.prompts)
+
+
+# -- permission and containers
+
+
+def test_read_prints_status_and_counts_per_container_and_no_card() -> None:
+    backend = world(status="not_determined")
+    backend.seed(TEST, *PEOPLE[0])
+
+    result = probe(backend, "read")
+
+    assert result.status == 0
+    assert result.lines | {} == {
+        "session": "local",
+        "macos_major": "15",
+        "framework_available": "yes",
+        "status_before": "not_determined",
+        "access_request_returned": "yes",
+        "access_granted": "yes",
+        "status_after": "authorized",
+        "access": "full",
+        "containers": "2",
+        "container_1_type": "carddav",
+        "container_1_cards": "120",
+        "container_1_groups": "0",
+        "container_1_default": "yes",
+        "container_2_type": "local",
+        "container_2_cards": "1",
+        "container_2_groups": "0",
+        "container_2_default": "no",
+        "container_local_present": "yes",
+        "container_default_count": "1",
+    }
+    assert backend.access_requests == 1
+    assert_only_fixed_text(result)
+
+
+def test_an_already_granted_run_asks_nothing() -> None:
+    backend = world()
+
+    result = probe(backend, "read")
+
+    assert backend.access_requests == 0
+    assert "access_request_returned" not in result.lines
+    assert result.lines["status_before"] == "authorized"
+
+
+def test_container_identifiers_are_shown_on_a_terminal_only() -> None:
+    shown = probe(world(), "read", "--ids", interactive=True)
+    hidden = probe(world(), "read", "--ids", interactive=False)
+
+    assert f"container_2_id: {TEST}" in shown.text
+    assert hidden.lines["ids"] == "refused_not_a_terminal"
+    assert "SENTINEL" not in hidden.text
+    assert_only_fixed_text(hidden)
+
+
+@pytest.mark.parametrize("status", ["denied", "restricted", "limited", "unknown"])
+def test_any_status_but_full_access_reads_nothing(status: str) -> None:
+    backend = world(status=status)
+
+    result = probe(backend, "read")
+
+    assert result.status == 1
+    assert result.lines["status_before"] == status
+    assert result.lines["access"] == "refused"
+    assert "containers" not in result.lines
+    assert backend.access_requests == 0
+    assert backend.card_reads == []
+
+
+def test_over_ssh_a_request_that_never_returns_is_recorded() -> None:
+    backend = world(status="not_determined", request_returns=False)
+
+    result = probe(backend, "read", session="ssh")
+
+    assert result.status == 1
+    assert result.lines["session"] == "ssh"
+    assert result.lines["access_request_returned"] == "no"
+    assert result.lines["access_granted"] == "no"
+    assert result.lines["status_after"] == "not_determined"
+    assert result.lines["access"] == "refused"
+
+
+def test_a_denied_prompt_is_recorded_and_fails_closed() -> None:
+    result = probe(world(status="not_determined", status_after_request="denied"), "read")
+
+    assert result.status == 1
+    assert (result.lines["access_granted"], result.lines["status_after"]) == ("no", "denied")
+
+
+def test_without_the_framework_one_fixed_line_says_so() -> None:
+    def unavailable() -> FakeBackend:
+        raise FrameworkUnavailable
+
+    out = io.StringIO()
+    context = Context(unavailable, out, True, input, TODAY, "local", 0, CAST)
+
+    assert main(["read"], context) == 1
+    assert "framework_available: no\n" in out.getvalue()
+
+
+# -- the guard
+
+
+@pytest.mark.parametrize(
+    ("container", "reason"),
+    [
+        (CLOUD, "container_is_default"),
+        ("SENTINEL-NO-SUCH", "container_not_found"),
+    ],
+)
+def test_a_container_that_fails_the_guard_gets_nothing_written(container: str, reason: str) -> None:
+    backend = world()
+
+    for command in ("run", "merge-setup", "merge-check", "cleanup"):
+        result = probe(backend, command, "--container", container)
+
+        assert result.status == 1
+        assert (result.lines["guard"], result.lines["guard_reason"]) == ("refused", reason)
+        assert_only_fixed_text(result)
+    assert backend.saves == []
+    assert backend.card_count(CLOUD) == 120
+
+
+def test_a_container_of_more_than_fifty_cards_is_refused() -> None:
+    backend = world()
+    for number in range(MAX_TEST_CARDS + 1):
+        backend.seed(TEST, "Someone", str(number))
+
+    result = run(backend)
+
+    assert result.lines["guard_reason"] == "container_holds_more_than_50_cards"
+    assert backend.saves == []
+
+
+def test_the_guard_is_checked_again_before_every_save() -> None:
+    backend = world()
+
+    def grow() -> None:
+        for number in range(MAX_TEST_CARDS + 1):
+            backend.seed(TEST, "Someone", str(number))
+
+    backend.after_save = grow
+
+    result = run(backend)
+
+    assert result.lines["guard_changed"] == "yes"
+    assert result.lines["guard_reason"] == "container_holds_more_than_50_cards"
+    assert len(backend.saves) == 1
+    assert result.lines["cleanup_save"] == "no"
+
+
+def test_a_delete_of_something_outside_the_container_is_refused() -> None:
+    backend = world()
+    outsider = backend.seed(CLOUD, "Outside", "Card")
+
+    with pytest.raises(GuardRefused) as refused:
+        Writer(backend, TEST).save([DeleteCard(outsider)])
+
+    assert refused.value.reason == "delete_outside_container"
+    assert backend.saves == []
+    assert backend.card_count(CLOUD) == 121
+
+
+# -- every write is confirmed
+
+
+def test_nothing_is_written_without_a_terminal() -> None:
+    backend = world()
+
+    result = run(backend, interactive=False)
+
+    assert result.status == 1
+    assert result.lines["write"] == "refused_not_a_terminal"
+    assert backend.saves == []
+
+
+@pytest.mark.parametrize("answer", ["n", "", "yes please", "Y "])
+def test_only_a_y_confirms(answer: str) -> None:
+    backend = world()
+
+    result = run(backend, answers=(answer,))
+
+    wrote = bool(backend.saves)
+    assert wrote == (answer.strip().lower() == "y")
+    if not wrote:
+        assert result.lines["write"] == "declined"
+        assert result.status == 1
+
+
+# -- the automatic probes
+
+
+def test_a_run_with_everything_working_answers_every_question_and_leaves_nothing() -> None:
+    backend = world()
+    backend.seed(TEST, *PEOPLE[0])
+    cloud_before = backend.card_count(CLOUD)
+
+    result = run(backend)
+
+    assert result.status == 0
+    assert result.lines | {} == {
+        "session": "local",
+        "macos_major": "15",
+        "framework_available": "yes",
+        "status_before": "authorized",
+        "access": "full",
+        "guard": "passed",
+        "test_container_type": "local",
+        "test_container_cards": "1",
+        "test_container_groups": "0",
+        "other_containers": "1",
+        "note_write": "yes",
+        "note_read": "matches",
+        "date_write": "yes",
+        "date_label_kept": "yes",
+        "date_value_kept": "yes",
+        "date_read": "matches",
+        "atomic_unsaved_group_save_failed": "yes",
+        "atomic_unsaved_group_failure": "record_does_not_exist",
+        "atomic_unsaved_group_error_code": "200",
+        "atomic_unsaved_group_cards_left": "0",
+        "atomic_unsaved_group_groups_left": "0",
+        "atomic_unsaved_group_all_or_nothing": "yes",
+        "atomic_unsaved_card_save_failed": "yes",
+        "atomic_unsaved_card_failure": "record_does_not_exist",
+        "atomic_unsaved_card_error_code": "200",
+        "atomic_unsaved_card_cards_left": "0",
+        "atomic_unsaved_card_groups_left": "0",
+        "atomic_unsaved_card_all_or_nothing": "yes",
+        "membership_save": "yes",
+        "members_after_save": "2",
+        "cards_raw": "5",
+        "cards_unified": "5",
+        "unified_equals_raw": "yes",
+        "container_of_card_found": "yes",
+        "container_of_card_is_the_test_container": "yes",
+        "container_of_unified_card_found": "yes",
+        "group_delete": "yes",
+        "group_removed": "yes",
+        "cards_lost_by_group_delete": "0",
+        "delete_group_keeps_cards": "yes",
+        "marker_form": "note",
+        "cleanup_save": "yes",
+        "cards_before": "1",
+        "cards_after": "1",
+        "groups_before": "0",
+        "groups_after": "0",
+    }
+    assert backend.card_count(CLOUD) == cloud_before
+    assert backend.group_names(TEST) == []
+    assert_only_fixed_text(result)
+
+
+def test_every_save_names_the_test_container_and_no_card_of_the_cloud_is_read() -> None:
+    backend = world()
+
+    run(backend)
+
+    assert backend.saves
+    assert {save.container for save in backend.saves} == {TEST}
+    assert set(backend.card_reads) == {TEST}
+
+
+def test_when_the_note_save_is_refused_the_date_field_is_the_marker() -> None:
+    result = run(world(note_policy="save_error"))
+
+    assert result.lines["note_write"] == "no"
+    assert result.lines["note_write_failure"] == "unauthorized_keys"
+    assert result.lines["note_write_error_code"] == "102"
+    assert result.lines["note_read"] == "not_tried"
+    assert result.lines["marker_form"] == "date_field"
+    assert result.lines["cards_after"] == result.lines["cards_before"]
+
+
+def test_a_note_that_saves_and_comes_back_empty_is_not_a_marker() -> None:
+    result = run(world(note_policy="dropped"))
+
+    assert (result.lines["note_write"], result.lines["note_read"]) == ("yes", "empty")
+    assert result.lines["marker_form"] == "date_field"
+
+
+def test_a_note_fetch_that_fails_says_how_and_that_the_card_is_there() -> None:
+    result = run(world(note_policy="fetch_error"))
+
+    assert result.lines["note_write"] == "yes"
+    assert result.lines["note_read"] == "failed"
+    assert result.lines["note_read_failure"] == "unauthorized_keys"
+    assert result.lines["note_card_found_without_note_key"] == "yes"
+    assert result.lines["marker_form"] == "date_field"
+    assert result.lines["cards_after"] == result.lines["cards_before"]
+
+
+def test_a_date_whose_label_is_not_kept_is_not_a_marker() -> None:
+    result = run(world(note_policy="save_error", date_policy="label_lost"))
+
+    assert result.lines["date_label_kept"] == "no"
+    assert result.lines["date_value_kept"] == "yes"
+    assert result.lines["date_read"] == "different"
+    assert result.lines["marker_form"] == "none"
+
+
+def test_a_refused_date_is_recorded_and_the_other_probes_carry_on() -> None:
+    result = run(world(date_policy="save_error"))
+
+    assert (result.lines["date_write"], result.lines["date_read"]) == ("no", "not_tried")
+    assert result.lines["date_write_failure"] == "validation_type_mismatch"
+    assert result.lines["marker_form"] == "note"
+    assert result.lines["delete_group_keeps_cards"] == "yes"
+
+
+def test_a_save_that_keeps_its_good_parts_is_not_all_or_nothing_and_is_cleaned_up() -> None:
+    backend = world(atomic=False)
+
+    result = run(backend)
+
+    assert result.lines["atomic_unsaved_group_cards_left"] == "2"
+    assert result.lines["atomic_unsaved_group_groups_left"] == "1"
+    assert result.lines["atomic_unsaved_group_all_or_nothing"] == "no"
+    assert result.lines["atomic_unsaved_card_all_or_nothing"] == "no"
+    assert result.lines["cards_after"] == result.lines["cards_before"] == "0"
+    assert backend.group_names(TEST) == []
+
+
+def test_a_part_that_does_not_fail_leaves_the_question_untested() -> None:
+    result = run(world(refuses_unsaved_parts=False))
+
+    assert result.lines["atomic_unsaved_group_save_failed"] == "no"
+    assert result.lines["atomic_unsaved_group_all_or_nothing"] == "untested"
+    assert result.lines["cards_after"] == result.lines["cards_before"]
+
+
+def test_deleting_a_group_that_takes_its_cards_with_it_is_reported() -> None:
+    result = run(world(group_delete_removes_cards=True))
+
+    assert result.lines["cards_lost_by_group_delete"] == "2"
+    assert result.lines["delete_group_keeps_cards"] == "no"
+
+
+# -- the merge by hand
+
+
+def merge_setup(backend: FakeBackend) -> Result:
+    return probe(backend, "merge-setup", "--container", TEST)
+
+
+def merge_check(backend: FakeBackend) -> Result:
+    return probe(backend, "merge-check", "--container", TEST)
+
+
+MERGED = PEOPLE[4]
+
+
+def test_merge_setup_adds_two_cards_and_names_the_next_step() -> None:
+    backend = world()
+
+    result = merge_setup(backend)
+
+    assert result.status == 0
+    assert result.lines["merge_setup_note_included"] == "yes"
+    assert result.lines["merge_setup_cards"] == "2"
+    assert result.lines["next_step"] == "merge_the_two_cards_by_hand_then_run_merge_check"
+    assert backend.card_count(TEST) == 2
+    assert_only_fixed_text(result)
+
+
+def test_merge_setup_without_a_usable_note_still_adds_the_cards() -> None:
+    backend = world(note_policy="save_error")
+
+    result = merge_setup(backend)
+
+    assert result.lines["merge_setup_note_included"] == "no"
+    assert result.lines["merge_setup_save"] == "yes"
+    assert backend.card_count(TEST) == 2
+
+
+def test_merge_setup_does_not_add_a_second_pair() -> None:
+    backend = world()
+    backend.seed(TEST, *MERGED)
+
+    result = merge_setup(backend)
+
+    assert result.status == 1
+    assert result.lines["merge_person_present"] == "1"
+    assert backend.saves == []
+
+
+def test_merge_check_before_a_merge_reads_two_cards() -> None:
+    backend = world()
+    merge_setup(backend)
+
+    result = merge_check(backend)
+
+    assert result.status == 0
+    assert result.lines["merge_result"] == "not_merged"
+    assert (result.lines["merge_cards_raw"], result.lines["merge_cards_unified"]) == ("2", "2")
+
+
+def test_a_merge_into_one_card_keeps_both_markers() -> None:
+    backend = world()
+    merge_setup(backend)
+    backend.merge(TEST, *MERGED, into_one=True)
+
+    result = merge_check(backend)
+
+    assert result.lines["merge_result"] == "one_record"
+    assert result.lines["merge_note_markers"] == "2"
+    assert result.lines["merge_date_markers"] == "2"
+    assert result.lines["merge_marker_survives_note"] == "yes"
+    assert result.lines["merge_marker_survives_date"] == "yes"
+    assert_only_fixed_text(result)
+
+
+def test_linked_cards_read_as_one_unified_card_in_one_container() -> None:
+    backend = world()
+    merge_setup(backend)
+    backend.merge(TEST, *MERGED, into_one=False)
+
+    result = merge_check(backend)
+
+    assert result.lines["merge_result"] == "linked"
+    assert (result.lines["merge_cards_raw"], result.lines["merge_cards_unified"]) == ("2", "1")
+    assert result.lines["merge_unified_container_count"] == "1"
+
+
+def test_a_merge_that_loses_the_marker_says_so() -> None:
+    backend = world()
+    merge_setup(backend)
+    backend.merge(TEST, *MERGED, into_one=True)
+    backend.drop_marker(TEST)
+
+    result = merge_check(backend)
+
+    assert result.lines["merge_marker_survives_note"] == "no"
+    assert result.lines["merge_marker_survives_date"] == "no"
+
+
+def test_merge_check_when_the_note_cannot_be_read_still_reports_the_date() -> None:
+    backend = world()
+    merge_setup(backend)
+    backend.note_policy = "fetch_error"
+
+    result = merge_check(backend)
+
+    assert result.lines["merge_note_read"] == "failed"
+    assert result.lines["merge_note_read_failure"] == "unauthorized_keys"
+    assert result.lines["merge_date_markers"] == "2"
+    assert "merge_marker_survives_note" not in result.lines
+
+
+# -- cleanup
+
+
+def test_cleanup_removes_marked_cards_and_probe_groups_and_nothing_else() -> None:
+    backend = world()
+    backend.seed(TEST, "Own", "Card")
+    merge_setup(backend)
+
+    result = probe(backend, "cleanup", "--container", TEST)
+
+    assert result.status == 0
+    assert (result.lines["cleanup_cards"], result.lines["cleanup_groups"]) == ("2", "0")
+    assert result.lines["cards_after"] == "1"
+    assert backend.card_count(CLOUD) == 120
+
+
+def test_cleanup_declined_removes_nothing_and_with_nothing_to_remove_asks_nothing() -> None:
+    backend = world()
+    merge_setup(backend)
+
+    declined = probe(backend, "cleanup", "--container", TEST, answers=("n",))
+    assert (declined.status, backend.card_count(TEST)) == (1, 2)
+
+    probe(backend, "cleanup", "--container", TEST)
+    empty = probe(backend, "cleanup", "--container", TEST, answers=())
+    assert (empty.status, empty.prompts) == (0, [])
+
+
+# -- the marker, and what is printed
+
+
+def test_a_marker_line_is_the_words_and_a_real_date_and_nothing_else() -> None:
+    assert marker_line(TODAY) == "added by Glovebox 2026-12-21"
+    assert is_marker_line("added by Glovebox 2026-12-21")
+    for bad in (
+        "added by Glovebox 2026-13-21",
+        "added by Glovebox 2026-12-21 ",
+        " added by Glovebox 2026-12-21",
+        "Added by Glovebox 2026-12-21",
+        "added by Glovebox 2026-12-2",
+        "added by Glovebox ٢٠٢٦-١٢-٢١",
+    ):
+        assert not is_marker_line(bad)
+    assert note_markers("my own note\nadded by Glovebox 2026-12-21\nadded by Glovebox soon") == 1
+    assert note_markers(None) == 0
+
+
+def test_the_report_refuses_text_that_is_not_a_fixed_word() -> None:
+    report = Report(io.StringIO())
+
+    for text in ("Alice Example", "a@example.test", "+15550100", "", "Yes"):
+        with pytest.raises(ValueError, match="not a fixed word"):
+            report.line("key", text)
+
+
+def test_a_card_that_the_backend_raises_on_is_a_failure_line_not_a_crash() -> None:
+    backend = world()
+    backend.crash_on_save = "SENTINEL-ERROR-TEXT"
+
+    result = run(backend)
+
+    assert result.lines["note_failure"] == "exception"
+    assert "SENTINEL" not in result.text
+
+
+# -- the script and the packaging
+
+
+def test_the_script_without_pyobjc_says_so_and_exits_one() -> None:
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "read"], capture_output=True, text=True, timeout=60
+    )
+
+    if sys.platform == "darwin":
+        pytest.skip("the framework may be installed here")
+    assert result.returncode == 1
+    assert "framework_available: no" in result.stdout
+    assert result.stderr == ""
+
+
+def test_the_script_describes_itself() -> None:
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, timeout=60
+    )
+
+    assert result.returncode == 0
+    assert "merge-check" in result.stdout
+
+
+def test_the_gate_never_imports_the_contacts_package() -> None:
+    code = (
+        "import sys, glovebox.server, glovebox.cli\n"
+        "print(sorted(m for m in sys.modules if m.startswith('glovebox.contacts')))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=True
+    )
+
+    assert result.stdout.strip() == "[]"
