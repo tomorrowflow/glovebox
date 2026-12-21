@@ -20,7 +20,7 @@ from pathlib import Path
 
 from glovebox import db
 from glovebox.db import MINT_ATTEMPTS, new_handle
-from glovebox.formats import LABEL_RULE, MAX_ACCOUNTS, MINUTE_FORMAT, is_label
+from glovebox.formats import LABEL_RULE, MAX_ACCOUNTS, MINUTE_FORMAT, is_label, minute
 from glovebox.labels import contact_digest, contact_identity, normalized_label
 from glovebox.sources import CREDENTIALS_REQUIRED, SOURCE_KINDS
 
@@ -56,6 +56,50 @@ TOKEN_PATTERN = re.compile(r"[\x21-\x7e]{1,512}")  # printable ASCII, no whitesp
 class AccessError(Exception):
     """The operator asked for something that cannot be done. The message may repeat
     what the operator typed, and never a token or a credential."""
+
+
+class LabelsChanged(AccessError):
+    """A label is not what a reconciliation plan saw. The message names no contact."""
+
+
+LABELS_CHANGED = "the labels changed while the plan was open: run again"
+GATE_ORIGIN = "gate"
+CONTACTS_ORIGIN = "contacts"
+ORIGINS = (GATE_ORIGIN, CONTACTS_ORIGIN)
+
+
+@dataclass(frozen=True)
+class LabelChange:
+    """One line of a reconciliation's write: the label `contact` must have when the write
+    happens (`expected`, None for none) and the label it has afterwards (`label`, None to take
+    it away) with its `origin`. An addition expects none, a removal ends with none, and a line
+    whose label stays is a change of origin."""
+
+    contact: str
+    expected: str | None
+    label: str | None
+    origin: str = GATE_ORIGIN
+
+
+@dataclass(frozen=True)
+class LabelTie:
+    """A tie of a reconciliation's write: the messenger-only `identity`, the `card_identity`
+    it was found beside, and the `label` the plan saw the identity end with. The write refuses
+    a tie whose identity has another label (or none) by then, as it does a changed line."""
+
+    identity: str
+    card_identity: str
+    label: str
+
+
+@dataclass(frozen=True)
+class Reconciled:
+    """What the gate keeps of its last confirmed reconciliation: when it was, and how many
+    containers and cards it read. Counts only; nothing of a card."""
+
+    at: datetime
+    containers: int
+    cards: int
 
 
 @dataclass(frozen=True)
@@ -174,7 +218,12 @@ class Access:
         transaction labeled, in order: the ones its own statements inserted or changed, so a
         contact that another command labeled first is not among them."""
         checked = [(_checked_contact(contact), _checked_label(label)) for contact, label in labels]
-        conflict = "nothing" if insert_only else "update set label = excluded.label"
+        # A label typed or imported by the operator is the gate's own, whatever it was before.
+        conflict = (
+            "nothing"
+            if insert_only
+            else f"update set label = excluded.label, origin = '{GATE_ORIGIN}'"
+        )
         written = []
         with db.transaction(self._path) as database:
             key = db.meta_key(database, "handle_key")
@@ -192,8 +241,8 @@ class Access:
         """Take a contact's label away; True if it had one."""
         identity = _checked_contact(contact)
         with db.transaction(self._path) as database:
-            removed = database.execute("delete from contact_labels where identity = ?", (identity,))
-        return removed.rowcount > 0
+            removed = _delete_label(database, identity)
+        return removed > 0
 
     def contact_labels(self) -> list[tuple[str, str]]:
         """Every labeled contact, as its canonical identity and its label, by identity."""
@@ -202,6 +251,72 @@ class Access:
                 "select identity, label from contact_labels order by identity"
             ).fetchall()
         return [(str(identity), str(label)) for identity, label in rows]
+
+    def contact_label_origins(self) -> list[tuple[str, str, str]]:
+        """Every labeled contact as its identity, its label and its origin, by identity."""
+        with db.reader(self._path) as database:
+            rows = database.execute(
+                "select identity, label, origin from contact_labels order by identity"
+            ).fetchall()
+        return [(str(identity), str(label), str(origin)) for identity, label, origin in rows]
+
+    def contact_ties(self) -> list[tuple[str, str]]:
+        """Every tie, as the tied identity and the card identity it was found beside."""
+        with db.reader(self._path) as database:
+            rows = database.execute(
+                "select identity, card_identity from contact_ties order by identity, card_identity"
+            ).fetchall()
+        return [(str(identity), str(card)) for identity, card in rows]
+
+    def last_reconciliation(self) -> Reconciled | None:
+        """The last confirmed reconciliation, or None before the first."""
+        with db.reader(self._path) as database:
+            row = database.execute("select at, containers, cards from reconciliation").fetchone()
+        if row is None:
+            return None
+        at = datetime.strptime(row[0], MINUTE_FORMAT).replace(tzinfo=UTC)
+        return Reconciled(at, int(row[1]), int(row[2]))
+
+    def apply_reconciliation(
+        self,
+        changes: Sequence[LabelChange],
+        ties: Sequence[LabelTie],
+        reconciled: Reconciled,
+    ) -> None:
+        """Write a confirmed reconciliation: every line of `changes`, the `ties` (each a
+        messenger-only identity, the card identity it was found beside and the label that
+        identity has when the plan is done) and the time and counts of `reconciled`, in one
+        transaction, or nothing at all.
+
+        Each line is checked inside the transaction against the label its contact has by then;
+        one that differs from `expected`, whoever wrote it, refuses the whole write with
+        `LabelsChanged`. So is a tie whose identity, once the lines are applied, has another
+        label than the tie's (or none), a tie-only plan included: for an identity no line
+        touches that is the label the plan saw. A line that takes the label of a tied identity
+        away contradicts its tie and is refused the same way. A contact whose label goes loses
+        its ties.
+        """
+        checked = _checked_changes(changes)
+        checked_ties = _checked_ties(ties)
+        stamp = _checked_reconciled(reconciled)
+        with db.transaction(self._path) as database:
+            key = db.meta_key(database, "handle_key")
+            if any(_label_of(database, change.contact) != change.expected for change in checked):
+                raise LabelsChanged(LABELS_CHANGED)
+            for change in checked:
+                _write_change(database, key, change)
+            for tie in checked_ties:
+                if _label_of(database, tie.identity) != tie.label:
+                    raise LabelsChanged(LABELS_CHANGED)
+                database.execute(
+                    "insert or ignore into contact_ties (identity, card_identity) values (?, ?)",
+                    (tie.identity, tie.card_identity),
+                )
+            database.execute(
+                "insert or replace into reconciliation (only_row, at, containers, cards)"
+                " values (1, ?, ?, ?)",
+                stamp,
+            )
 
     def set_source(self, name: str, source: str) -> None:
         """Point an existing account at another source; its handle and tokens stay.
@@ -455,6 +570,75 @@ def _checked_label(text: str) -> str:
     if not is_label(label):
         raise AccessError(LABEL_RULE)
     return label
+
+
+def _checked_changes(changes: Sequence[LabelChange]) -> list[LabelChange]:
+    """The lines with canonical identities and labels in normal form C; a line that cannot
+    be written, or a second line for one contact, refuses the write."""
+    checked = []
+    for change in changes:
+        if change.origin not in ORIGINS:
+            raise AccessError(f"an origin is {' or '.join(ORIGINS)}")
+        label = None if change.label is None else _checked_label(change.label)
+        if label is None and change.expected is None:
+            raise AccessError("there is no label to take away")
+        checked.append(
+            LabelChange(_checked_contact(change.contact), change.expected, label, change.origin)
+        )
+    if len({change.contact for change in checked}) != len(checked):
+        raise AccessError("a contact is in one line of a reconciliation only")
+    return checked
+
+
+def _checked_ties(ties: Sequence[LabelTie]) -> list[LabelTie]:
+    """The ties with canonical identities and labels in normal form C, each once."""
+    return sorted(
+        {
+            LabelTie(
+                _checked_contact(tie.identity),
+                _checked_contact(tie.card_identity),
+                _checked_label(tie.label),
+            )
+            for tie in ties
+        },
+        key=lambda tie: (tie.identity, tie.card_identity, tie.label),
+    )
+
+
+def _checked_reconciled(reconciled: Reconciled) -> tuple[str, int, int]:
+    counts = (reconciled.containers, reconciled.cards)
+    if any(isinstance(count, bool) or not isinstance(count, int) or count < 0 for count in counts):
+        raise AccessError("a count of a reconciliation is a whole number from 0")
+    if reconciled.at.tzinfo is None:
+        raise AccessError("the time of a reconciliation has a time zone")
+    return (minute(reconciled.at.astimezone(UTC)), *counts)
+
+
+def _label_of(database: sqlite3.Connection, identity: str) -> str | None:
+    row = database.execute(
+        "select label from contact_labels where identity = ?", (identity,)
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def _delete_label(database: sqlite3.Connection, identity: str) -> int:
+    """Take a contact's label away, and with it the ties of that identity. Returns how many
+    labels went."""
+    removed = database.execute("delete from contact_labels where identity = ?", (identity,))
+    database.execute("delete from contact_ties where identity = ?", (identity,))
+    return removed.rowcount
+
+
+def _write_change(database: sqlite3.Connection, key: bytes, change: LabelChange) -> None:
+    if change.label is None:
+        _delete_label(database, change.contact)
+    else:
+        database.execute(
+            "insert into contact_labels (identity, digest, label, origin) values (?, ?, ?, ?)"
+            " on conflict (identity) do update"
+            " set label = excluded.label, origin = excluded.origin",
+            (change.contact, contact_digest(key, change.contact), change.label, change.origin),
+        )
 
 
 def _checked_contact(contact: str) -> str:

@@ -37,7 +37,19 @@ create table if not exists accounts (
 create table if not exists contact_labels (
     identity text primary key,
     digest text not null unique,
-    label text not null
+    label text not null,
+    origin text not null default 'gate'
+);
+create table if not exists contact_ties (
+    identity text not null,
+    card_identity text not null,
+    primary key (identity, card_identity)
+);
+create table if not exists reconciliation (
+    only_row integer primary key check (only_row = 1),
+    at text not null,
+    containers integer not null,
+    cards integer not null
 );
 create table if not exists tokens (
     id text primary key,
@@ -145,6 +157,14 @@ def prepare(path: Path) -> None:
         # account is read again, which every call does.
         if "label" not in {row[1] for row in database.execute("pragma table_info(accounts)")}:
             database.execute("alter table accounts add column label text")
+        # A database from before origins (GLB-3.03): every label that exists is the operator's
+        # own word, so its origin is `gate` until a confirmed reconciliation says otherwise.
+        if "origin" not in {
+            row[1] for row in database.execute("pragma table_info(contact_labels)")
+        }:
+            database.execute(
+                "alter table contact_labels add column origin text not null default 'gate'"
+            )
         if "contact_digest" not in {row[1] for row in database.execute("pragma table_info(items)")}:
             database.execute("alter table items add column contact_digest text not null default ''")
         # A database from before the fields that failed validation were recorded: the column is
