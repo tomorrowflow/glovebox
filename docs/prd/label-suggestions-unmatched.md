@@ -2,6 +2,8 @@
 
 **Status: proposed 2026-12-18, for the operator to decide the open questions at the end. Nothing here is built.** Vocabulary follows `CONTEXT.md`. The operator's decisions of 2026-12-18 are fixed and marked as such; everything else is a proposed default that the operator can change. The code was read at `59b9f77`.
 
+**Note of 2026-12-21 (GLB-3.00).** The operator decided that Contacts becomes the source of contact labels ([spec](contacts-source-of-truth.md), planned, not built). Once its tickets ship, two rules of this spec no longer hold: the people are read from the live address book and not from a vCard, and a confirmed reconciliation may rename and remove a label, where this spec says "labels are only added". The sections of the plan, the ranking, and the safeguards for held names and mail senders stay. Until then this spec and the guide describe what the code does.
+
 ## The problem
 
 After `glovebox label suggest --top 250` the gate holds 170 labels, and 182 of 3,914 stored items carry one. The Tobias the operator writes to is not labeled (14 cards of the export share that first name), so the agent cannot find the conversation with him by name.
