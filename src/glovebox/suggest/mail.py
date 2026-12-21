@@ -5,7 +5,8 @@ went to more than `MAX_RECIPIENTS` people: that is a circular, not a contact. A 
 inbox gives a `received` event for its sender. Every address is kept, on a card or not (GLB-2.11):
 which one is a person's is decided when the events are ranked, by the canonical identity, so a
 card's `EMAIL` matches as it always did. Only the address and the server's date of a message are
-read, never a name, a subject or a body.
+used: a source may receive a display name inside an address field, and drops it when it parses
+the field, so no name is in a `Mail` or an `Event`.
 """
 
 from collections.abc import Iterable

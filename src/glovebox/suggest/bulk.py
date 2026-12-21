@@ -1,7 +1,7 @@
 """Which mail senders are likely newsletters or no-reply addresses (GLB-2.11).
 
 A sender on no card is hidden from the plan by default when its **address alone** matches one of
-the rules below. Nothing else is read for it: not a subject, a body, a display name or a header
+the rules below. Nothing else is used for it: not a subject, a body, a display name or a header
 such as `List-Unsubscribe`, so a rule can only be as good as the address. A rule is a guess, and
 a person can have such an address (`news@family.example`), which is why `--include-bulk` lists
 the hidden senders again, marked with the rule that caught them.

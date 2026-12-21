@@ -10,8 +10,10 @@ gate's `imapmail` command set is a different one, but the two find the Sent fold
 same function, `imapmail.find_sent_folder`.
 
 The events of a message are those of `suggest.mail`; their time is the server's `INTERNALDATE`,
-never the `Date` header the sender wrote, and the only fields read are `To`, `Cc` and `From`: a
-display name, a subject and every other header are never asked for.
+never the `Date` header the sender wrote, and the only fields asked for are `To`, `Cc` and `From`:
+a subject and every other header are never asked for. An address field comes whole, so the server's
+answer can hold a display name beside each address: `_addresses` keeps the addresses and discards
+the names as it parses, and nothing else of them is used.
 """
 
 import imaplib
@@ -184,6 +186,8 @@ def _mail(
 
 
 def _addresses(header: bytes, fields: tuple[str, ...]) -> tuple[str, ...]:
+    """The distinct addresses of the `fields` of a header block; a display name beside an address
+    is parsed and dropped here."""
     message = message_from_bytes(header)
     values = [str(value) for name in fields for value in message.get_all(name, [])]
     return distinct(address for _, address in getaddresses(values))
