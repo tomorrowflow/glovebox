@@ -74,8 +74,9 @@ class LabelChange:
     happens (`expected`, None for none) and the label it has afterwards (`label`, None to take
     it away) with its `origin`. An addition expects none, a removal ends with none, and a line
     whose label stays is a change of origin. A label that is there must also have the origin the
-    plan saw (`expected_origin`; None checks none): the same text under another owner, a
-    `label add` that landed first, is as much a change as another text."""
+    plan saw (`expected_origin`; None checks none, and it means nothing for an addition): the
+    same text under another owner, a `label add` that landed first, is as much a change as
+    another text."""
 
     contact: str
     expected: str | None
@@ -291,11 +292,12 @@ class Access:
         identity has when the plan is done) and the time and counts of `reconciled`, in one
         transaction, or nothing at all.
 
-        Each line is checked inside the transaction against the label its contact has by then;
-        one that differs from `expected`, whoever wrote it, refuses the whole write with
-        `LabelsChanged`. So is a tie whose identity, once the lines are applied, has another
-        label than the tie's (or none), a tie-only plan included: for an identity no line
-        touches that is the label the plan saw. A line that takes the label of a tied identity
+        Each line is checked inside the transaction against the label its contact has by then,
+        and against its origin where the line names one (`expected_origin`); one that differs
+        from `expected`, whoever wrote it, or that is the same text under another owner,
+        refuses the whole write with `LabelsChanged`. So is a tie whose identity, once the
+        lines are applied, has another label than the tie's (or none), a tie-only plan
+        included: for an identity no line touches that is the label the plan saw. A line that takes the label of a tied identity
         away contradicts its tie and is refused the same way. A contact whose label goes loses
         its ties.
         """
