@@ -56,6 +56,31 @@ What is skipped, with the reason shown:
 
 An import never removes a label. A contact that is already labeled is shown as `same` or `relabel` and replaced only if you confirm. The write is one transaction: all of it or none.
 
+## Contacts (new)
+
+**Not yet usable (GLB-3.04, ticket 4 of [the Contacts spec](prd/contacts-source-of-truth.md)).** The plan below is built and tested over a fake address book, but no reader of Contacts ships yet (ticket 5), so `glovebox label import --contacts` stops at once with `glovebox: reading Contacts is not available in this release` and changes nothing. `glovebox label import FILE.vcf`, above, is unchanged and is still the way to import labels. This section says what `--contacts` will do, so that the first run holds no surprise.
+
+`glovebox label import --contacts [--default-region CC] [--fewer-cards]` reads the whole book and the gate's labels and shows what would change, in sections, after the whole plan:
+
+| Line | When | Asked |
+|---|---|---|
+| `new` | an identity of an adopted card has no label | `apply 1 new, 1 renamed, 3 that follow their card? [y/N/p]` |
+| `rename (old → new)` | an identity's label is not its card's label (a card the operator merged or renamed, and the WhatsApp IDs and the LID tied to it) | the same question |
+| follows its card | the label is already the card's and the gate wrote it: confirming makes its origin `contacts`. Counted, not listed | the same question |
+| `remove` | a label whose origin is `contacts`, on a number or address that is on no card, with the other labels Contacts wrote for that number (its WhatsApp IDs, the identities tied only to it). A label the gate wrote for the same number (`label add`) is never removed: it stays, and is offered a card | `remove 1 label? [y/N/p]` |
+| `new card` | a label the gate wrote, on a number or address that is on no card | `add 1 card to "Glovebox"? [y/N/p]`. Adding a card is ticket 7: a `y` adds nothing yet and says so |
+| `added by Glovebox, no label` | a card carries Glovebox's mark and none of its identities has a label | one line at a time, never in bulk |
+| kept as stored | an identity on two cards, one tied to two cards, a card whose name is no valid label, a person who is only an ID | counted, nothing asked |
+
+Only **adopted** cards are in the plan: a card with an identity that has a label in the gate. A card is never labeled because it is in the book, and nothing is joined by a name: an identity on two cards belongs to neither. A card's label is its given and family name as the card spells them (the company only if both are empty, never the nickname), and a name that is no valid label is counted and never trimmed.
+
+- **Names on a terminal only.** When the input and the output are not both a terminal, the plan is its counts (the first two lines, one count per section, the last two lines), nothing is asked and nothing is written.
+- **No `--yes`.** The flag is refused with a fixed line, so a run nobody answers changes nothing.
+- **Anything but `y` declines**, for that section only; nothing is remembered and the next plan holds the same lines. `p` asks the lines of a section one at a time. The exit status is 1 when you were asked and confirmed nothing.
+- **A stale plan writes nothing.** After the last answer the book and the labels are read again; if the plan differs, nothing is written and the command says to run again. The write is one transaction that checks each line's label and its origin, so a label you typed with `label add` in the meantime, even with the same text, is never overwritten or removed.
+- **An incomplete read proposes no removal.** Permission denied, a missing container, no pinned container or an enumeration that stopped are one fixed line and nothing is read. A read with fewer containers than the last confirmed reconciliation saw, or with more than a tenth fewer cards, proposes everything but removals and says so; `--fewer-cards` shows them. A card that could not be read, or a number in national form with no `--default-region` to join it by, holds the removals back too (`--fewer-cards` does not lift that), and a run that held its removals back keeps the card counts of the last confirmed reconciliation instead of lowering them.
+- **`label add` and `label remove`** write the gate alone and never open Contacts. A label typed with `label add` has the origin `gate`, and the next plan proposes the card's name for it; for a card whose name is no valid label the typed label stays. `label remove` takes the label away, and the next plan proposes it again as `new` while another identity of the card keeps its label.
+
 ## Suggesting whom to label from your messages
 
 An address book of 1,500 cards labels far too many people. `glovebox label suggest` proposes the few you actually write to, from the metadata of your own message sources, and writes labels only after you read the plan and confirm it. It is an offline command you start by hand: it is not part of the gate, reads nothing through it and runs on no schedule.

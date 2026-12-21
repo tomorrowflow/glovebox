@@ -10,6 +10,7 @@ import argparse
 import os
 import sys
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import TextIO
 from urllib.parse import urlsplit
@@ -17,7 +18,9 @@ from urllib.parse import urlsplit
 from glovebox import answered_stats, classification_stats, davcalendar, imapmail, label_diagnose
 from glovebox.access import OPERATIONS, Access, AccessError, Reconciled
 from glovebox.config import ConfigError, Settings
-from glovebox.contacts.book import BookEmpty, BookUnreadable
+from glovebox.contacts.book import BookEmpty, BookRefused, BookUnreadable, LiveBook
+from glovebox.contacts.live import open_live_book
+from glovebox.contacts.reconcile import reconcile
 from glovebox.contacts.vcard_book import VCardBook
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
 from glovebox.formats import minute
@@ -42,6 +45,7 @@ FIXTURE_ACCOUNT = "fixture"
 FIXTURE_TOKEN_VAR = "GLOVEBOX_FIXTURE_TOKEN"
 FIXTURE_URL_VAR = "GLOVEBOX_STANDIN_MAILBOX_MAIL"
 FIXTURE_FILE_VAR = "GLOVEBOX_MAIL_FIXTURE"
+YES_REFUSED = "--yes is not accepted with --contacts: every change is confirmed on a terminal"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -114,9 +118,26 @@ def build_parser() -> argparse.ArgumentParser:
         "import",
         help="label contacts from an exported vCard file; shows the plan, writes on confirmation",
     )
-    contact_import.add_argument("file", type=Path, help="the .vcf file (vCard 3.0 or 4.0)")
+    contact_import.add_argument(
+        "file", type=Path, nargs="?", help="the .vcf file (vCard 3.0 or 4.0)"
+    )
     contact_import.add_argument(
         "--yes", action="store_true", help="write without asking after showing the plan"
+    )
+    contact_import.add_argument(
+        "--contacts",
+        action="store_true",
+        help="reconcile the labels with the cards of Contacts instead of a file (not yet usable)",
+    )
+    contact_import.add_argument(
+        "--default-region",
+        metavar="CC",
+        help="with --contacts: read a number without a country code as dialed in this region",
+    )
+    contact_import.add_argument(
+        "--fewer-cards",
+        action="store_true",
+        help="with --contacts: show removals even if the read has fewer cards than last time",
     )
 
     contact_commands.add_parser(
@@ -254,9 +275,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def run(
-    argv: Sequence[str], env: Mapping[str, str], out: TextIO, err: TextIO, stdin: TextIO
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    out: TextIO,
+    err: TextIO,
+    stdin: TextIO,
+    *,
+    book: LiveBook | None = None,
+    now: datetime | None = None,
 ) -> int:
-    """Run one operator command; the exit status. `serve` is not run here."""
+    """Run one operator command; the exit status. `serve` is not run here. `book` replaces the
+    live reader of Contacts and `now` the clock, for tests."""
     args = build_parser().parse_args(argv)
     try:
         if args.command == "o365-login":
@@ -291,9 +320,9 @@ def run(
         if args.command == "account":
             return _account(args, access, out)
         if args.command == "label":
-            return _contact_labels(args, access, out, stdin)
+            return _contact_labels(args, access, out, stdin, book, now or settings.clock()())
         return _token(args, access, out, err)
-    except (AccessError, CredentialsError, ConfigError, SuggestError) as error:
+    except (AccessError, CredentialsError, ConfigError, SuggestError, BookRefused) as error:
         print(f"glovebox: {error}", file=err)
         return 1
 
@@ -399,13 +428,22 @@ def _account(args: argparse.Namespace, access: Access, out: TextIO) -> int:
     return 0
 
 
-def _contact_labels(args: argparse.Namespace, access: Access, out: TextIO, stdin: TextIO) -> int:
+def _contact_labels(
+    args: argparse.Namespace,
+    access: Access,
+    out: TextIO,
+    stdin: TextIO,
+    book: LiveBook | None,
+    now: datetime,
+) -> int:
     if args.action == "add":
         access.set_contact_label(args.contact, args.text)
         print("labeled it", file=out)
     elif args.action == "remove":
         removed = access.remove_contact_label(args.contact)
         print("took its label away" if removed else "it had no label", file=out)
+    elif args.action == "import" and args.contacts:
+        return _reconcile_contact_labels(args, access, out, stdin, book, now)
     elif args.action == "import":
         return _import_contact_labels(args, access, out, stdin)
     elif args.origins:
@@ -427,11 +465,40 @@ def _last_reconciled(last: Reconciled | None) -> str:
     )
 
 
+def _reconcile_contact_labels(
+    args: argparse.Namespace,
+    access: Access,
+    out: TextIO,
+    stdin: TextIO,
+    book: LiveBook | None,
+    now: datetime,
+) -> int:
+    """The reconciliation with Contacts (GLB-3.04). `--yes` is refused before anything is read:
+    a live source that a flag could confirm would be a sync job."""
+    if args.yes:
+        raise AccessError(YES_REFUSED)
+    if args.file is not None:
+        raise AccessError("give a file or --contacts, not both")
+    return reconcile(
+        access,
+        book if book is not None else open_live_book(),
+        now=now,
+        region=args.default_region,
+        fewer_cards=args.fewer_cards,
+        out=out,
+        stdin=stdin,
+    )
+
+
 def _import_contact_labels(
     args: argparse.Namespace, access: Access, out: TextIO, stdin: TextIO
 ) -> int:
     """Show what a vCard file would label and write it only once the operator confirms: the
     labels are the operator's because the operator chose the file and confirmed the plan."""
+    if args.file is None:
+        raise AccessError("give the .vcf file to import, or --contacts")
+    if args.default_region is not None or args.fewer_cards:
+        raise AccessError("--default-region and --fewer-cards are for --contacts")
     try:
         cards = VCardBook(args.file).cards()
     except BookUnreadable as error:

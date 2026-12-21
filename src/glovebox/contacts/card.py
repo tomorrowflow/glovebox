@@ -21,6 +21,7 @@ class Card:
     emails: tuple[str, ...] = ()
     numbers: tuple[str, ...] = ()
     problem: str | None = None  # why the card was not read; nothing else is set then
+    marked: bool = False  # the note or field that says Glovebox made it; no authority (GLB-3.00)
 
 
 def card_name(card: Card) -> str | None:

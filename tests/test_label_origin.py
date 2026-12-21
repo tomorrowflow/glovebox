@@ -185,9 +185,10 @@ async def served_labels(gate: RunningGate) -> list[str | None]:
 def test_the_read_path_names_neither_origin_nor_ties() -> None:
     """Only the schema, the operator's writes and its listing name the two additions: the
     store, the query and the output (what an agent is served) and the commands that read the
-    database read-only do not."""
+    database read-only do not. The operator's reconciliation (`contacts/plan.py` and
+    `contacts/reconcile.py`, GLB-3.04, which the gate never imports) is one of the writers."""
     names = re.compile(r"contact_labels\.origin|contact_ties|\breconciliation\b|\borigin\b.*label")
-    writers = {"db.py", "access.py", "cli.py"}
+    writers = {"db.py", "access.py", "cli.py", "plan.py", "reconcile.py"}
     found = {
         path.name: sorted(set(names.findall(text)))
         for path in SRC.rglob("*.py")
@@ -389,6 +390,37 @@ def test_a_tie_must_carry_the_label_its_identity_ends_with(gate_db: Path) -> Non
     assert access.contact_ties() == []
 
 
+def test_a_line_that_expects_an_origin_is_refused_when_the_same_label_changed_owner(
+    gate_db: Path,
+) -> None:
+    access = Access(gate_db)
+    access.set_contact_labels([(BOB, "Bob"), (ELLA, "Ella")])  # the origin `gate`
+    expected_from_contacts = LabelChange(
+        BOB, expected="Bob", label=None, origin="contacts", expected_origin="contacts"
+    )
+
+    with pytest.raises(LabelsChanged):
+        access.apply_reconciliation(
+            [LabelChange(ELLA, "Ella", "Ella Aaltonen", "contacts"), expected_from_contacts],
+            [],
+            reconciled(),
+        )
+
+    assert access.contact_label_origins() == [(BOB, "Bob", "gate"), (ELLA, "Ella", "gate")]
+    assert access.last_reconciliation() is None
+
+
+def test_a_line_that_expects_the_origin_the_label_has_is_written(gate_db: Path) -> None:
+    access = Access(gate_db)
+    access.set_contact_label(BOB, "Bob")
+
+    access.apply_reconciliation(
+        [LabelChange(BOB, "Bob", "Bob", "contacts", expected_origin="gate")], [], reconciled()
+    )
+
+    assert access.contact_label_origins() == [(BOB, "Bob", "contacts")]
+
+
 def test_a_label_that_is_not_what_the_plan_saw_refuses_the_whole_write(gate_db: Path) -> None:
     access = Access(gate_db)
     access.set_contact_labels([(BOB, "Bob"), (ELLA, "Ella")])
@@ -458,6 +490,8 @@ def test_a_line_that_breaks_the_label_rule_writes_nothing(gate_db: Path) -> None
         LabelChange(BOB, expected=None, label="Bob", origin="elsewhere"),
         LabelChange("", expected=None, label="Bob", origin="gate"),
         LabelChange(BOB, expected=None, label=None),  # a removal of nothing
+        LabelChange(BOB, expected="Bob", label="Bob", expected_origin="elsewhere"),
+        LabelChange(BOB, expected=None, label="Bob", expected_origin="gate"),  # an addition
     ],
 )
 def test_a_line_that_is_malformed_is_refused(gate_db: Path, bad: LabelChange) -> None:
