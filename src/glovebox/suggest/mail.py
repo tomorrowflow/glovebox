@@ -14,6 +14,9 @@ from glovebox.label_import import address_identity
 from glovebox.suggest.events import Event
 
 MAX_RECIPIENTS = 5
+# The `channel` of the events of the two mail sources (`imap.CHANNEL`, `o365.CHANNEL`): the plan
+# tells a sender that mail alone recorded from a messenger identity by it.
+MAIL_CHANNELS = frozenset({"imap", "o365"})
 
 
 @dataclass(frozen=True)
