@@ -235,7 +235,7 @@ def plan_reconciliation(
         if owners.get(key):
             continue
         # One number or address can hold labels of both origins: a removal takes the labels
-        # Contacts wrote and no other, and what the gate wrote is offered a card as before.
+        # Contacts wrote and no other, and the ones the gate wrote are offered a card.
         members = rows[key]
         from_contacts = [identity for identity in members if stored[identity][1] == CONTACTS_ORIGIN]
         from_gate = [identity for identity in members if stored[identity][1] == GATE_ORIGIN]

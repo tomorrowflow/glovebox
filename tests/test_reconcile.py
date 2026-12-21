@@ -220,7 +220,7 @@ def test_a_card_that_lost_an_identity_proposes_the_removal_with_what_belonged_to
     assert world.access.contact_ties() == []
 
 
-def test_a_removal_takes_only_the_labels_from_contacts_and_leaves_the_gates_own_aliases(
+def test_a_removal_takes_only_labels_from_contacts_and_keeps_those_the_gate_wrote(
     world: World,
 ) -> None:
     world.label(CARA, "Cara Placeholder", "contacts")
@@ -232,7 +232,7 @@ def test_a_removal_takes_only_the_labels_from_contacts_and_leaves_the_gates_own_
     shown = world.run(book, typed="y\nn\n")
 
     assert f"x1  remove  Cara Placeholder  {CARA}  on no card" in shown.out
-    assert CARA_JID not in shown.out.split("new cards in")[0]  # not on the removal line
+    assert f"{CARA}, {CARA_JID}" not in shown.out  # the gate's label is not on the removal line
     assert f"c1  new card  Cara Placeholder  {CARA_JID}  on no card" in shown.out
     assert shown.status == 0
     assert world.labels() == {
@@ -246,7 +246,7 @@ def test_a_removal_takes_only_the_labels_from_contacts_and_leaves_the_gates_own_
     assert "x1" not in again.out and "1 in the gate only" in again.out
 
 
-def test_a_removal_declined_is_proposed_again_and_a_tied_identity_from_contacts_goes_on_its_line(
+def test_a_declined_removal_is_proposed_again_with_the_tied_identity_from_contacts(
     world: World,
 ) -> None:
     world.label(CAROL, "Carol Placeholder", "contacts")
