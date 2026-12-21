@@ -26,6 +26,7 @@ from glovebox.suggest import imap, imessage, label_matches, o365, signal_desktop
 from glovebox.suggest.ask import STOP, Question, ask
 from glovebox.suggest.config import SourceConfig, load_config
 from glovebox.suggest.events import Links, SourceRead, SuggestError, merged
+from glovebox.suggest.mail import MAIL_CHANNELS
 from glovebox.suggest.names import Author, Held, Hint, Hints
 from glovebox.suggest.numbers import country_code
 from glovebox.suggest.people import (
@@ -36,7 +37,7 @@ from glovebox.suggest.people import (
     without_unmatched_rewrites,
 )
 from glovebox.suggest.ranking import Ranked, Standing, in_window, rank
-from glovebox.suggest.unmatched import Candidate, find_unmatched
+from glovebox.suggest.unmatched import Candidate, Unmatched, find_unmatched
 from glovebox.suggest.unproposed import (
     SharedIdentity,
     Unproposed,
@@ -52,6 +53,8 @@ DEFAULT_MORE = 50
 MAX_MORE = 250
 ON_A_CARD = "on a card, not proposed"
 NOT_ON_A_CARD = "not on a card"
+BULK_HIDDEN = "mail senders hidden as likely newsletters or no-reply"
+BULK_LISTED = "mail senders listed as likely newsletters or no-reply"
 # The letters that choose one of the cards that share an identity, without the one that stops.
 OFFER_LETTERS = ascii_lowercase.replace(STOP, "")
 # In front of the letter that chooses a name the contact chose for themselves.
@@ -81,6 +84,7 @@ def run(
     stdin: TextIO,
     more: int = DEFAULT_MORE,
     find: str | None = None,
+    include_bulk: bool = False,
 ) -> int:
     contacts = contacts.expanduser()  # a quoted `~/…` reaches us unexpanded, as in the docs
     config = load_config(config_path)
@@ -106,8 +110,6 @@ def run(
     labels = _existing_labels(config.gate_db)
     window = timedelta(days=365 * config.window_years)
     people, skipped = people_of(cards, code)
-    # Mail is read for the people of the address book only: no other address is kept.
-    wanted = frozenset(identity.value for person in people for identity in person.identities)
     # The gate's accounts are read for one thing only: which login files the sidecar must not use.
     gate_logins = (
         o365.gate_login_files(config.gate_db)
@@ -117,7 +119,7 @@ def run(
     # A name a messenger holds is read, shown and found by only where a person is typing and
     # reading: otherwise the stores are asked whether a name is held, never what it is.
     terminal = not yes and _is_terminal(stdin, out)
-    readers = _readers(wanted, gate_logins, terminal)
+    readers = _readers(gate_logins, terminal)
     reads = [_read(readers, source, now - window) for source in config.sources]
 
     events = [event for read in reads for event in read.events]
@@ -140,7 +142,7 @@ def run(
     already = [entry for entry in eligible if entry.person.labeled]
     held_names = _merged_names(reads)
     found = find_unmatched(
-        unowned, links, labels, on_cards, card_names(cards, code), now, held_names
+        unowned, links, labels, on_cards, card_names(cards, code), now, held_names, include_bulk
     )
 
     for line in _plan_lines(chosen, proposals, top, already):
@@ -154,6 +156,8 @@ def run(
         ("duplicate identities dropped", resolution.duplicates),
         ("unmatched messenger IDs", found.count),
     ]
+    if any(read.kind in MAIL_CHANNELS and read.failure is None for read in reads):
+        counts += _mail_counts(found, include_bulk)
     if links.conflicting:
         counts.append(("IDs with conflicting numbers, left without one", len(links.conflicting)))
     for name, count in counts:
@@ -176,6 +180,12 @@ def run(
         *_print_section(ON_A_CARD, unproposed, more, find, code, out),
         *_print_section(NOT_ON_A_CARD, found.candidates, more, find, code, out),
     ]
+    if find is not None and (matching := sum(c.matches(find, code) for c in found.hidden)):
+        print(
+            f'hidden mail senders matching "{shown(find.strip())}": {matching} '
+            "(--include-bulk lists them)",
+            file=out,
+        )
     if listed and not terminal:
         print("no question is asked: one is asked on a terminal, and not with --yes", file=out)
     selected = [(entry.person.label, entry.identities) for entry in chosen]
@@ -183,6 +193,18 @@ def run(
     status = _confirm_and_write(config.gate_db, selected, questions, labels, links, yes, out, stdin)
     _print_cleanup(contacts, config.sources, gate_logins, out)
     return status
+
+
+def _mail_counts(found: Unmatched, include_bulk: bool) -> list[tuple[str, int | str]]:
+    """The counts of the mail senders on no card (GLB-2.11), before `--find` and `--more`: all of
+    them, and the ones a rule marks as likely newsletters or no-reply addresses, hidden by default
+    and listed with `--include-bulk`. Pages never change them."""
+    bulk: tuple[str, int | str]
+    if include_bulk:
+        bulk = (BULK_LISTED, sum(1 for candidate in found.candidates if candidate.bulk))
+    else:
+        bulk = (BULK_HIDDEN, f"{len(found.hidden)} (--include-bulk lists them)")
+    return [("unmatched mail senders", found.mail_count), bulk]
 
 
 def _print_cleanup(
@@ -402,6 +424,11 @@ def _candidate_lines(
         f"     {key}) {hint.text}  {', '.join(hint.sources)}: {hint.author.value}"
         for key, hint in keyed
     ]
+    if candidate.bulk:
+        lines.append(
+            f"     likely newsletter or no-reply ({candidate.bulk}): "
+            "listed because of --include-bulk"
+        )
     hints = candidate.hints
     if hints.refused:
         other = "another name is" if keyed else "a name is"
@@ -485,18 +512,15 @@ def _merged_names(reads: Sequence[SourceRead]) -> dict[str, tuple[Held, ...]]:
     return names
 
 
-def _readers(
-    wanted: frozenset[str], gate_logins: Sequence[Path], reveal: bool
-) -> dict[str, Reader]:
-    """The reader of each kind: `wanted` is every identity on the vCard, `gate_logins` the login
-    files of the gate's accounts, and `reveal` whether a messenger's names may be read, which is
-    so on a terminal only."""
+def _readers(gate_logins: Sequence[Path], reveal: bool) -> dict[str, Reader]:
+    """The reader of each kind: `gate_logins` are the login files of the gate's accounts, and
+    `reveal` whether a messenger's names may be read, which is so on a terminal only."""
     return {
         "imessage": imessage.read_events,
         "whatsapp": partial(whatsapp.read_events, reveal=reveal),
         signal_desktop.KIND: partial(signal_desktop.read_events, reveal=reveal),
-        "imap": partial(imap.read_events, identities=wanted),
-        "o365": partial(o365.read_events, identities=wanted, gate_files=gate_logins),
+        "imap": imap.read_events,
+        "o365": partial(o365.read_events, gate_files=gate_logins),
     }
 
 

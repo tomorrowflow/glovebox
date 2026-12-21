@@ -152,7 +152,7 @@ def test_sent_items_and_inbox_give_the_events_and_only_the_allowed_fields_are_as
 
     assert status == 0, output
     assert plan_names(output) == ["Ella Aaltonen"]
-    assert "source 1 (o365 work): 4 events dated 2026-01-07 to 2026-01-10," in output
+    assert "source 1 (o365 work): 7 events dated 2026-01-07 to 2026-01-10," in output
     assert graph_queries(microsoft) == [
         (
             SENT_PATH,

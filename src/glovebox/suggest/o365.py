@@ -111,12 +111,11 @@ def _same_file(first: Path, second: Path) -> bool:
 def read_events(
     source: SourceConfig,
     since: datetime,
-    identities: Collection[str],
     gate_files: Collection[Path],
 ) -> SourceRead:
-    """The events of the source since `since`, of the `identities` only. `gate_files` are the
-    login files of the gate's accounts, which the sidecar must not use. The entry has passed
-    `check`."""
+    """The events of the source since `since`, of every address: which are on a card is decided
+    when the events are ranked. `gate_files` are the login files of the gate's accounts, which
+    the sidecar must not use. The entry has passed `check`."""
     started = time.monotonic()
     credentials = source.path("credentials")
     if is_gate_login(credentials, gate_files):
@@ -135,10 +134,10 @@ def read_events(
         try:
             fields = ("toRecipients", "ccRecipients")
             for mail in _mail(GRAPH_BASE, session, SENT_PATH, fields, "sentDateTime", since):
-                events += events_of(mail, CHANNEL, "sent", identities)
+                events += events_of(mail, CHANNEL, "sent")
             inbox = _mail(GRAPH_BASE, session, INBOX_PATH, ("from",), "receivedDateTime", since)
             for mail in inbox:
-                events += events_of(mail, CHANNEL, "received", identities)
+                events += events_of(mail, CHANNEL, "received")
         finally:
             remember(credentials, session)  # the token may have been refreshed while reading
     except SourceBlocked:

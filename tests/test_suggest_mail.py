@@ -363,9 +363,8 @@ def test_the_server_is_read_in_batches_of_a_thousand_and_progress_is_shown_per_f
     assert "imap mailbox.org, INBOX: 1 of 1 messages" in result.stderr.splitlines()
 
 
-def test_only_events_of_people_in_the_address_book_are_kept_and_dated_by_the_server(
-    tmp_path: Path,
-) -> None:
+def test_the_events_of_every_address_are_kept_and_dated_by_the_server(tmp_path: Path) -> None:
+    # An address on no card is kept too (GLB-2.11: `tests/test_suggest_mail_senders.py`).
     db = gate_db(tmp_path)
     sent = Folder(
         "Sent",
@@ -390,7 +389,7 @@ def test_only_events_of_people_in_the_address_book_are_kept_and_dated_by_the_ser
         result = suggest(db, contacts, config, "--yes")
 
     assert any(
-        line.startswith("source 1 (imap mailbox.org): 3 events dated 2026-01-07 to 2026-01-10,")
+        line.startswith("source 1 (imap mailbox.org): 6 events dated 2026-01-06 to 2026-01-10,")
         for line in result.stdout.splitlines()
     )
 
@@ -413,7 +412,7 @@ def test_a_server_that_answers_the_date_after_the_header_block_is_read_all_the_s
         result = suggest(db, contacts, config, "--yes")
 
     assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
-    assert "4 events dated 2026-01-05 to 2026-01-09," in result.stdout
+    assert "5 events dated 2026-01-04 to 2026-01-09," in result.stdout
 
 
 def test_an_imaps_source_is_read_over_tls_with_the_same_commands(tmp_path: Path) -> None:

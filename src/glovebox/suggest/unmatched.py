@@ -8,17 +8,23 @@ candidate: `+4915550101` in iMessage and Signal, its WhatsApp ID, and a LID that
 map joins to it count their contact days together, as the identities of one card do. A label goes
 under each identity a source actually recorded for the candidate, never under one that was only
 derived.
+
+An address that only mail recorded (`imap`, `o365`) is a **mail sender** (GLB-2.11): the same
+rules apply, with the address as the identity, the server's dates and no held name; mail must have
+been received from it, and a likely newsletter or no-reply address is hidden unless asked for.
 """
 
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import ClassVar
 
 from glovebox.label_import import E164
 from glovebox.suggest import find
+from glovebox.suggest.bulk import bulk_rule
 from glovebox.suggest.events import Event, Links
+from glovebox.suggest.mail import MAIL_CHANNELS
 from glovebox.suggest.names import Held, Hints, hints_of
 from glovebox.suggest.ranking import Standing, standing_of
 
@@ -33,6 +39,9 @@ class Candidate:
     standing: Standing
     names: tuple[str, ...]  # the names of the cards that hold the number: for `--find` only
     hints: Hints  # the names the messengers hold for it (GLB-2.04), where a terminal asked
+    # The rule (`suggest.bulk`) that marks a sender only mail recorded as a likely newsletter or
+    # no-reply address; None for any other. Such a sender is listed only under `--include-bulk`.
+    bulk: str | None = None
 
     def matches(self, text: str, country_code: str | None) -> bool:
         """Whether `text` names the candidate: part of one of its identities, of its number, of
@@ -51,7 +60,12 @@ class Candidate:
 @dataclass(frozen=True)
 class Unmatched:
     candidates: list[Candidate]  # at least one contact day; the eligible first, best score first
-    count: int  # every unmatched identity in the window, with a contact day or not
+    count: int  # every unmatched messenger identity in the window, with a contact day or not
+    # Every address that only mail recorded, that mail was received from, with a contact day or not.
+    mail_count: int = 0
+    # The senders that `--include-bulk` would add to `candidates`: with a contact day, and an
+    # address that a rule of `suggest.bulk` marks. Empty when the option is on.
+    hidden: list[Candidate] = field(default_factory=list)
 
 
 def find_unmatched(
@@ -62,13 +76,19 @@ def find_unmatched(
     names: Mapping[str, Sequence[str]],
     now: datetime,
     held_names: Mapping[str, Sequence[Held]],
+    include_bulk: bool = False,
 ) -> Unmatched:
     """The candidates among the events that belong to no person, and how many distinct
     identities there are in all: those a candidate lists and those of a chat with no contact
     day, so the count never says less than the lines do. `on_cards` is every identity that is
     on a card, those that two cards share included: none is a candidate, and none is the
     other ID of one. `held_names` are the names the messengers hold under an identity, which a
-    candidate takes for every identity a source recorded for it."""
+    candidate takes for every identity a source recorded for it.
+
+    An address that only mail recorded is a **mail sender** (GLB-2.11), counted apart
+    (`mail_count`) and a candidate only if mail was received from it, with the same contact-day
+    rule as any other; a likely newsletter or no-reply address is left out of the candidates into
+    `hidden` unless `include_bulk`."""
     groups: defaultdict[str, list[Event]] = defaultdict(list)
     event_identities: set[str] = set()
     for event in unowned:
@@ -77,35 +97,42 @@ def find_unmatched(
             continue
         groups[number or event.identity].append(event)
         event_identities.add(event.identity)
-    candidates = []
+    candidates: list[Candidate] = []
+    likely_bulk: list[Candidate] = []
     counted: set[str] = set()  # each identity once, aliases and chats with no sent day included
+    mail_counted: set[str] = set()
     for key, events in groups.items():
         channels = recorded_ids(events, links, event_identities, on_cards, key)
         identities = sorted(i for i in channels if i not in labels and i not in on_cards)
-        counted.update(identities)
         standing = standing_of(events, now)
+        mail_only = all(
+            channel in MAIL_CHANNELS for sources in channels.values() for channel in sources
+        )
+        if mail_only and not standing.received:
+            continue
+        (mail_counted if mail_only else counted).update(identities)
         if not identities or standing.contact_days == 0:
             continue
         number = key if E164.fullmatch(key) else None
-        hidden = None
+        why_hidden = None
         if number is None:
-            hidden = next((links.hidden[i] for i in identities if i in links.hidden), None)
+            why_hidden = next((links.hidden[i] for i in identities if i in links.hidden), None)
         held_by = dict.fromkeys(
             name for value in (*identities, number) if value for name in names.get(value, ())
         )
-        candidates.append(
-            Candidate(
-                tuple(identities),
-                {i: tuple(sorted(channels[i])) for i in identities},
-                number,
-                hidden,
-                standing,
-                tuple(held_by),
-                hints_of(name for i in channels for name in held_names.get(i, ())),
-            )
+        candidate = Candidate(
+            tuple(identities),
+            {i: tuple(sorted(channels[i])) for i in identities},
+            number,
+            why_hidden,
+            standing,
+            tuple(held_by),
+            hints_of(name for i in channels for name in held_names.get(i, ())),
+            bulk_rule(identities[0]) if mail_only else None,
         )
+        (likely_bulk if candidate.bulk and not include_bulk else candidates).append(candidate)
     candidates.sort(key=lambda c: (not c.standing.eligible, -c.standing.score, c.identities))
-    return Unmatched(candidates, len(counted))
+    return Unmatched(candidates, len(counted), len(mail_counted), likely_bulk)
 
 
 def recorded_ids(
