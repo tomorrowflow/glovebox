@@ -43,8 +43,7 @@ def config(
 def refusal_of(framework: FakeFramework | None, settings: ContactsConfig) -> Refusal:
     with pytest.raises(BookRefused) as refused:
         open_live_book(settings, factory_of(framework)).read()
-    reason = next(r for r in Refusal if r.value == str(refused.value))
-    return reason
+    return next(r for r in Refusal if r.value == str(refused.value))
 
 
 # -- a whole read of the book
