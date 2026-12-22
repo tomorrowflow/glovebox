@@ -179,6 +179,43 @@ It prints one `key: value` line each: a fixed word, yes or no, or a count, never
 
 A config marked `test` over the service's database is refused with one fixed line before anything is read: try it once, with `"test": true` and the service's `gate_db`, and report that it was refused.
 
+## Suggesting from Contacts: the operator's run (GLB-3.06)
+
+`glovebox label suggest --contacts --config PATH` (`docs/contact-labels.md`, "Suggesting from Contacts") is **operator-run** for the reasons of the two runs above: it needs your login session, an address book and the Terminal permission. It reads Contacts and the message sources you name and **writes nothing to Contacts**: the reader has no call that writes. What it can write is to the gate's database: labels and ties, in one transaction, only after you confirm on the terminal (`--yes` is refused). So, by the operator's acceptance addendum of 2026-12-22, **the first step is a backup of the gate's database**, and **a run on the service's database before this ticket is merged is answered `n` to every write question** (the bulk question, each per-person question, each tie question): on 2026-12-22 an unmerged reader was answered `y` twice on the service's database with no backup, and the result could not be restored exactly (GLB-3.05).
+
+Report counts and yes or no, never a name, a number or an identifier.
+
+1. **Back up the gate's database, mode `0600`, beside it.** Do this first, and again before any run that can write (the commands are the same for the scratch database below, with `GLOVEBOX_DB` set to it):
+
+   ```sh
+   set -a; . ~/.config/glovebox/gate.env; set +a    # GLOVEBOX_DB: the service's database
+   BACKUP="$GLOVEBOX_DB.backup-GLB-3.06-$(date +%Y%m%dT%H%M)"
+   (umask 077; sqlite3 "$GLOVEBOX_DB" ".backup '$BACKUP'")
+   chmod 600 "$BACKUP"
+   ls -l "$BACKUP"
+   sqlite3 "$BACKUP" "pragma integrity_check"
+   for file in "$BACKUP" "$GLOVEBOX_DB"; do
+     sqlite3 "$file" "select count(*) from contact_labels; select count(*) from contact_ties; select count(*) from reconciliation"
+   done
+   ```
+
+   `ls` must show `-rw-------`, `integrity_check` must print `ok`, and the three counts of the backup must equal those of the database; note them. The backup holds the database's secret key and the digests of the agent tokens: it stays next to the database, is never printed, copied or sent, and you delete it by hand once the run is accepted.
+2. **The test container and the synthetic stores.** Make the test container as for the probe (an account that is not the default, at most 50 cards; `.venv/bin/glovebox contacts check --ids` lists the containers) and add two cards to it: `Bob Sample`, `+4915550101`, and `Cara Stone`, `+4915550102`. Then, from the checkout, with the `dev` extra installed (`.venv/bin/pip install -c constraints.txt -e ".[contacts,dev]"`):
+
+   ```sh
+   .venv/bin/python scripts/suggest_scratch.py ~/Documents/glovebox-sidecar/scratch --container ID_OF_THE_TEST_CONTAINER
+   ```
+
+   It makes, in a new folder, synthetic message stores (a WhatsApp chat under a LID that its map joins to Bob's number, an iMessage chat with Cara, and a chat under a LID nothing joins), an empty scratch gate database and `sidecar.json` (mode `0600`, `"test": true`), and prints the path of the config and the clock to pin. Nothing in them is real, and the scratch database is empty, so the first run has nothing to back up; back it up as in step 1 before you repeat a run.
+3. **The run in the test container.** With `export GLOVEBOX_FIXED_NOW=2026-01-10T12:00:00Z` (the stores are dated to that clock) and `GLOVEBOX_DB` set to the scratch database `.../scratch/gate.db`: `.venv/bin/glovebox label suggest --contacts --config ~/Documents/glovebox-sidecar/scratch/sidecar.json`. The counts of the reconciliation come first and name the test container; the plan proposes Bob and Cara and a line for the chat that is only an ID. Report whether Bob's row says `ties: ... to +4915550101`. Answer `y` to the bulk question and type a label at the line of the chat that is only an ID. Then:
+   - `.venv/bin/glovebox label list --origins`: the labels of Bob's number and of his LID are `Bob Sample`, origin `gate`, and the time of the last reconciliation is still `never` (report yes or no).
+   - `sqlite3 "$GLOVEBOX_DB" "select count(*) from contact_ties"` prints `1` (report yes or no: one tie, Bob's LID to his number; the ID with no number has none).
+   - In Contacts, rename Bob's card to `Robert Sample`, then `.venv/bin/glovebox label import --contacts --config ~/Documents/glovebox-sidecar/scratch/sidecar.json`: the rename line carries the LID, marked `(tie)`. Answer `y`; `label list --origins` shows Bob's number and his LID as `Robert Sample`, origin `contacts` (report yes or no). The chat that is only an ID is untouched and counted `in the gate only`.
+   - Run the command once more, answering `n`, and report whether it lists nothing more to tie.
+4. **The book, answered `n`.** Back up the service's database (step 1). Write `~/Documents/glovebox-sidecar/sidecar.json` (mode `0600`) as in "Reading Contacts: the live reader", step 4 (the service's `gate_db`, the iCloud container, no `"test"`), unset `GLOVEBOX_FIXED_NOW`, and run `.venv/bin/glovebox label suggest --contacts --config ~/Documents/glovebox-sidecar/sidecar.json`. **Answer `n` to the bulk question and press Enter at every per-person question, or `q`; answer `n` to every tie question.** The exit status is 1 (you were asked and confirmed nothing). Report the counts of the reconciliation, how many people the plan proposes, how many lines `labeled IDs that a store now ties to a card` lists, and that nothing changed: repeat the counts of step 1 (they equal the ones noted), and `label list --origins` shows the same `last reconciled` line as before.
+
+If a run before the merge was answered `y` on the service's database by mistake, do not edit the file: stop the gate, follow "Rolling back" in "Deploying a release that migrates the database", restoring the backup of step 1.
+
 ## Production runbook
 
 The operator does this as `frogger` on the Mac mini. Tickets and agents never administer production: no ticket installs, configures or restarts it, and no agent issues tokens or reads its host. An agent may use production only through the gate, with a scoped, operator-issued agent token (today the `main` agent, see "Publishing production to the tailnet"); that token reads permitted fields of the accounts it is issued for and nothing else. Production secrets and upstream credentials exist only on the production host in files that the agents' users cannot read (ADR 0004).
