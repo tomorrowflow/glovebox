@@ -47,9 +47,8 @@ class Question:
 
 
 class Asked(NamedTuple):
-    labels: list[
-        tuple[str, tuple[str, ...]]
-    ]  # what was typed, each with the identities of its line
+    # What was typed, each label with the identities of its line.
+    labels: list[tuple[str, tuple[str, ...]]]
     stopped: bool  # `q`, or the end of the input: the caller asks nothing more
 
 
