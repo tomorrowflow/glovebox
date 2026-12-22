@@ -88,11 +88,11 @@ The probe (ticket 1) gave the operator no reason against it. What would still ch
 ### Permission, and recovery
 
 - **The prompt.** The first command that reads the book asks macOS for access. Started from Terminal.app, the request is attributed to Terminal, and macOS asks once whether Terminal may access the contacts. The grant is to Terminal, so every command started there can then read Contacts; the operator may switch it off again after a run (System Settings, Privacy & Security, Contacts).
-- **Not over SSH.** A session with no window cannot show the prompt. The commands are run in Terminal.app on the mini (screen sharing counts).
+- **Not over SSH.** A session with no window cannot show the prompt: the probe found access going from not determined to denied over SSH, with no dialog. The commands are run in Terminal.app on the mini (screen sharing counts).
 - **Recovery.** Denied or switched off: enable Terminal under System Settings, Privacy & Security, Contacts. To be asked again: `tccutil reset AddressBook com.apple.Terminal`. The command names this in its fixed failure text.
 - **Any status but full access fails closed.** Not determined after the request, denied, restricted, or a limited selection where the system offers one: the command prints one fixed line, reads no card, proposes nothing and exits 1. A part of the book is never reconciled.
 
-That a Python started from Terminal is attributed to Terminal, and which statuses this macOS reports, are from knowledge of macOS and are checked by ticket 1 before anything depends on them.
+The probe (ticket 1, macOS 27, 2026-12-22) checked this: in Terminal the status started as not determined, the first dialog went unanswered for 60 seconds and timed out, and a second attempt after a reset was granted.
 
 ### What is read
 
@@ -349,21 +349,19 @@ In order. IDs are proposals. Every automated proof runs on the factory nodes wit
 
 | Question | Probe line or lines | Answer |
 |---|---|---|
-| Does the prompt appear for a Python started from Terminal? | `status_before: not_determined`, `access_request_returned`, `status_after`, and the operator's sight of the dialog | not recorded |
-| What happens over SSH? | `session: ssh`, `access_request_returned`, `access_granted`, `status_after` | not recorded |
-| Statuses this macOS reports | `status_before`, `status_after` | not recorded |
-| Containers, types, the default, a local one beside iCloud | `containers`, `container_N_type`, `container_N_cards`, `container_N_groups`, `container_N_default`, `container_local_present`, `test_container_type`, `other_containers`, and that `run` passed the guard and saved in it (`guard`, `note_write` or `date_write`) | The guard passed and the probe saved in the test container. The cleanup of what the run made was exact: the container held 1 card and 0 groups before and after. Types, card counts and the default of the containers, and whether a local one sits beside iCloud: not recorded |
+| Does the prompt appear for a Python started from Terminal? | `status_before: not_determined`, `access_request_returned`, `status_after`, and the operator's sight of the dialog | Yes, on macOS 27. The status started as not determined. The first dialog went unanswered for 60 seconds and timed out; the second attempt, after a reset, was granted: full access (authorized) |
+| What happens over SSH? | `session: ssh`, `access_request_returned`, `access_granted`, `status_after` | The framework was available, but access went from not determined to denied with no dialog (authorization denied, error 100) |
+| Statuses this macOS reports | `status_before`, `status_after` | Not determined before the request, in both sessions. After it: authorized in Terminal (second attempt) and denied over SSH |
+| Containers, types, the default, a local one beside iCloud | `containers`, `container_N_type`, `container_N_cards`, `container_N_groups`, `container_N_default`, `container_local_present`, `test_container_type`, `other_containers`, and that `run` passed the guard and saved in it (`guard`, `note_write` or `date_write`) | The guard passed and the probe saved in the test container. The cleanup of what the run made was exact: the container held 1 card and 0 groups before and after. The mini has two containers: one CardDAV, which is the default (1,575 cards and 1 group), and one local, which is not the default (1 card and 0 groups). The local one is usable alongside the CardDAV one |
 | Can a note be written and read back; if not, how does it fail? | `note_write`, `note_write_failure`, `note_write_error_code`, `note_read`, `note_read_failure`, `note_card_found_without_note_key` | No. The write was refused with error code 134092; the read was not tried, so what a read does without the entitlement is not established |
 | Can a labeled date? | `date_write`, `date_read`, `date_label_kept`, `date_value_kept` | Yes. It was written and read back with its label and its value intact |
 | Which marker is usable (open question 1) | `marker_form`: `note`, `date_field` or `none` | `date_field` |
 | Is one save with cards and memberships all or nothing when a part fails? | `atomic_unsaved_group_*`, `atomic_unsaved_card_*`: `save_failed`, `cards_left`, `groups_left`, `all_or_nothing` (`untested` if the part did not fail) | Untested, not proven. Both failure cases the probe tries succeeded, so no part failed and nothing is known about what a failed save leaves behind |
 | Does one save with cards and memberships work, and how many members? | `membership_save`, `members_after_save` | Yes. The group held 2 members after the save |
 | Does deleting a group leave its cards? | `group_delete`, `group_removed`, `cards_lost_by_group_delete`, `delete_group_keeps_cards` | Yes. Deleting the group lost 0 cards |
-| How are linked cards read; how is a card mapped to its container? | `cards_raw`, `cards_unified`, `unified_equals_raw`, `container_of_card_found`, `container_of_card_is_the_test_container`, `container_of_unified_card_found`, `container_of_unified_card_is_the_test_container`, `reading_failure`, `merge_result` (`one_record`, `linked`, `not_merged`), `merge_cards_raw`, `merge_cards_unified`, `merge_unified_container_count` | The test container read 8 cards raw and 8 unified, so the two counts were equal. The mapping of a card to its container and the merge lines (`merge_result` and the counts after it): not recorded |
-| After a merge by hand, does the marker survive? | `merge_marker_survives_note`, `merge_marker_survives_date`, `merge_note_markers`, `merge_date_markers`, `merge_note_read` | The labeled date survived the operator's merge of two cards into one. The note marker could not be tried, because the note could not be written |
+| How are linked cards read; how is a card mapped to its container? | `cards_raw`, `cards_unified`, `unified_equals_raw`, `container_of_card_found`, `container_of_card_is_the_test_container`, `container_of_unified_card_found`, `container_of_unified_card_is_the_test_container`, `reading_failure`, `merge_result` (`one_record`, `linked`, `not_merged`), `merge_cards_raw`, `merge_cards_unified`, `merge_unified_container_count` | The test container read 8 cards raw and 8 unified, so the two counts were equal. Both the raw and the unified card mapped to the test container. After the operator merged two cards by hand, the container held one raw and one unified record (`one_record`), with one unified container |
+| After a merge by hand, does the marker survive? | `merge_marker_survives_note`, `merge_marker_survives_date`, `merge_note_markers`, `merge_date_markers`, `merge_note_read` | One date marker survived the operator's merge of two cards into one, and 0 note markers did, because the note could not be written |
 | Is PyObjC enough (open question 2)? | the run itself: every line above came from a Python started from Terminal | Yes. The operator adopted PyObjC |
-
-**Not recorded** means that the operator's report, as it reached this ticket (GLB-3.11), gave no value for it; none is guessed here.
 
 ### 2. GLB-3.02 The `Book` seam, the card record and the label of a card
 
