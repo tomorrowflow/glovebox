@@ -58,11 +58,11 @@ def ask(
     out: TextIO,
     stdin: TextIO,
 ) -> Asked:
-    """The labels the operator typed, each with the identities of its line, in the order of the
-    lines. `named_elsewhere(label)` is how many other contacts already have the label (in the
-    gate, or in the bulk answer), and the labels typed here are counted on top of it. Asking
-    stops at `q` or where the input ends, and `stopped` says so, so that the caller asks no
-    other question after it."""
+    """What the operator typed: the labels, each with the identities of its line, in the order of
+    the lines, and whether asking stopped, at `q` or where the input ends, so that the caller asks
+    no other question after it. `named_elsewhere(label)` is how many other contacts already have
+    the label (in the gate, or in the bulk answer), and the labels typed here are counted on top
+    of it."""
     chosen: list[tuple[str, tuple[str, ...]]] = []
     for question in questions:
         label = _answer(question, out, stdin)

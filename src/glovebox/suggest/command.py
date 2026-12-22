@@ -360,11 +360,13 @@ def _confirm_and_write(
     was written or there was nothing to propose. The end of the input stops the questions as `q`
     does, and keeps what was confirmed. With a `tie_plan` (`--contacts`) the ties go in the same
     transaction: those found beside a label with that label's confirmation, and the ones a store
-    newly gives with the line they are on."""
+    newly gives with the line they are on. `q` at a label question, or the end of the input at
+    the bulk question or a label question, also ends the tie questions: none is asked after it
+    (a `q` at a tie question is an answer of no, as any answer but `y` is)."""
     confirmed: list[tuple[str, tuple[str, ...]]] = []
     tied: list[LabelTie] = []
     asked = False
-    stopped = False  # `q`, or the end of the input, at a label question
+    stopped = False
     try:
         identities = _identity_count(selected)
         if identities and yes:
@@ -373,7 +375,9 @@ def _confirm_and_write(
             out.write(f"write {identities} label(s) for {len(selected)} contact(s)? [y/N] ")
             out.flush()
             asked = True
-            if stdin.readline().strip().lower() in ("y", "yes"):
+            answer = stdin.readline()
+            stopped = not answer
+            if answer.strip().lower() in ("y", "yes"):
                 confirmed = list(selected)
         if tie_plan is not None and confirmed:
             # The people within `--top` are confirmed together with the ties on their lines.
@@ -381,14 +385,14 @@ def _confirm_and_write(
         if questions:
             print("", file=out)
             asked = True
-            typed = ask(
+            answers = ask(
                 questions,
                 lambda label: _named_elsewhere(label, labels, links, confirmed),
                 out,
                 stdin,
             )
-            confirmed += typed.labels
-            stopped = typed.stopped
+            confirmed += answers.labels
+            stopped = stopped or answers.stopped
             if confirmed:
                 summary = f"{_identity_count(confirmed)} label(s) for {len(confirmed)} contact(s)"
                 print(f"confirmed: {summary}", file=out)

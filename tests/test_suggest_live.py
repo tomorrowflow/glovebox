@@ -443,6 +443,37 @@ def test_the_end_of_the_input_at_a_label_question_asks_no_tie_question(world: Wo
     assert Access(world.db).contact_ties() == []
 
 
+def test_q_between_label_questions_leaves_the_later_ones_unasked(world: World) -> None:
+    book = a_person_to_label_and_a_tie_to_record(world)
+    eve = "+4915550105"
+    converse(world.messages, eve, sent=[0, 1, 2], received=[3])
+
+    status, output = run(world, book, typed="Cara Stone\nq\nEve Late\ny\n")
+
+    assert status == 0
+    assert f"u2 {eve}: label?" in output and "u3 " not in output
+    assert "record the tie(s)?" not in output
+    labels = dict(Access(world.db).contact_labels())
+    assert labels[CARA] == "Cara Stone" and eve not in labels
+    assert Access(world.db).contact_ties() == []
+
+
+def test_the_end_of_the_input_at_the_bulk_question_asks_no_tie_question(world: World) -> None:
+    lid_chat(world)
+    link(world, LID, "4915550101")
+    for identity in (BOB, LID):
+        Access(world.db).set_contact_label(identity, "Bob Sample")
+    dora = "+4915550104"
+    converse(world.messages, dora, sent=[0, 1, 2], received=[3])
+    book = FakeBook(BOB_CARD, Card(given_name="Dora", family_name="Quinn", numbers=(dora,)))
+
+    status, output = run(world, book, typed="")
+
+    assert status == 1
+    assert "write 1 label(s) for 1 contact(s)? [y/N] " in output
+    assert "record the tie(s)?" not in output
+
+
 def test_a_newly_given_tie_is_listed_on_a_pipe_and_never_written_there(world: World) -> None:
     lid_chat(world)
     link(world, LID, "4915550101")
