@@ -25,7 +25,7 @@ from tests.conftest import clean_environment
 from tests.fake_book import FakeBook
 from tests.fake_framework import FakeContainer, FakeFramework, factory_of
 from tests.reconcile_world import World as ReconcileWorld
-from tests.suggest_fixtures import NOW_AT, Session, converse
+from tests.suggest_fixtures import NOW_AT, Session, address_book, card, converse
 from tests.suggest_world import Terminal, World, make_world
 
 BOB = "+4915550101"
@@ -458,20 +458,51 @@ def test_q_between_label_questions_leaves_the_later_ones_unasked(world: World) -
     assert Access(world.db).contact_ties() == []
 
 
-def test_the_end_of_the_input_at_the_bulk_question_asks_no_tie_question(world: World) -> None:
+def test_the_end_of_the_input_at_the_bulk_question_asks_no_label_and_no_tie_question(
+    world: World,
+) -> None:
+    # Dora is the bulk question's, Eve a number on no card (a label question), and Bob's LID
+    # a tie to record: after the end of the input at the bulk question none of the rest is asked.
     lid_chat(world)
     link(world, LID, "4915550101")
     for identity in (BOB, LID):
         Access(world.db).set_contact_label(identity, "Bob Sample")
-    dora = "+4915550104"
-    converse(world.messages, dora, sent=[0, 1, 2], received=[3])
+    dora, eve = "+4915550104", "+4915550105"
+    for number in (dora, eve):
+        converse(world.messages, number, sent=[0, 1, 2], received=[3])
     book = FakeBook(BOB_CARD, Card(given_name="Dora", family_name="Quinn", numbers=(dora,)))
+    before = gate_state(world.db)
 
     status, output = run(world, book, typed="")
 
     assert status == 1
     assert "write 1 label(s) for 1 contact(s)? [y/N] " in output
-    assert "record the tie(s)?" not in output
+    assert "label?" not in output and "record the tie(s)?" not in output
+    assert f"u1  imessage {eve}" in output  # the line is listed: it is only not asked
+    assert output.endswith("nothing written\n")
+    assert gate_state(world.db) == before
+
+
+def test_a_vcard_run_goes_on_to_its_label_questions_after_the_end_of_the_input_as_it_did(
+    world: World,
+) -> None:
+    for number in ("+4915550104", "+4915550105"):
+        converse(world.messages, number, sent=[0, 1, 2], received=[3])
+    out = Terminal()
+
+    command.run(
+        address_book(world.tmp_path, card("Dora Quinn", numbers=("+4915550104",))),
+        world.config,
+        top=100,
+        region=None,
+        yes=False,
+        now=NOW_AT,
+        out=out,
+        stdin=Terminal(""),
+    )
+
+    assert "write 1 label(s) for 1 contact(s)? [y/N] " in out.getvalue()
+    assert "u1 +4915550105: label?" in out.getvalue()
 
 
 def test_a_newly_given_tie_is_listed_on_a_pipe_and_never_written_there(world: World) -> None:

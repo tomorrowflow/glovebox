@@ -361,8 +361,9 @@ def _confirm_and_write(
     does, and keeps what was confirmed. With a `tie_plan` (`--contacts`) the ties go in the same
     transaction: those found beside a label with that label's confirmation, and the ones a store
     newly gives with the line they are on. `q` at a label question, or the end of the input at
-    the bulk question or a label question, also ends the tie questions: none is asked after it
-    (a `q` at a tie question is an answer of no, as any answer but `y` is)."""
+    the bulk question or a label question, also ends every question after it, the label and tie
+    questions of a `--contacts` run (a `q` at a tie question is an answer of no, as any answer
+    but `y` is)."""
     confirmed: list[tuple[str, tuple[str, ...]]] = []
     tied: list[LabelTie] = []
     asked = False
@@ -376,13 +377,15 @@ def _confirm_and_write(
             out.flush()
             asked = True
             answer = stdin.readline()
-            stopped = not answer
+            # The end of the input here ends every question after it, for `--contacts`; a vCard
+            # run goes on to its label questions as it always did.
+            stopped = tie_plan is not None and not answer
             if answer.strip().lower() in ("y", "yes"):
                 confirmed = list(selected)
         if tie_plan is not None and confirmed:
             # The people within `--top` are confirmed together with the ties on their lines.
             tied += [tie for line in tie_plan.carried for tie in line.ties]
-        if questions:
+        if questions and not stopped:
             print("", file=out)
             asked = True
             answers = ask(
