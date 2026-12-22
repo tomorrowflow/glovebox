@@ -415,13 +415,12 @@ def _confirm_and_write(
         print(f"{count - len(inserted)} already labeled meanwhile, left as they are", file=out)
     if tie_plan is not None:
         print(f"wrote {new_ties} tie(s)", file=out)
-    if inserted:
-        try:
-            report = label_matches.lines(label_matches.read_matches(gate_db, inserted))
-        except SuggestError as error:  # the labels are written: a count that fails changes nothing
-            report = [f"the stored items could not be counted: {error}"]
-        for line in report:
-            print(line, file=out)
+    try:
+        report = label_matches.lines(label_matches.read_matches(gate_db, inserted))
+    except SuggestError as error:  # the labels are written: a count that fails changes nothing
+        report = [f"the stored items could not be counted: {error}"]
+    for line in report:
+        print(line, file=out)
     return 0
 
 

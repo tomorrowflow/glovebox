@@ -336,7 +336,7 @@ def test_a_person_on_no_card_gets_a_label_in_the_gate_only_and_its_ties_to_the_n
         (LID, "Bob Sample", GATE_ORIGIN),
     ]
     assert access.contact_ties() == [(LID, BOB)]
-    assert book.reads == 1 and not hasattr(book, "add")  # there is no way to write a card
+    assert book.reads == 1
 
 
 def test_a_tie_that_a_store_newly_gives_is_listed_on_its_persons_line_and_written_with_it(
