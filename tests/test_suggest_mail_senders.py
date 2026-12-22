@@ -22,7 +22,6 @@ import pytest
 from glovebox.suggest import command
 from tests.conftest import operator
 from tests.suggest_fixtures import (
-    NOW_AT,
     Messages,
     address_book,
     at_age,
@@ -31,7 +30,12 @@ from tests.suggest_fixtures import (
     sidecar_config,
 )
 from tests.suggest_imap import BODY_SENTINEL, Folder, Message, imap_serving, message
-from tests.suggest_world import Terminal, section
+from tests.suggest_world import (  # noqa: F401 (the fixture `book_source`)
+    Terminal,
+    book_source,
+    run_over_book,
+    section,
+)
 from tests.test_suggest_mail import SENT, gate_db, imap_login, imap_source
 from tests.test_suggest_o365 import (  # noqa: F401 (the fixtures `microsoft` needs)
     graph_queries,
@@ -42,6 +46,9 @@ from tests.test_suggest_o365 import (  # noqa: F401 (the fixtures `microsoft` ne
     sign_in,
     trusted_certificate,
 )
+
+# Every test of this module runs through the vCard and through the live book (GLB-3.06).
+pytestmark = pytest.mark.usefixtures("book_source")
 
 ELLA = "ella@example.test"
 PAT = "pat@sender.test"
@@ -151,13 +158,10 @@ class Mailbox:
         contacts = address_book(self.tmp_path, *(cards or (card("Ella Aaltonen", emails=(ELLA,)),)))
         out = Terminal() if terminal else io.StringIO()
         stdin = Terminal(typed) if terminal else io.StringIO(typed)
-        status = command.run(
+        status = run_over_book(
             contacts,
             self.config(),
-            top=command.DEFAULT_TOP,
-            region=None,
             yes=yes,
-            now=NOW_AT,
             out=out,
             stdin=stdin,
             more=more,
@@ -404,13 +408,9 @@ def test_a_label_the_operator_gave_meanwhile_is_not_overwritten(mailbox: Mailbox
             return line
 
     out = Terminal()
-    status = command.run(
+    status = run_over_book(
         address_book(mailbox.tmp_path, card("Ella Aaltonen", emails=(ELLA,))),
         mailbox.config(),
-        top=command.DEFAULT_TOP,
-        region=None,
-        yes=False,
-        now=NOW_AT,
         out=out,
         stdin=Meanwhile("Pat Doe\n"),
     )

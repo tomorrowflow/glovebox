@@ -18,7 +18,14 @@ from urllib.parse import urlsplit
 from glovebox import answered_stats, classification_stats, davcalendar, imapmail, label_diagnose
 from glovebox.access import OPERATIONS, Access, AccessError, Reconciled
 from glovebox.config import ConfigError, Settings
-from glovebox.contacts.book import BookEmpty, BookRefused, BookUnreadable, LiveBook, Refusal
+from glovebox.contacts.book import (
+    YES_REFUSED,
+    BookEmpty,
+    BookRefused,
+    BookUnreadable,
+    LiveBook,
+    Refusal,
+)
 from glovebox.contacts.check import check as check_contacts
 from glovebox.contacts.config import load_contacts_config
 from glovebox.contacts.live import FrameworkFactory, open_live_book, pyobjc_framework
@@ -47,7 +54,6 @@ FIXTURE_ACCOUNT = "fixture"
 FIXTURE_TOKEN_VAR = "GLOVEBOX_FIXTURE_TOKEN"
 FIXTURE_URL_VAR = "GLOVEBOX_STANDIN_MAILBOX_MAIL"
 FIXTURE_FILE_VAR = "GLOVEBOX_MAIL_FIXTURE"
-YES_REFUSED = "--yes is not accepted with --contacts: every change is confirmed on a terminal"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -183,11 +189,22 @@ def build_parser() -> argparse.ArgumentParser:
     contact_suggest = contact_commands.add_parser(
         "suggest",
         help=(
-            "propose the people you talk to most, from a vCard file and your message sources; "
-            "shows the plan, writes on confirmation"
+            "propose the people you talk to most, from a vCard file or (--contacts) Contacts, "
+            "and your message sources; shows the plan, writes on confirmation"
         ),
     )
-    contact_suggest.add_argument("file", type=Path, help="the .vcf file (vCard 3.0 or 4.0)")
+    contact_suggest.add_argument(
+        "file", type=Path, nargs="?", help="the .vcf file (vCard 3.0 or 4.0)"
+    )
+    contact_suggest.add_argument(
+        "--contacts",
+        action="store_true",
+        help=(
+            "take the people from Contacts instead of a file: the config needs a `contacts` "
+            "section that pins the container; every change is confirmed on a terminal, and "
+            "--yes is refused"
+        ),
+    )
     contact_suggest.add_argument(
         "--config", type=Path, required=True, help="the sidecar's config file (mode 0600)"
     )
@@ -336,18 +353,22 @@ def run(
             return _reconcile_contact_labels(args, env, out, stdin, book, framework, now)
         if args.command == "label" and args.action == "suggest":
             # Not through `Access(GLOVEBOX_DB)`: the sidecar names the gate's database itself.
+            live, region = _live_suggest_book(args, book, framework)
+            if live is None and args.file is None:
+                raise AccessError("give the .vcf file, or --contacts")
             return suggest.run(
                 args.file,
                 args.config,
                 top=args.top,
-                region=args.default_region,
+                region=region,
                 yes=args.yes,
-                now=Settings.from_env(env).clock()(),
+                now=now or Settings.from_env(env).clock()(),
                 out=out,
                 stdin=stdin,
                 more=args.more,
                 find=args.find,
                 include_bulk=args.include_bulk,
+                live=live,
             )
         settings = Settings.from_env(env)
         if args.command in ("classification", "answered"):
@@ -541,6 +562,25 @@ def _reconcile_contact_labels(
         out=out,
         stdin=stdin,
     )
+
+
+def _live_suggest_book(
+    args: argparse.Namespace, book: LiveBook | None, framework: FrameworkFactory | None
+) -> tuple[LiveBook | None, str | None]:
+    """The live reader of `label suggest --contacts` and the default region (GLB-3.06), or
+    nothing and `--default-region` for a vCard file. `--yes` is refused before anything is read,
+    and the reader is opened first, so that a test config over a live gate database is refused
+    before the sources or that database are touched."""
+    if not args.contacts:
+        return None, args.default_region
+    if args.yes:
+        raise AccessError(YES_REFUSED)
+    if args.file is not None:
+        raise AccessError("give a file or --contacts, not both")
+    config = load_contacts_config(args.config)
+    if book is None:
+        book = open_live_book(config, framework)
+    return book, args.default_region or config.default_region
 
 
 def _import_contact_labels(

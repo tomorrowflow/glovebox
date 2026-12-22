@@ -19,7 +19,18 @@ from glovebox.suggest import label_matches
 from glovebox.suggest.events import SuggestError
 from tests.conftest import operator
 from tests.suggest_fixtures import card, converse
-from tests.suggest_world import ELLA, ITEM_SENTINEL, Terminal, World, make_world, suggest
+from tests.suggest_world import (  # noqa: F401
+    ELLA,
+    ITEM_SENTINEL,
+    Terminal,
+    World,
+    book_source,
+    make_world,
+    suggest,
+)
+
+# Every test of this module runs through the vCard and through the live book (GLB-3.06).
+pytestmark = pytest.mark.usefixtures("book_source")
 
 BOB = "+4915550101"
 BOB_JID = "4915550101@s.whatsapp.net"

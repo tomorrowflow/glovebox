@@ -57,6 +57,9 @@ class Ranked:
     # that was joined to a card's number, the sender IDs of a WhatsApp chat, the second key of a
     # Signal conversation. Never one that has a label or belongs to anyone else.
     chat_ids: tuple[str, ...]
+    # The other IDs the person's chats record that already have a label: never written to, only
+    # offered a tie (GLB-3.06). The same chats, the same exclusions as `chat_ids`.
+    labeled_ids: tuple[str, ...] = ()
 
     @property
     def identities(self) -> tuple[str, ...]:
@@ -107,10 +110,12 @@ def rank(
     now: datetime,
     links: Links,
     unavailable: Collection[str],
+    labeled: Collection[str] = (),
 ) -> tuple[list[Ranked], list[Event]]:
     """The people with at least one of `events` (all inside the window), best score first (ties
     by name), and the events that are nobody's. `unavailable` is every identity that may not be
-    added to a person as one of their chats' other IDs (it has a label, or is on a card)."""
+    added to a person as one of their chats' other IDs (it has a label, or is on a card);
+    `labeled` are those that have a label, which a person's `labeled_ids` lists apart."""
     owner = {identity: place for place, person in enumerate(people) for identity in person.matching}
     owned: defaultdict[int, list[Event]] = defaultdict(list)
     unowned: list[Event] = []
@@ -134,6 +139,7 @@ def rank(
         # An ID that spells a number another person has is theirs, not this person's.
         elsewhere = {i for i in recorded if owner.get(links.number_of(i) or "", place) != place}
         chat_ids = sorted(recorded - person.matching - set(unavailable) - elsewhere)
-        ranked.append(Ranked(person, standing_of(own, now), tuple(chat_ids)))
+        labeled_ids = sorted(recorded.intersection(labeled) - person.matching - elsewhere)
+        ranked.append(Ranked(person, standing_of(own, now), tuple(chat_ids), tuple(labeled_ids)))
     ranked.sort(key=lambda entry: (-entry.score, entry.person.label))
     return ranked, unowned

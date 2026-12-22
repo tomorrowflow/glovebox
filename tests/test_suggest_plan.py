@@ -18,8 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from glovebox.access import Access
-from glovebox.label_import import write_label_identities
+from glovebox.access import Access, LabelTie
 from glovebox.suggest.events import SuggestError
 from tests.conftest import clean_environment, operator
 from tests.signal_desktop_fixtures import CANNED_SIGNAL, canned_signal, millis
@@ -31,7 +30,19 @@ from tests.suggest_fixtures import (
     converse,
     sidecar_config,
 )
-from tests.suggest_world import ELLA, Terminal, World, make_world, section, suggest
+from tests.suggest_world import (  # noqa: F401
+    ELLA,
+    Terminal,
+    World,
+    book_source,
+    make_world,
+    own_plan,
+    section,
+    suggest,
+)
+
+# Every test of this module runs through the vCard and through the live book (GLB-3.06).
+pytestmark = pytest.mark.usefixtures("book_source")
 
 BOB = "+4915550101"
 BOB_JID = "4915550101@s.whatsapp.net"
@@ -550,14 +561,22 @@ def test_the_operator_labels_a_line_by_typing_the_label_and_one_write_follows(
     three_numbers(world)
     converse(world.messages, ELLA, sent=[0, 1, 2], received=[3])
     writes: list[object] = []
+    plain = Access.write_contact_labels
+    with_ties = Access.write_contact_labels_with_ties
 
-    def counting(
-        access: Access, selected: Sequence[tuple[str, Sequence[str]]], **kw: bool
-    ) -> list[str]:
-        writes.append(selected)
-        return write_label_identities(access, selected, **kw)
+    def counting(access: Access, labels: Sequence[tuple[str, str]], **kw: bool) -> list[str]:
+        writes.append(labels)
+        return plain(access, labels, **kw)
 
-    monkeypatch.setattr("glovebox.suggest.command.write_label_identities", counting)
+    def counting_with_ties(
+        access: Access, labels: Sequence[tuple[str, str]], ties: Sequence[LabelTie], **kw: bool
+    ) -> tuple[list[str], int]:
+        writes.append(labels)
+        return with_ties(access, labels, ties, **kw)
+
+    # The write of the vCard run and the write of the live run are each one call.
+    monkeypatch.setattr(Access, "write_contact_labels", counting)
+    monkeypatch.setattr(Access, "write_contact_labels_with_ties", counting_with_ties)
 
     status, output = suggest(world, world.contacts(), terminal=True, typed="y\nBob Sample\nq\n")
 
@@ -811,7 +830,7 @@ def test_a_person_below_the_cut_or_not_eligible_is_listed_with_the_reason(world:
         " c4  Gus Gray  0.98  1 contact days  imessage"
         "  not eligible: 1 of 3 contact days, nothing received",
     ]
-    assert output.startswith("1\tAnn Aho\t")  # the list within --top is as before
+    assert own_plan(output).startswith("1\tAnn Aho\t")  # the list within --top is as before
     assert "Ed Eng" not in output  # wrote to the operator, who never wrote back
     assert "Flo Fox" not in "\n".join(section(output, SECTION))  # nothing left to label
     assert output.index(SECTION) < output.index("not on a card")

@@ -26,8 +26,11 @@ from tests.hostile import (
 )
 from tests.signal_desktop_fixtures import CANNED_SIGNAL, canned_signal, millis
 from tests.suggest_fixtures import SENTINEL, card, converse, sidecar_config, snapshot
-from tests.suggest_world import World, make_world, section, suggest
+from tests.suggest_world import World, book_source, make_world, section, suggest  # noqa: F401
 from tests.test_gate import write_fixture
+
+# Every test of this module runs through the vCard and through the live book (GLB-3.06).
+pytestmark = pytest.mark.usefixtures("book_source")
 
 BOB = "+4915550101"
 BOB_JID = "4915550101@s.whatsapp.net"
