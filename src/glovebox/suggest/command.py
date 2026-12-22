@@ -357,13 +357,14 @@ def _confirm_and_write(
     is the list within `--top`, which the bulk question (or `--yes`) confirms; `questions` are
     the lines of the plan that are asked one at a time. The status is 1 when the operator was
     asked and confirmed nothing, and when they interrupt, which writes nothing; 0 when something
-    was written or there was nothing to propose. The end of the input stops the questions as `q`
-    does, and keeps what was confirmed. With a `tie_plan` (`--contacts`) the ties go in the same
-    transaction: those found beside a label with that label's confirmation, and the ones a store
-    newly gives with the line they are on. `q` at a label question, or the end of the input at
-    the bulk question or a label question, also ends every question after it, the label and tie
-    questions of a `--contacts` run (a `q` at a tie question is an answer of no, as any answer
-    but `y` is)."""
+    was written or there was nothing to propose. At a label question the end of the input stops
+    the questions as `q` does, and keeps what was confirmed. With a `tie_plan` (`--contacts`) the
+    ties go in the same transaction: those found beside a label with that label's confirmation,
+    and the ones a store newly gives with the line they are on. There `q` at a label question,
+    and the end of the input at the bulk question or a label question, also end every question
+    after it, the label and tie questions (a `q` at a tie question is an answer of no, as any
+    answer but `y` is); a vCard run asks its label questions after the bulk question whatever
+    the answer to it."""
     confirmed: list[tuple[str, tuple[str, ...]]] = []
     tied: list[LabelTie] = []
     asked = False
