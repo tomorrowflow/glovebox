@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import TextIO
 
 from glovebox.access import Access, AccessError, LabelChange, Reconciled
-from glovebox.contacts.book import LiveBook
+from glovebox.contacts.book import BookRead, LiveBook
 from glovebox.contacts.plan import Line, Plan, line_text, lines_of, plan_reconciliation
 from glovebox.label_import import shown
 from glovebox.suggest.numbers import country_code
@@ -75,7 +75,14 @@ def _reconciled(plan: Plan, now: datetime) -> Reconciled:
 def _plan(
     access: Access, book: LiveBook, region: str | None, code: str | None, fewer_cards: bool
 ) -> Plan:
-    read = book.read()
+    return plan_of(access, book.read(), region, code, fewer_cards)
+
+
+def plan_of(
+    access: Access, read: BookRead, region: str | None, code: str | None, fewer_cards: bool
+) -> Plan:
+    """The plan for one read of the book and the labels, ties and last reconciliation the gate
+    holds now. Nothing is written: `label suggest --contacts` prints its counts first."""
     stored = {
         identity: (label, origin) for identity, label, origin in access.contact_label_origins()
     }

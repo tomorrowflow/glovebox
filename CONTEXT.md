@@ -33,7 +33,7 @@ An identity no Contacts card can hold: a WhatsApp LID, a Signal service ID, a de
 _Avoid_: Alias, private ID
 
 **Tie**:
-The gate's record (`contact_ties`: the tied identity and a card identity) that a messenger-only identity and a card identity belonged to the same one-to-one chat, as a store recorded it when the operator confirmed the label. Written only with a confirmed reconciliation (`Access.apply_reconciliation`), dropped with the label of the tied identity, never read by the gate's read path. Each label also has an **origin**, `contacts` (written by a confirmed reconciliation from a card) or `gate` (everything else: `label add`, an import, every label from before origins), and the gate keeps the time and the counts of the last confirmed reconciliation; `glovebox label list --origins` shows them.
+The gate's record (`contact_ties`: the tied identity and a card identity) that a messenger-only identity and a card identity belonged to the same one-to-one chat, as a store recorded it when the operator confirmed the label. Written only with a confirmation: a reconciliation's (`Access.apply_reconciliation`), or the line of a person that `glovebox label suggest --contacts` confirms (`Access.write_contact_labels_with_ties`, GLB-3.06, which records no reconciliation); dropped with the label of the tied identity, never read by the gate's read path. Each label also has an **origin**, `contacts` (written by a confirmed reconciliation from a card) or `gate` (everything else: `label add`, an import, every label from before origins), and the gate keeps the time and the counts of the last confirmed reconciliation; `glovebox label list --origins` shows them.
 _Avoid_: Alias, link, mapping
 
 **Answered**:

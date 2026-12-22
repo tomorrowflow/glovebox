@@ -12,6 +12,8 @@ from typing import Protocol
 from glovebox.contacts.card import Card
 from glovebox.contacts.guard import MAX_TEST_CARDS
 
+YES_REFUSED = "--yes is not accepted with --contacts: every change is confirmed on a terminal"
+
 
 class BookUnreadable(Exception):
     """The book is there but cannot be read; the message is the reason."""

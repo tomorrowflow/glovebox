@@ -221,25 +221,36 @@ class Access:
         """What `set_contact_labels` writes, and the canonical identity of each contact the
         transaction labeled, in order: the ones its own statements inserted or changed, so a
         contact that another command labeled first is not among them."""
-        checked = [(_checked_contact(contact), _checked_label(label)) for contact, label in labels]
-        # A label typed or imported by the operator is the gate's own, whatever it was before.
-        conflict = (
-            "nothing"
-            if insert_only
-            else f"update set label = excluded.label, origin = '{GATE_ORIGIN}'"
-        )
-        written = []
+        checked = _checked_pairs(labels)
         with db.transaction(self._path) as database:
-            key = db.meta_key(database, "handle_key")
-            for identity, stored in checked:
-                changed = database.execute(
-                    "insert into contact_labels (identity, digest, label) values (?, ?, ?)"
-                    f" on conflict (identity) do {conflict}",
-                    (identity, contact_digest(key, identity), stored),
+            return _insert_labels(database, checked, insert_only)
+
+    def write_contact_labels_with_ties(
+        self,
+        labels: Sequence[tuple[str, str]],
+        ties: Sequence[LabelTie],
+        *,
+        insert_only: bool = False,
+    ) -> tuple[list[str], int]:
+        """`write_contact_labels`, and the `ties` that were found beside the labels, in one
+        transaction (GLB-3.06): the identities the transaction labeled, and how many ties it
+        newly recorded. A tie is recorded only if its identity has the tie's label once the
+        labels are written; one whose identity was labeled otherwise by then, a `label add` that
+        landed first, is left out and not counted, as that identity keeps the label it has. No
+        reconciliation is recorded: this is a write of confirmed labels, not a read of Contacts."""
+        checked = _checked_pairs(labels)
+        checked_ties = _checked_ties(ties)
+        with db.transaction(self._path) as database:
+            written = _insert_labels(database, checked, insert_only)
+            tied = sum(
+                database.execute(
+                    "insert or ignore into contact_ties (identity, card_identity) values (?, ?)",
+                    (tie.identity, tie.card_identity),
                 ).rowcount
-                if changed:
-                    written.append(identity)
-        return written
+                for tie in checked_ties
+                if _label_of(database, tie.identity) == tie.label
+            )
+        return written, tied
 
     def remove_contact_label(self, contact: str) -> bool:
         """Take a contact's label away; True if it had one."""
@@ -575,6 +586,32 @@ def _checked_label(text: str) -> str:
     if not is_label(label):
         raise AccessError(LABEL_RULE)
     return label
+
+
+def _checked_pairs(labels: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [(_checked_contact(contact), _checked_label(label)) for contact, label in labels]
+
+
+def _insert_labels(
+    database: sqlite3.Connection, checked: Sequence[tuple[str, str]], insert_only: bool
+) -> list[str]:
+    """Write each (identity, label) in `database`'s open transaction; the identities its own
+    statements inserted or changed, in order."""
+    key = db.meta_key(database, "handle_key")
+    # A label typed or imported by the operator is the gate's own, whatever it was before.
+    conflict = (
+        "nothing" if insert_only else f"update set label = excluded.label, origin = '{GATE_ORIGIN}'"
+    )
+    written = []
+    for identity, stored in checked:
+        changed = database.execute(
+            "insert into contact_labels (identity, digest, label) values (?, ?, ?)"
+            f" on conflict (identity) do {conflict}",
+            (identity, contact_digest(key, identity), stored),
+        ).rowcount
+        if changed:
+            written.append(identity)
+    return written
 
 
 def _checked_changes(changes: Sequence[LabelChange]) -> list[LabelChange]:

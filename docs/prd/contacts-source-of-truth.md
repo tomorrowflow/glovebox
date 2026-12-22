@@ -395,6 +395,14 @@ In order. IDs are proposals. Every automated proof runs on the factory nodes wit
 - **Proof:** the existing suggest tests run through the fake book as they do through a vCard; new tests for ties, for a rename reaching a LID, for an ID tied to two cards, and that the GLB-2.04 and GLB-2.11 safeguards hold (held names, `!` keys, typed-only mail senders, provider names discarded).
 - **Acceptance:** the suite; `Operator-run:` one run in the test container with synthetic stores and a scratch gate database, then one on the book answered `n`.
 
+**Built (GLB-3.06).** `label suggest --contacts --config PATH` (`suggest/command.py`, `suggest/ties.py`, `Access.write_contact_labels_with_ties`); the run is in `docs/environments.md`, "Suggesting from Contacts", and begins with a mode-0600 backup of the gate database (operator acceptance addendum, 2026-12-22). Readings the ticket did not spell out, each open to a comment:
+
+1. **A label written by `label suggest` has the origin `gate`,** even for a person on a card: the next `label import --contacts` shows it as `follows its card` and confirming that makes it `contacts`. Only a confirmed reconciliation writes the origin `contacts`.
+2. **No reconciliation is recorded.** The time and counts of the last reconciliation are the baseline of the removal rule, and a suggest run has read no whole reconciliation.
+3. **A person on no card also gets ties,** to the number their IDs were found beside, which a card made later (ticket 7) will hold. An ID with no number has none.
+4. **A tie a store newly gives is written with its person's line:** the bulk answer for a person within `--top`, else a line of its own asked `[y/N]` on a terminal only.
+5. **The counts are printed on a pipe too,** as `label import --contacts` does (no name in them); the plan below them is `label suggest`'s own and prints as it always did, names included.
+
 ### 7. GLB-3.07 New cards for confirmed people (writes to Contacts)
 
 - **Depends on:** 1, 4, 5, 6.

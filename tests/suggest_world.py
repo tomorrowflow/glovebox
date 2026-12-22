@@ -7,14 +7,19 @@ fictional.
 import io
 import sqlite3
 import uuid
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
+from glovebox.contacts.vcard_book import VCardBook
 from glovebox.db import meta_key
 from glovebox.labels import contact_digest, contact_identity
 from glovebox.suggest import command
 from tests.conftest import operator
+from tests.fake_book import FakeBook
 from tests.suggest_fixtures import (
     NOW_AT,
     Messages,
@@ -31,6 +36,23 @@ ITEM_SENTINEL = "SENTINEL-ITEM-TOPIC-91c4"
 class Terminal(io.StringIO):
     def isatty(self) -> bool:
         return True
+
+
+class Source:
+    """Where `suggest` takes the people from: the vCard file a test writes, or (`live`) a
+    `FakeBook` of the same cards read as the live book is (GLB-3.06)."""
+
+    live = False
+
+
+@pytest.fixture(params=["vcard", "live"])
+def book_source(request: pytest.FixtureRequest) -> Iterator[str]:
+    """Run a test through the vCard and again through the live book: the suggest tests of the
+    modules that use it are the proof that `label suggest --contacts` is what `label suggest
+    FILE` is over the same cards."""
+    Source.live = request.param == "live"
+    yield request.param
+    Source.live = False
 
 
 @dataclass
@@ -102,12 +124,47 @@ def suggest(
     top: int = command.DEFAULT_TOP,
 ) -> tuple[int, str]:
     """Run the command as `command.run`, on a terminal or not, and return its status and what it
-    printed."""
+    printed. Through the live book (`Source.live`) the cards are those of the vCard `contacts`,
+    and `--yes`, which a live book refuses, is no run: the test is skipped."""
     out = out or (Terminal() if terminal else io.StringIO())
     stdin = stdin or (Terminal(typed) if terminal else io.StringIO(typed))
-    status = command.run(
+    status = run_over_book(
         contacts,
         world.config,
+        top=top,
+        region=region,
+        yes=yes,
+        out=out,
+        stdin=stdin,
+        more=more,
+        find=find,
+    )
+    return status, out.getvalue()
+
+
+def run_over_book(
+    contacts: Path,
+    config: Path,
+    *,
+    out: io.StringIO,
+    stdin: io.StringIO,
+    yes: bool = False,
+    top: int = command.DEFAULT_TOP,
+    region: str | None = None,
+    more: int = command.DEFAULT_MORE,
+    find: str | None = None,
+    include_bulk: bool = False,
+) -> int:
+    """`command.run` over the vCard `contacts`, or (`Source.live`) over a `FakeBook` of its
+    cards; `--yes`, which a live book refuses, is no run there: the test is skipped."""
+    live = None
+    if Source.live:
+        if yes:
+            pytest.skip("--yes is refused with --contacts")
+        live = FakeBook(*VCardBook(contacts).cards())
+    return command.run(
+        None if live is not None else contacts,
+        config,
         top=top,
         region=region,
         yes=yes,
@@ -116,8 +173,21 @@ def suggest(
         stdin=stdin,
         more=more,
         find=find,
+        include_bulk=include_bulk,
+        live=live,
     )
-    return status, out.getvalue()
+
+
+def own_plan(output: str) -> str:
+    """What the command printed from its own plan on: through the live book the counts of the
+    reconciliation come first, ending with the line about numbers in national form and, where
+    the plan is not empty, the hint to run `label import`."""
+    if not Source.live:
+        return output
+    rest = output.partition("numbers in national form: ")[2].partition("\n")[2].lstrip("\n")
+    if rest.startswith("run `glovebox label import"):
+        rest = rest.partition("\n")[2].lstrip("\n")
+    return rest
 
 
 def section(output: str, title: str = "not on a card") -> list[str]:
