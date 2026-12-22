@@ -469,3 +469,36 @@ def test_a_label_that_lands_while_the_questions_are_asked_is_kept_and_so_is_its_
     access = Access(world.db)
     assert dict(access.contact_labels()) == {BOB: "Bob Sample", LID: "Boss"}
     assert access.contact_ties() == []
+
+
+# -- the safeguards of GLB-2.04 hold over the live book (the others run through the book in the
+# modules that `book_source` parametrizes: typed-only mail senders, provider names discarded)
+
+
+def test_a_name_a_messenger_holds_is_offered_by_its_key_on_a_terminal_and_never_on_a_pipe(
+    world: World,
+) -> None:
+    for age in (0, 1, 2):
+        world.wacli.message(BOB_JID, age=age, sent=True)
+    world.wacli.message(BOB_JID, age=3, sent=False)
+    world.wacli.contact(BOB_JID, push_name="Bobby")
+    book = FakeBook(CARA_CARD)
+
+    _, piped = run(world, book, terminal=False)
+    status, typed = run(world, book, typed="!a\n")
+
+    assert "Bobby" not in piped and "a name is held (shown on a terminal only)" in piped
+    assert status == 0 and "!a) Bobby" in typed
+    assert dict(Access(world.db).contact_labels()) == {BOB_JID: "Bobby"}
+    assert Access(world.db).contact_ties() == []  # a number's own chat has nothing to tie
+
+
+def test_the_counts_carry_no_name_a_card_holds(world: World) -> None:
+    secret = "SENTINEL-CARD-NAME-4471"
+    Access(world.db).set_contact_label(CARA, "Old Name")
+    book = FakeBook(Card(given_name=secret, family_name="Renamed", numbers=(CARA,)))
+
+    _, output = run(world, book, terminal=False)
+
+    assert "for people on a card (1 cards, 1 identities;" in output
+    assert secret not in counts_of(output)

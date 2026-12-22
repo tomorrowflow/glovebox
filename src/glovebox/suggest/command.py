@@ -298,7 +298,7 @@ def _print_ties_asked(lines: Sequence[TieLine], out: TextIO) -> None:
     for place, line in enumerate(lines, start=1):
         print(f" {TIE_PREFIX}{place}  {_tie_subject(line)}", file=out)
         for tie in line.ties:
-            print(f"     {shown(tie.identity)} to {shown(tie.card_identity)}", file=out)
+            print(f"     {_tie_text(tie.identity, tie.card_identity)}", file=out)
 
 
 def _tie_subject(line: TieLine) -> str:
@@ -561,8 +561,12 @@ def _detail(standing: Standing) -> str:
 def _tie_note(identities: Sequence[str], ties: Mapping[str, str]) -> list[str]:
     """The line that says which of `identities` are written with a tie, and to which card
     identity; none where there is none."""
-    found = [f"{shown(i)} to {shown(ties[i])}" for i in identities if i in ties]
+    found = [_tie_text(i, ties[i]) for i in identities if i in ties]
     return [f"     ties: {', '.join(found)}"] if found else []
+
+
+def _tie_text(identity: str, card_identity: str) -> str:
+    return f"{shown(identity)} to {shown(card_identity)}"
 
 
 def _candidate_lines(
@@ -656,13 +660,9 @@ def _plan_lines(
         if entry.chat_ids:
             fields.append(f"chat IDs: {', '.join(shown(i) for i in entry.chat_ids)}")
         if tie_plan is not None:
-            texts = [
-                f"{shown(i)} to {shown(tie_plan.fresh[i])}"
-                for i in entry.chat_ids
-                if i in tie_plan.fresh
-            ]
+            texts = [_tie_text(i, tie_plan.fresh[i]) for i in entry.chat_ids if i in tie_plan.fresh]
             if (line := carried.get(entry.person.matching)) is not None:
-                texts += [f"{shown(t.identity)} to {shown(t.card_identity)}" for t in line.ties]
+                texts += [_tie_text(t.identity, t.card_identity) for t in line.ties]
             if texts:
                 fields.append(f"ties: {', '.join(texts)}")
         lines.append("\t".join(fields))
