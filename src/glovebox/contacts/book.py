@@ -10,6 +10,7 @@ from enum import Enum
 from typing import Protocol
 
 from glovebox.contacts.card import Card
+from glovebox.contacts.guard import MAX_TEST_CARDS
 
 
 class BookUnreadable(Exception):
@@ -31,13 +32,45 @@ class Refusal(Enum):
     the book is never reconciled, and a missing account is never read as "every card was
     deleted". The line names no card, no container and no identifier."""
 
-    NO_READER = "reading Contacts is not available in this release"
-    PERMISSION = (
-        "Contacts did not give full access: enable Terminal under System Settings, "
-        "Privacy & Security, Contacts"
+    NO_READER = (
+        "Contacts cannot be read here: the framework is not installed "
+        '(macOS only; .venv/bin/pip install -c constraints.txt -e ".[contacts]")'
     )
-    NO_PIN = "the config pins no container to read"
+    PERMISSION_UNANSWERED = (
+        "Contacts access was not answered: run this in Terminal.app on the Mac itself, "
+        "not over SSH, and allow Terminal; to be asked again: "
+        "tccutil reset AddressBook com.apple.Terminal"
+    )
+    PERMISSION_DENIED = (
+        "Contacts access is denied: enable Terminal under System Settings, Privacy & Security, "
+        "Contacts; to be asked again: tccutil reset AddressBook com.apple.Terminal"
+    )
+    PERMISSION_RESTRICTED = (
+        "Contacts access is restricted on this Mac (a profile or Screen Time): "
+        "it cannot be granted from here"
+    )
+    PERMISSION_LIMITED = (
+        "Contacts access is limited to a selection: give Terminal full access under "
+        "System Settings, Privacy & Security, Contacts"
+    )
+    PERMISSION_UNKNOWN = "Contacts access is in a state this release does not know: nothing read"
+    NO_PIN = (
+        "no container is pinned: give --config with a `contacts` section that names one "
+        "(`glovebox contacts check --ids` shows the identifiers)"
+    )
     CONTAINER_MISSING = "the pinned container is not there (is the account signed in?)"
+    CONTAINER_AMBIGUOUS = "the pinned identifier names more than one container: nothing read"
+    TEST_CONTAINER_DEFAULT = "the container marked test is the system's default: it is not read"
+    TEST_CONTAINER_LARGE = (
+        f"the container marked test holds more than {MAX_TEST_CARDS} cards: it is not read"
+    )
+    TEST_GATE_LIVE = (
+        "a config marked test names a gate database that holds an account of a live source: "
+        "name a scratch database"
+    )
+    TEST_GATE_UNREADABLE = (
+        "the gate database of a config marked test cannot be read: name a scratch database"
+    )
     ENUMERATION = "the cards could not be read to the end"
 
 

@@ -53,6 +53,12 @@ class SuggestConfig:
 def load_config(path: Path) -> SuggestConfig:
     """The configuration in `path`, if it is a regular file with mode 0600 and holds what a run
     needs. Nothing is read before the mode is checked."""
+    return _config_of(read_document(path))
+
+
+def read_document(path: Path) -> object:
+    """The JSON of the sidecar's config file `path`, if it is a regular file with mode 0600.
+    Nothing is read before the mode is checked. What it holds is the caller's to check."""
     try:
         descriptor = os.open(path, os.O_RDONLY)
     except OSError:
@@ -67,10 +73,9 @@ def load_config(path: Path) -> SuggestConfig:
     if len(data) > MAX_CONFIG_BYTES:
         raise SuggestError("the config file is too large")
     try:
-        document = json.loads(data)
+        return json.loads(data)
     except ValueError:
         raise SuggestError("the config file is not valid JSON") from None
-    return _config_of(document)
 
 
 def _config_of(document: object) -> SuggestConfig:

@@ -21,13 +21,12 @@ from pathlib import Path
 from typing import Protocol, TextIO
 
 from glovebox.contacts.guard import ContainerRecord
+from glovebox.contacts.marker import MARKER_WORDS, is_marker_line, real_date
 
-MARKER_WORDS = "added by Glovebox"
 PROBE_WORDS = "Glovebox probe"
 
 _OWNER = re.compile(rf"{PROBE_WORDS} ([0-9a-f]{{8}})\Z")
 _GROUP = re.compile(rf"{PROBE_WORDS} ([0-9a-f]{{8}}) [0-9]+\Z")
-_MARKER_LINE = re.compile(r"added by Glovebox ([0-9]{4})-([0-9]{2})-([0-9]{2})\Z")
 _WORD = re.compile(r"[a-z][a-z0-9_]*\Z")
 
 
@@ -227,19 +226,6 @@ def group_token(name: str) -> str | None:
 
 def marker_line(day: date) -> str:
     return f"{MARKER_WORDS} {day.isoformat()}"
-
-
-def real_date(year: int, month: int, day: int) -> bool:
-    try:
-        date(year, month, day)
-    except ValueError:
-        return False
-    return True
-
-
-def is_marker_line(line: str) -> bool:
-    found = _MARKER_LINE.match(line)
-    return found is not None and real_date(int(found[1]), int(found[2]), int(found[3]))
 
 
 def note_markers(note: str | None) -> int:

@@ -58,9 +58,36 @@ An import never removes a label. A contact that is already labeled is shown as `
 
 ## Contacts (new)
 
-**Not yet usable (GLB-3.04, ticket 4 of [the Contacts spec](prd/contacts-source-of-truth.md)).** The plan below is built and tested over a fake address book, but no reader of Contacts ships yet (ticket 5), so `glovebox label import --contacts` stops at once with `glovebox: reading Contacts is not available in this release` and changes nothing. `glovebox label import FILE.vcf`, above, is unchanged and is still the way to import labels. This section says what `--contacts` will do, so that the first run holds no surprise.
+**Read-only so far (GLB-3.04 and GLB-3.05, tickets 4 and 5 of [the Contacts spec](prd/contacts-source-of-truth.md)).** The plan below is built, and a live reader of Contacts ships (`glovebox contacts check`, below), but the first run on your book is the operator's acceptance step and this guide is not yet the way to import labels: `glovebox label import FILE.vcf`, above, is unchanged. A `y` to the plan writes labels in the gate's database and nothing to Contacts: there is no call in the reader that could, and a `y` to a new card adds nothing yet (ticket 7). Run it first as the acceptance steps say, answering `n`.
 
-`glovebox label import --contacts [--default-region CC] [--fewer-cards]` reads the whole book and the gate's labels and shows what would change, in sections, after the whole plan:
+### Reading Contacts
+
+The reader needs the macOS framework: `.venv/bin/pip install -c constraints.txt -e ".[contacts]"` on the Mac, once (elsewhere the commands stop with one fixed line saying so). Run the commands in Terminal.app on the Mac itself, not over SSH: the first one that reads asks macOS whether Terminal may access your contacts, and a session with no window cannot show the question. Anything but full access (denied, restricted, limited to a selection, never answered) is one fixed line, and nothing is read or proposed; the line says where to switch it on (System Settings, Privacy & Security, Contacts) and that `tccutil reset AddressBook com.apple.Terminal` makes macOS ask again.
+
+```sh
+glovebox contacts check [--config PATH] [--ids]
+```
+
+prints the permission status and, for each container (an account such as iCloud, or "On My Mac"), its type, its number of cards and groups and whether it is the system's default: fixed words and counts, never a card. A card is counted by its identifier and no field of one is read; nothing is written (a test config's `gate_db` is looked at read-only, for the live-account check below, and never made). `--ids` adds each container's identifier, on a terminal only, because the config pins a container by it. With `--config` it also says which container the pin names, and refuses what a run would refuse.
+
+**The config** is the file `label suggest` reads (mode `0600`), with a `contacts` section beside `gate_db`:
+
+```json
+{
+  "gate_db": "~/glovebox.db",
+  "contacts": {"container": "IDENTIFIER", "test": false, "default_region": "DE", "marker": "date_field"}
+}
+```
+
+- **`container`** is the pin, the identifier `contacts check --ids` shows. There is no default: with none, or with one that matches no container (the iCloud account signed out, the account removed), nothing is read. A missing account is never read as "every card was deleted".
+- **`test`** marks a container that holds only the fictional cast. A marked container must not be the system's default and holds at most 50 cards, or the run is refused, so that iCloud cannot be marked a test container by mistake. A test run reads that container alone (no card of the book is fetched), and it refuses a `gate_db` that holds an account of a live source kind (anything but the `fixture_` kinds): against the service's database every real label would be "on no card" and the plan would propose to remove it. A `gate_db` that does not exist yet is a scratch database to be made.
+- **`default_region`** is the region a number without a country code is read in (`--default-region CC` overrides it for a run); the plan's first line names the region used.
+- **`marker`** is where the mark `added by Glovebox` of a card Glovebox made is looked for: `date_field` (a date field with that label; the default, readable without any entitlement) or `note` (a note needs an entitlement that a command started from Terminal cannot carry: use it only if the probe found it readable). Only whether the mark is there is kept, never the rest of a note. Nothing writes a mark yet.
+- A key this section does not know is refused, so that a slip in `test` cannot leave a production config behind.
+
+With `--config`, `label import --contacts` uses the config's `gate_db` and not `GLOVEBOX_DB`, as `label suggest` does; without it, and without a pin, it stops with one fixed line. The first line of its plan names the container in fixed words (`the default CardDAV container`, `the test container (local)`), never its name or identifier.
+
+`glovebox label import --contacts --config PATH [--default-region CC] [--fewer-cards]` reads the whole book and the gate's labels and shows what would change, in sections, after the whole plan:
 
 | Line | When | Asked |
 |---|---|---|
