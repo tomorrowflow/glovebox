@@ -384,6 +384,65 @@ def test_a_newly_given_tie_of_a_person_with_nothing_left_to_label_is_asked_on_it
     assert "labeled IDs that a store now ties" not in output
 
 
+def a_person_to_label_and_a_tie_to_record(world: World) -> FakeBook:
+    """Bob, whose LID was labeled by hand and is now tied to his number by the map (a tie line
+    to record), and Cara, a number on no card (a label line to answer)."""
+    lid_chat(world)
+    link(world, LID, "4915550101")
+    for identity in (BOB, LID):
+        Access(world.db).set_contact_label(identity, "Bob Sample")
+    converse(world.messages, CARA, sent=[0, 1, 2], received=[3])
+    return FakeBook(BOB_CARD)
+
+
+def test_q_at_a_label_question_stops_the_tie_questions_too(world: World) -> None:
+    book = a_person_to_label_and_a_tie_to_record(world)
+
+    status, output = run(world, book, typed="q\ny\n")
+
+    assert status == 1
+    assert f"u1 {CARA}: label?" in output
+    assert "record the tie(s)?" not in output  # the `y` that follows is never read as an answer
+    assert Access(world.db).contact_ties() == []
+    assert dict(Access(world.db).contact_labels()) == {BOB: "Bob Sample", LID: "Bob Sample"}
+
+
+def test_q_keeps_what_was_confirmed_before_it_and_writes_no_tie_after_it(world: World) -> None:
+    book = a_person_to_label_and_a_tie_to_record(world)
+    dora = "+4915550104"
+    converse(world.messages, dora, sent=[0, 1, 2], received=[3])
+    book.replace(BOB_CARD, Card(given_name="Dora", family_name="Quinn", numbers=(dora,)))
+
+    status, output = run(world, book, typed="y\nq\ny\n")
+
+    assert status == 0
+    assert "wrote 1 label(s)" in output and "wrote 0 tie(s)" in output
+    assert "record the tie(s)?" not in output
+    assert dict(Access(world.db).contact_labels())[dora] == "Dora Quinn"
+    assert CARA not in dict(Access(world.db).contact_labels())
+    assert Access(world.db).contact_ties() == []
+
+
+def test_a_label_question_that_is_skipped_does_not_stop_the_tie_questions(world: World) -> None:
+    book = a_person_to_label_and_a_tie_to_record(world)
+
+    status, output = run(world, book, typed="\ny\n")  # Enter skips Cara, `y` records the tie
+
+    assert status == 0
+    assert "t1 Bob Sample, 1 ID: record the tie(s)? [y/N] " in output
+    assert Access(world.db).contact_ties() == [(LID, BOB)]
+
+
+def test_the_end_of_the_input_at_a_label_question_asks_no_tie_question(world: World) -> None:
+    book = a_person_to_label_and_a_tie_to_record(world)
+
+    status, output = run(world, book, typed="")
+
+    assert status == 1
+    assert "record the tie(s)?" not in output
+    assert Access(world.db).contact_ties() == []
+
+
 def test_a_newly_given_tie_is_listed_on_a_pipe_and_never_written_there(world: World) -> None:
     lid_chat(world)
     link(world, LID, "4915550101")

@@ -364,6 +364,7 @@ def _confirm_and_write(
     confirmed: list[tuple[str, tuple[str, ...]]] = []
     tied: list[LabelTie] = []
     asked = False
+    stopped = False  # `q`, or the end of the input, at a label question
     try:
         identities = _identity_count(selected)
         if identities and yes:
@@ -380,16 +381,18 @@ def _confirm_and_write(
         if questions:
             print("", file=out)
             asked = True
-            confirmed += ask(
+            typed = ask(
                 questions,
                 lambda label: _named_elsewhere(label, labels, links, confirmed),
                 out,
                 stdin,
             )
+            confirmed += typed.labels
+            stopped = typed.stopped
             if confirmed:
                 summary = f"{_identity_count(confirmed)} label(s) for {len(confirmed)} contact(s)"
                 print(f"confirmed: {summary}", file=out)
-        if tie_plan is not None and tie_plan.asked:
+        if tie_plan is not None and tie_plan.asked and not stopped:
             print("", file=out)
             asked = True
             tied += _ask_ties(tie_plan.asked, out, stdin)
