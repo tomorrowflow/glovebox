@@ -14,7 +14,7 @@ from typing import TextIO
 
 from glovebox.access import AccessError
 from glovebox.contacts.book import BookRefused, Refusal
-from glovebox.contacts.config import DATE_FIELD, ContactsConfig
+from glovebox.contacts.config import ContactsConfig
 from glovebox.contacts.framework_api import FrameworkFailed
 from glovebox.contacts.live import (
     KIND_WORDS,
@@ -25,6 +25,7 @@ from glovebox.contacts.live import (
     refuse_live_gate,
     refuse_status,
 )
+from glovebox.contacts.marker import DATE_FIELD
 
 IDS_ON_A_TERMINAL = "--ids shows identifiers on a terminal only"
 _PERMISSION_WORDS = {
@@ -70,6 +71,10 @@ def check(
         if ids:
             print(f"container {number} id: {container.identifier}", file=out)
     if config is None or not config.container:
+        if config is not None and config.test:
+            # A config marked test that pins nothing is one a run refuses.
+            print("pin: refused", file=out)
+            raise BookRefused(Refusal.NO_PIN)
         print("pin: none", file=out)
         return 0
     try:

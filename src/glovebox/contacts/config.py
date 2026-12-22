@@ -19,13 +19,11 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from glovebox.contacts.marker import DATE_FIELD, MARKER_FORMS
 from glovebox.suggest.config import read_document
 from glovebox.suggest.events import SuggestError
 from glovebox.suggest.numbers import COUNTRY_CODES
 
-DATE_FIELD = "date_field"
-NOTE = "note"
-MARKER_FORMS = (DATE_FIELD, NOTE)
 KEYS = frozenset({"container", "test", "default_region", "marker"})
 
 

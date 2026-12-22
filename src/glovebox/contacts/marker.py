@@ -11,7 +11,15 @@ from datetime import date
 
 MARKER_WORDS = "added by Glovebox"
 
+# Where the mark is looked for: a date field with the words as its label, or a note line.
+DATE_FIELD = "date_field"
+NOTE = "note"
+MARKER_FORMS = (DATE_FIELD, NOTE)
+
 _MARKER_LINE = re.compile(rf"{MARKER_WORDS} ([0-9]{{4}})-([0-9]{{2}})-([0-9]{{2}})\Z")
+# The line ends of a note: not `str.splitlines`, which also breaks at control characters and at
+# U+2028, where a note has no line end.
+_LINE_END = re.compile(r"\r\n|\n|\r")
 
 
 def real_date(year: int, month: int, day: int) -> bool:
@@ -30,7 +38,7 @@ def is_marker_line(line: str) -> bool:
 
 def has_note_marker(note: str) -> bool:
     """Whether a line of the note is the marker. Nothing else of the note is looked at."""
-    return any(is_marker_line(line) for line in note.splitlines())
+    return any(is_marker_line(line) for line in _LINE_END.split(note))
 
 
 def has_date_marker(label: str, year: int, month: int, day: int) -> bool:

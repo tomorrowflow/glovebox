@@ -30,16 +30,19 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from glovebox.contacts.card import Card
-from glovebox.contacts.config import NOTE
 from glovebox.contacts.framework_api import FrameworkFailed, NotInstalled
 from glovebox.contacts.guard import ContainerRecord
-from glovebox.contacts.marker import has_date_marker, has_note_marker
+from glovebox.contacts.marker import NOTE, has_date_marker, has_note_marker
 
 # CNAuthorizationStatus and CNContainerType (Contacts/CNContactStore.h, CNContainer.h).
 STATUS_WORDS = {0: "not_determined", 1: "restricted", 2: "denied", 3: "authorized", 4: "limited"}
 CONTAINER_KINDS = {0: "unassigned", 1: "local", 2: "exchange", 3: "carddav"}
 
 UNREADABLE_CARD = "a field of the card could not be read"
+
+
+def _counted(contact: Any) -> None:
+    """The converter of a count: a card is counted by its identifier and nothing of it is kept."""
 
 
 class PyObjCFramework:
@@ -90,7 +93,7 @@ class PyObjCFramework:
                 ContainerRecord(
                     identifier=identifier,
                     kind=CONTAINER_KINDS.get(int(container.type()), "unassigned"),
-                    cards=len(self._enumerate(self._in_container(identifier), [], False, str)),
+                    cards=len(self._enumerate(self._in_container(identifier), [], False, _counted)),
                     groups=self._group_count(identifier),
                     is_default=identifier == str(default),
                 )

@@ -262,6 +262,17 @@ def test_a_test_config_takes_a_gate_database_of_fixture_accounts_or_none(tmp_pat
         assert read.cards == (DAVE,)
 
 
+def test_a_gate_database_made_empty_is_a_scratch_one(tmp_path: Path) -> None:
+    empty = tmp_path / "scratch.db"
+    empty.touch()
+
+    read = open_live_book(
+        config(MINE, test=True, gate_db=empty), factory_of(FakeFramework(mine(DAVE)))
+    ).read()
+
+    assert read.cards == (DAVE,) and empty.stat().st_size == 0
+
+
 def test_a_gate_database_that_cannot_be_read_is_refused_in_a_test_config(tmp_path: Path) -> None:
     not_a_database = tmp_path / "gate.db"
     not_a_database.write_text("this is not an SQLite file " * 20)

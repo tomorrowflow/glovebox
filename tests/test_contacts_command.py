@@ -174,6 +174,18 @@ def test_check_says_when_the_pin_matches_no_container(world: World, tmp_path: Pa
     assert result.err == f"glovebox: {Refusal.CONTAINER_MISSING.value}\n"
 
 
+def test_check_refuses_a_test_config_that_pins_nothing(world: World, tmp_path: Path) -> None:
+    path = config_file(tmp_path, {"test": True}, None)
+
+    result = world.cli(
+        ["contacts", "check", "--config", str(path)], framework=factory_of(book(ROBERT))
+    )
+
+    assert result.status == 1
+    assert result.out.splitlines()[-1] == "pin: refused"
+    assert result.err == f"glovebox: {Refusal.NO_PIN.value}\n"
+
+
 def test_check_refuses_the_default_container_as_a_test_container(
     world: World, tmp_path: Path
 ) -> None:

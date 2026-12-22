@@ -25,6 +25,7 @@ from glovebox.contacts.card import Card
 from glovebox.contacts.framework import UNREADABLE_CARD, PyObjCFramework
 from glovebox.contacts.framework_api import Framework, FrameworkFailed, NotInstalled
 from glovebox.contacts.guard import ContainerRecord
+from tests.hostile import CORPUS
 from tests.test_contacts_probe import loaded_modules
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "glovebox"
@@ -437,12 +438,38 @@ def test_the_marker_is_a_note_line_and_the_rest_of_the_note_goes_no_further(
     assert NOTE_TEXT.split()[0] not in repr(cards)
 
 
-def test_a_date_field_is_not_the_marker_in_the_note_form_and_the_note_not_in_the_date_form(
-    store: type[Store],
-) -> None:
-    store.contacts = [bob(dates=[("added by Glovebox", Day(2026, 12, 21))], note="x")]
+def test_the_other_form_of_the_marker_is_not_looked_at(store: type[Store]) -> None:
+    store.contacts = [
+        bob(dates=[("added by Glovebox", Day(2026, 12, 21))], note="added by Glovebox 2026-12-21")
+    ]
 
+    # The note is not fetched in the date form, and the dates are not in the note form.
+    assert PyObjCFramework("date_field").all_cards()[0].marked is True
+    assert "Note" not in names_of(store.requests[-1])
+    store.contacts = [bob(dates=[("added by Glovebox", Day(2026, 12, 21))], note="x")]
     assert PyObjCFramework("note").all_cards()[0].marked is False
+
+
+@pytest.mark.parametrize("text", list(CORPUS.values()), ids=list(CORPUS))
+def test_a_hostile_string_in_every_field_is_kept_as_text_and_is_no_marker(
+    store: type[Store], text: str
+) -> None:
+    store.contacts = [
+        bob(
+            givenName=text,
+            familyName=text,
+            organizationName=text,
+            nickname=text,
+            phoneNumbers=[text],
+            emailAddresses=[text],
+            dates=[(text, Day(2026, 12, 21))],
+        )
+    ]
+
+    [card] = PyObjCFramework("date_field").all_cards()
+
+    assert card.given_name == text and card.nickname == text and card.numbers == (text,)
+    assert card.emails == (text,) and card.marked is False and card.problem is None
 
 
 def test_a_card_that_cannot_be_read_says_so_and_keeps_the_rest(store: type[Store]) -> None:

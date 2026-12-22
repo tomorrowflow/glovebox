@@ -25,7 +25,12 @@ from glovebox.contacts.framework_api import (
     FrameworkFailed,
     NotInstalled,
 )
-from glovebox.contacts.guard import ContainerRecord, GuardRefused, check_test_container
+from glovebox.contacts.guard import (
+    MAX_TEST_CARDS,
+    ContainerRecord,
+    GuardRefused,
+    check_test_container,
+)
 from glovebox.readonly import authorizer, read_only
 from glovebox.sources import SOURCE_KINDS
 
@@ -43,11 +48,10 @@ _STATUS_REFUSALS = {
     RESTRICTED: Refusal.PERMISSION_RESTRICTED,
     LIMITED: Refusal.PERMISSION_LIMITED,
 }
+# What the guard refuses once the pin names one container: the default, or more than 50 cards.
 _GUARD_REFUSALS = {
-    "no_container_named": Refusal.NO_PIN,
-    "container_not_found": Refusal.CONTAINER_MISSING,
-    "container_ambiguous": Refusal.CONTAINER_AMBIGUOUS,
     "container_is_default": Refusal.TEST_CONTAINER_DEFAULT,
+    f"container_holds_more_than_{MAX_TEST_CARDS}_cards": Refusal.TEST_CONTAINER_LARGE,
 }
 KIND_WORDS = {"local": "local", "carddav": "CardDAV", "exchange": "Exchange"}
 
@@ -85,8 +89,8 @@ def refuse_live_gate(config: ContactsConfig) -> None:
 
 
 def _account_kinds(gate_db: Path) -> set[str]:
-    if not gate_db.exists():
-        return set()
+    if not gate_db.exists() or gate_db.stat().st_size == 0:
+        return set()  # not made yet, or made empty: a scratch database
     with read_only(gate_db, authorizer({("accounts", "source_kind")})) as database:
         return {kind for (kind,) in database.execute("select source_kind from accounts")}
 
@@ -122,23 +126,20 @@ def open_access(framework: Framework) -> None:
 def pinned_container(
     containers: Sequence[ContainerRecord], config: ContactsConfig
 ) -> ContainerRecord:
-    """The container the config pins, or the refusal: none pinned, none or more than one that
-    matches, and for a test container the guard (not the system's default, at most 50 cards)."""
-    if not config.container:
-        raise BookRefused(Refusal.NO_PIN)
-    try:
-        if config.test:
-            return check_test_container(containers, config.container)
-        # The guard's lookup, without its limits: a production container is the whole book's.
-        matches = [each for each in containers if each.identifier == config.container]
-        if not matches:
-            raise GuardRefused("container_not_found")
-        if len(matches) > 1:
-            raise GuardRefused("container_ambiguous")
-        return matches[0]
-    except GuardRefused as refused:
-        reason = _GUARD_REFUSALS.get(refused.reason, Refusal.TEST_CONTAINER_LARGE)
-        raise BookRefused(reason) from None
+    """The container the config pins, or the refusal: none or more than one that matches, and for
+    a test container the guard (not the system's default, at most 50 cards). The callers have
+    refused an empty pin before."""
+    matches = [each for each in containers if each.identifier == config.container]
+    if not matches:
+        raise BookRefused(Refusal.CONTAINER_MISSING)
+    if len(matches) > 1:
+        raise BookRefused(Refusal.CONTAINER_AMBIGUOUS)
+    if config.test:
+        try:
+            check_test_container(containers, config.container)
+        except GuardRefused as refused:
+            raise BookRefused(_GUARD_REFUSALS[refused.reason]) from None
+    return matches[0]
 
 
 def describe(container: ContainerRecord, *, test: bool) -> str:
