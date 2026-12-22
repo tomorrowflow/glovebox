@@ -241,11 +241,9 @@ def plan_reconciliation(
         if from_gate:
             label = stored[key if key in from_gate else from_gate[0]][0]
             mark = _mark("c", new_cards)
-            # What follows the card once it is there and read back (GLB-3.07): the labels the
-            # gate wrote for this number or address, which the card now names, take the origin
-            # Contacts. The write of these is never made before the card is.
-            # The IDs tied to this key alone, with the same label, follow their card as they do
-            # once it exists (they are not shown on the line, as the follows are counted).
+            # What follows once the card is there and read back (GLB-3.07): the labels the gate
+            # wrote for this number or address, and the IDs tied to it alone, take the origin
+            # Contacts. These are not shown on the line, as the follows are counted.
             following = [
                 identity
                 for identity in messenger_only

@@ -10,17 +10,20 @@ the next run converges on one card per person. Nothing here touches Contacts.
 """
 
 import io
+import json
 import sqlite3
 from pathlib import Path
 
 import pytest
 
+from glovebox import cli
 from glovebox.access import GATE_ORIGIN, Access, AccessError
 from glovebox.contacts.card import Card
 from glovebox.contacts.config import ContactsConfig
 from glovebox.contacts.newcards import CardMaker
 from glovebox.contacts.writer_api import AddCard
 from glovebox.suggest import command
+from tests.conftest import clean_environment
 from tests.fake_book import FakeBook
 from tests.fake_writer import (
     INTERRUPTED,
@@ -223,30 +226,17 @@ def test_p_chooses_the_people_who_get_a_card_one_by_one(world: World) -> None:
 
 
 def test_a_person_who_is_only_an_id_is_given_no_card_and_the_question_is_not_asked(
-    world: World,
+    tmp_path: Path,
 ) -> None:
-    only_id = Path(world.tmp_path)  # a world of its own: the LID nothing joins
-    del only_id
-    lid_chat(world, HIDDEN_LID)
+    only_id = make_world(tmp_path)  # a world whose only candidate is the LID nothing joins
+    lid_chat(only_id, HIDDEN_LID)
     book = FakeBook(ELLA_CARD)
     writer = FakeWriter(book)
 
-    # u1 is Cara, u2 Bob, u3 the hidden LID, as the order of the plan goes.
-    status, output = run(world, book, writer, "q\n")
-    assert status == 1 and writer.calls == []
-
-    only = make_only_id_world(world)
-    status, output = run(only, book, writer, "Hidden Person\n")
+    status, output = run(only_id, book, writer, "Hidden Person\n")
 
     assert status == 0 and writer.calls == [] and "add " not in output.split("\n\n")[-1]
-    assert labels(only) == {HIDDEN_LID: "Hidden Person"}
-
-
-def make_only_id_world(world: World) -> World:
-    """A world whose only candidate is the LID that nothing joins to a number."""
-    other = make_world(world.tmp_path / "hidden")
-    lid_chat(other, HIDDEN_LID)
-    return other
+    assert labels(only_id) == {HIDDEN_LID: "Hidden Person"}
 
 
 def test_only_the_people_with_a_number_are_offered_when_an_id_only_person_is_among_them(
@@ -406,6 +396,32 @@ def test_a_gate_that_cannot_be_written_after_the_cards_leaves_them_and_says_so(
     status, _ = run(world, book, writer, "y\n")  # both are on a card now: proposed, confirmed
     assert status == 0 and len(writer.saves) == 2
     assert labels(world)[CARA] == "Cara Stone"
+
+
+def test_the_command_line_makes_the_cards_in_the_container_the_configs_contacts_section_names(
+    world: World,
+) -> None:
+    document = json.loads(world.config.read_text(encoding="utf-8"))
+    document["contacts"] = {"container": PIN, "marker": "note"}
+    world.config.write_text(json.dumps(document), encoding="utf-8")
+    book = FakeBook(ELLA_CARD)
+    writer = FakeWriter(book)
+    out = Terminal()
+
+    status = cli.run(
+        ["label", "suggest", "--contacts", "--config", str(world.config)],
+        clean_environment(world.db),
+        out,
+        io.StringIO(),
+        Terminal("Cara Stone\nBob Sample\ny\n"),
+        book=book,
+        writer=lambda: writer,
+        now=NOW_AT,
+    )
+
+    assert status == 0 and 'added 2 cards to "Glovebox"' in out.getvalue()
+    assert {made.marker.note for made in writer.made} == {"added by Glovebox 2026-01-10"}
+    assert {save.container for save in writer.saves} == {PIN}
 
 
 def test_a_book_that_gained_a_card_for_the_person_meanwhile_makes_no_second_one(
