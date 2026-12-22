@@ -18,8 +18,10 @@ from urllib.parse import urlsplit
 from glovebox import answered_stats, classification_stats, davcalendar, imapmail, label_diagnose
 from glovebox.access import OPERATIONS, Access, AccessError, Reconciled
 from glovebox.config import ConfigError, Settings
-from glovebox.contacts.book import BookEmpty, BookRefused, BookUnreadable, LiveBook
-from glovebox.contacts.live import open_live_book
+from glovebox.contacts.book import BookEmpty, BookRefused, BookUnreadable, LiveBook, Refusal
+from glovebox.contacts.check import check as check_contacts
+from glovebox.contacts.config import load_contacts_config
+from glovebox.contacts.live import FrameworkFactory, open_live_book, pyobjc_framework
 from glovebox.contacts.reconcile import reconcile
 from glovebox.contacts.vcard_book import VCardBook
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
@@ -91,9 +93,31 @@ def build_parser() -> argparse.ArgumentParser:
     label.add_argument("--clear", action="store_true", help="take the label away")
 
     contacts = commands.add_parser(
+        "contacts", help="read Apple's Contacts on this Mac (reads, writes nothing)"
+    )
+    contacts_commands = contacts.add_subparsers(dest="action", required=True)
+    contacts_check = contacts_commands.add_parser(
+        "check",
+        help=(
+            "the permission status and each container's type, cards and groups: counts and fixed "
+            "words, no card"
+        ),
+    )
+    contacts_check.add_argument(
+        "--config",
+        type=Path,
+        help="the sidecar's config file (mode 0600): also checks the pinned container",
+    )
+    contacts_check.add_argument(
+        "--ids",
+        action="store_true",
+        help="show each container's identifier, for the config's `container` (terminal only)",
+    )
+
+    label_parser = commands.add_parser(
         "label", help="add, remove or list the labels agents see for contacts"
     )
-    contact_commands = contacts.add_subparsers(dest="action", required=True)
+    contact_commands = label_parser.add_subparsers(dest="action", required=True)
     contact_add = contact_commands.add_parser("add", help="label a contact, or relabel it")
     contact_remove = contact_commands.add_parser("remove", help="take a contact's label away")
     for contact_command in (contact_add, contact_remove):
@@ -127,7 +151,15 @@ def build_parser() -> argparse.ArgumentParser:
     contact_import.add_argument(
         "--contacts",
         action="store_true",
-        help="reconcile the labels with the cards of Contacts instead of a file (not yet usable)",
+        help="reconcile the labels with the cards of Contacts instead of a file",
+    )
+    contact_import.add_argument(
+        "--config",
+        type=Path,
+        help=(
+            "with --contacts: the sidecar's config file (mode 0600), with `gate_db` and a "
+            "`contacts` section that pins the container"
+        ),
     )
     contact_import.add_argument(
         "--default-region",
@@ -282,14 +314,26 @@ def run(
     stdin: TextIO,
     *,
     book: LiveBook | None = None,
+    framework: FrameworkFactory | None = None,
     now: datetime | None = None,
 ) -> int:
     """Run one operator command; the exit status. `serve` is not run here. `book` replaces the
-    live reader of Contacts and `now` the clock, for tests."""
+    live reader of Contacts, `framework` the framework under it and `now` the clock, for tests."""
     args = build_parser().parse_args(argv)
     try:
         if args.command == "o365-login":
             return _o365_login(args, out, err)
+        if args.command == "contacts":
+            # Opens no database: it reads Contacts and the config, and writes nothing.
+            return check_contacts(
+                None if args.config is None else load_contacts_config(args.config),
+                framework or pyobjc_framework,
+                ids=args.ids,
+                terminal=stdin.isatty() and out.isatty(),
+                out=out,
+            )
+        if args.command == "label" and args.action == "import" and args.contacts:
+            return _reconcile_contact_labels(args, env, out, stdin, book, framework, now)
         if args.command == "label" and args.action == "suggest":
             # Not through `Access(GLOVEBOX_DB)`: the sidecar names the gate's database itself.
             return suggest.run(
@@ -320,7 +364,7 @@ def run(
         if args.command == "account":
             return _account(args, access, out)
         if args.command == "label":
-            return _contact_labels(args, access, out, stdin, book, now or settings.clock()())
+            return _contact_labels(args, access, out, stdin)
         return _token(args, access, out, err)
     except (AccessError, CredentialsError, ConfigError, SuggestError, BookRefused) as error:
         print(f"glovebox: {error}", file=err)
@@ -433,8 +477,6 @@ def _contact_labels(
     access: Access,
     out: TextIO,
     stdin: TextIO,
-    book: LiveBook | None,
-    now: datetime,
 ) -> int:
     if args.action == "add":
         access.set_contact_label(args.contact, args.text)
@@ -442,8 +484,6 @@ def _contact_labels(
     elif args.action == "remove":
         removed = access.remove_contact_label(args.contact)
         print("took its label away" if removed else "it had no label", file=out)
-    elif args.action == "import" and args.contacts:
-        return _reconcile_contact_labels(args, access, out, stdin, book, now)
     elif args.action == "import":
         return _import_contact_labels(args, access, out, stdin)
     elif args.origins:
@@ -467,23 +507,36 @@ def _last_reconciled(last: Reconciled | None) -> str:
 
 def _reconcile_contact_labels(
     args: argparse.Namespace,
-    access: Access,
+    env: Mapping[str, str],
     out: TextIO,
     stdin: TextIO,
     book: LiveBook | None,
-    now: datetime,
+    framework: FrameworkFactory | None,
+    now: datetime | None,
 ) -> int:
-    """The reconciliation with Contacts (GLB-3.04). `--yes` is refused before anything is read:
-    a live source that a flag could confirm would be a sync job."""
+    """The reconciliation with Contacts (GLB-3.04, GLB-3.05). `--yes` is refused before anything
+    is read: a live source that a flag could confirm would be a sync job. With `--config` the
+    sidecar names the gate's database itself, as `label suggest` does, and the live reader is
+    opened first: a test config over a live gate database is refused before that database is
+    opened, so that nothing of it is touched."""
     if args.yes:
         raise AccessError(YES_REFUSED)
     if args.file is not None:
         raise AccessError("give a file or --contacts, not both")
+    settings = Settings.from_env(env)
+    config = None if args.config is None else load_contacts_config(args.config)
+    if config is not None and config.gate_db is None:
+        raise AccessError("the config file needs `gate_db`, the path of the gate's database")
+    if book is None:
+        if config is None:
+            raise BookRefused(Refusal.NO_PIN)
+        book = open_live_book(config, framework)
+    region = args.default_region or (config.default_region if config is not None else None)
     return reconcile(
-        access,
-        book if book is not None else open_live_book(),
-        now=now,
-        region=args.default_region,
+        Access(config.gate_db if config is not None and config.gate_db else settings.db_path),
+        book,
+        now=now or settings.clock()(),
+        region=region,
         fewer_cards=args.fewer_cards,
         out=out,
         stdin=stdin,
@@ -497,8 +550,8 @@ def _import_contact_labels(
     labels are the operator's because the operator chose the file and confirmed the plan."""
     if args.file is None:
         raise AccessError("give the .vcf file to import, or --contacts")
-    if args.default_region is not None or args.fewer_cards:
-        raise AccessError("--default-region and --fewer-cards are for --contacts")
+    if args.default_region is not None or args.fewer_cards or args.config is not None:
+        raise AccessError("--default-region, --fewer-cards and --config are for --contacts")
     try:
         cards = VCardBook(args.file).cards()
     except BookUnreadable as error:

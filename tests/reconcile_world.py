@@ -11,6 +11,7 @@ from pathlib import Path
 from glovebox import cli
 from glovebox.access import GATE_ORIGIN, Access, LabelChange, LabelTie, Reconciled
 from glovebox.contacts.card import Card
+from glovebox.contacts.live import FrameworkFactory
 from tests.conftest import clean_environment
 from tests.fake_book import FakeBook
 
@@ -84,11 +85,21 @@ class World:
         book: FakeBook | None = None,
         stdin: io.StringIO | None = None,
         out: io.StringIO | None = None,
+        framework: FrameworkFactory | None = None,
     ) -> Result:
+        """Any command over the world's database. `book` replaces the live reader of Contacts,
+        or `framework` the framework under the real one (GLB-3.05)."""
         out = out or io.StringIO()
         err = io.StringIO()
         status = cli.run(
-            argv, clean_environment(self.db), out, err, stdin or io.StringIO(), book=book, now=NOW
+            argv,
+            clean_environment(self.db),
+            out,
+            err,
+            stdin or io.StringIO(),
+            book=book,
+            framework=framework,
+            now=NOW,
         )
         return Result(status, out.getvalue(), err.getvalue())
 

@@ -17,10 +17,10 @@ from typing import Any
 import pytest
 
 from glovebox.contacts.guard import MAX_TEST_CARDS, GuardRefused
+from glovebox.contacts.marker import MARKER_WORDS, is_marker_line
 from glovebox.contacts.probe import Writer, find_owned
 from glovebox.contacts.probe_commands import main
 from glovebox.contacts.probe_model import (
-    MARKER_WORDS,
     AddCard,
     AddGroup,
     CardRecord,
@@ -34,7 +34,6 @@ from glovebox.contacts.probe_model import (
     Report,
     group_name,
     group_token,
-    is_marker_line,
     load_cast,
     marker_line,
     note_markers,
@@ -894,7 +893,7 @@ def test_the_commands_load_the_book_seam_but_never_the_probe_or_the_framework() 
 
     assert "glovebox.contacts.book" in loaded
     probe_side = {
-        "glovebox.contacts.guard",
+        "glovebox.contacts.framework",
         "glovebox.contacts.probe",
         "glovebox.contacts.probe_model",
         "glovebox.contacts.probe_commands",

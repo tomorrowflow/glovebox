@@ -16,6 +16,7 @@ import threading
 from collections.abc import Sequence
 from typing import Any
 
+from glovebox.contacts.framework import CONTAINER_KINDS, STATUS_WORDS
 from glovebox.contacts.guard import ContainerRecord
 from glovebox.contacts.probe_model import (
     AccessAnswer,
@@ -34,10 +35,6 @@ from glovebox.contacts.probe_model import (
     SaveOutcome,
     SaveRequest,
 )
-
-# CNAuthorizationStatus and CNContainerType (Contacts/CNContactStore.h, CNContainer.h).
-_STATUSES = {0: "not_determined", 1: "restricted", 2: "denied", 3: "authorized", 4: "limited"}
-_KINDS = {0: "unassigned", 1: "local", 2: "exchange", 3: "carddav"}
 
 # CNErrorCode (Contacts/CNError.h). A code that is not here is reported as `other`, with its number.
 _ERRORS = {
@@ -91,7 +88,7 @@ class FrameworkBackend:
         status = self._c.CNContactStore.authorizationStatusForEntityType_(
             self._c.CNEntityTypeContacts
         )
-        return _STATUSES.get(int(status), "unknown")
+        return STATUS_WORDS.get(int(status), "unknown")
 
     def request_access(self, timeout: float) -> AccessAnswer:
         done = threading.Event()
@@ -130,7 +127,7 @@ class FrameworkBackend:
             records.append(
                 ContainerRecord(
                     identifier=identifier,
-                    kind=_KINDS.get(int(container.type()), "unassigned"),
+                    kind=CONTAINER_KINDS.get(int(container.type()), "unassigned"),
                     cards=len(self._fetch(self._in_container(identifier), [], unified=False)),
                     groups=len(groups),
                     is_default=identifier == default,

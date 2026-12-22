@@ -55,11 +55,7 @@ def a_removal(world: World) -> FakeBook:
     return FakeBook(person("Ella", "Aaltonen", emails=(ELLA,)))
 
 
-@pytest.mark.parametrize(
-    "reason",
-    [reason for reason in Refusal if reason is not Refusal.NO_READER],
-    ids=lambda r: r.name,
-)
+@pytest.mark.parametrize("reason", list(Refusal), ids=lambda r: r.name)
 def test_a_read_that_is_not_the_whole_book_is_one_fixed_line_and_proposes_nothing(
     world: World, reason: Refusal
 ) -> None:
@@ -75,13 +71,15 @@ def test_a_read_that_is_not_the_whole_book_is_one_fixed_line_and_proposes_nothin
     assert "Robert" not in result.err and "iCloud" not in result.err
 
 
-def test_until_a_reader_ships_the_command_fails_with_one_fixed_line(world: World) -> None:
+def test_without_a_book_or_a_config_the_command_has_no_pin_and_fails_with_one_fixed_line(
+    world: World,
+) -> None:
     world.label(BOB, "Bob Sample")
 
     result = world.cli(["label", "import", "--contacts"])
 
     assert result.status == 1 and result.out == ""
-    assert result.err == f"glovebox: {Refusal.NO_READER.value}\n"
+    assert result.err == f"glovebox: {Refusal.NO_PIN.value}\n"
     assert world.labels() == {BOB: ("Bob Sample", "gate")}
 
 
