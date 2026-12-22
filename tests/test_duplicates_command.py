@@ -13,7 +13,12 @@ import pytest
 
 from glovebox.contacts.book import Refusal
 from glovebox.contacts.card import Card
-from glovebox.contacts.duplicates_command import NOTHING_CONFIRMED, NOTHING_TO_CHANGE, STALE
+from glovebox.contacts.duplicates_command import (
+    GATE_UNREADABLE,
+    NOTHING_CONFIRMED,
+    NOTHING_TO_CHANGE,
+    STALE,
+)
 from glovebox.contacts.framework_api import StoredCard
 from tests.fake_framework import ERROR_TEXT, FakeContainer, FakeFramework, FakeGroup, factory_of
 from tests.hostile import CORPUS, corpus_fragments
@@ -30,15 +35,14 @@ from tests.reconcile_world import (
     make_world,
     person,
 )
+from tests.test_duplicates import BOBBY, ELLA_ONE, ELLA_TWO, ROBERT
+from tests.test_label_origin import old_database
 
 DOCS = Path(__file__).resolve().parent.parent / "docs"
+NO_GATE = "the config file needs `gate_db`, the path of the gate's database"
 MINE = "SENTINEL-CONTAINER-mine"
 CLOUD = "SENTINEL-CONTAINER-cloud"
 TEST_CONTAINER = "the test container (local)"
-ROBERT = person("Robert", "Sample", numbers=(BOB,))
-BOBBY = person("Bobby", "Sample", numbers=("+49 155 50101",))
-ELLA_ONE = person("Ella", "Aaltonen", emails=(ELLA,))
-ELLA_TWO = person("Ella", "Alto", emails=("Ella@Example.TEST",))
 MERGED = person("Robert", "Sample", numbers=(BOB, "+49 155 50101"))
 ALLOWED_CALLS = ("authorization_status", "containers", "stored_cards", "groups")
 WRITES = ("add_group", "remove_group")
@@ -58,11 +62,12 @@ class Scene:
         self.config = tmp_path / "sidecar.json"
         self.write_config(container=MINE, test=test)
 
-    def write_config(self, **contacts: object) -> None:
-        document = {
-            "gate_db": str(self.world.db),
-            "contacts": {"default_region": "DE", **contacts},
-        }
+    def write_config(
+        self, *, gate_db: Path | None = None, no_gate: bool = False, **contacts: object
+    ) -> None:
+        document: dict[str, object] = {"contacts": {"default_region": "DE", **contacts}}
+        if not no_gate:
+            document["gate_db"] = str(gate_db or self.world.db)
         self.config.write_text(json.dumps(document), encoding="utf-8")
         self.config.chmod(0o600)
 
@@ -253,7 +258,7 @@ def test_a_run_interrupted_in_a_write_is_repaired_by_the_next(
 
     assert broken.status == 1 and broken.err == f"glovebox: {Refusal.GROUP_WRITE.value}\n"
     assert ERROR_TEXT not in broken.err + broken.out
-    scene.framework.fail_on_call.clear()
+    scene.framework.stop_failing()
 
     repaired = scene.run(typed="y\n")
 
@@ -312,11 +317,15 @@ def test_the_cleanup_removes_every_group_of_the_reserved_names_and_makes_none(
 
     result = scene.run("--cleanup", typed="y\n")
 
-    assert "remove 2 earlier groups? [y/N]" in result.out
+    assert "remove 2 groups? [y/N]" in result.out and "remove 2 earlier" not in result.out
     assert result.out.endswith("removed 2 groups, created 0 groups\n")
     assert scene.names() == [] and len(scene.mine.cards) == cards
-    assert not [call for call in scene.framework.calls[-6:] if call.startswith("add_group")]
-    assert scene.framework.read_calls().count(f"stored_cards:{MINE}") == 2  # the two runs of y
+    writes = scene.framework.write_calls()
+    # Two groups were made by the first run and two removed by the cleanup: it made none.
+    assert [call.split(":")[0] for call in writes] == ["add_group"] * 2 + ["remove_group"] * 2
+    # The first run read the cards twice (the plan, then the check before the write): the cleanup
+    # read none.
+    assert scene.framework.read_calls() == [f"stored_cards:{MINE}"] * 2
 
 
 def test_the_cleanup_with_nothing_to_remove_says_so_and_reads_no_card(scene: Scene) -> None:
@@ -328,10 +337,7 @@ def test_the_cleanup_with_nothing_to_remove_says_so_and_reads_no_card(scene: Sce
 
 def test_the_cleanup_opens_no_gate_database(scene: Scene, tmp_path: Path) -> None:
     missing = tmp_path / "never-made.db"
-    scene.write_config(container=MINE, test=True)
-    document = json.loads(scene.config.read_text())
-    document["gate_db"] = str(missing)
-    scene.config.write_text(json.dumps(document), encoding="utf-8")
+    scene.write_config(container=MINE, test=True, gate_db=missing)
 
     scene.run("--cleanup", typed="n\n")
 
@@ -351,7 +357,7 @@ def test_only_groups_of_the_reserved_names_are_the_sidecars_to_remove(scene: Sce
 
     result = scene.run("--cleanup", typed="y\n")
 
-    assert "remove 1 earlier group? [y/N]" in result.out
+    assert "remove 1 group? [y/N]" in result.out
     assert scene.names() == [
         "Family",
         "Glovebox",
@@ -389,10 +395,8 @@ def test_a_plan_that_changed_while_it_was_open_writes_nothing(scene: Scene) -> N
 
 def test_a_card_of_another_container_joins_a_set_and_is_never_grouped(tmp_path: Path) -> None:
     scene = Scene(tmp_path, test=False)
-    scene.mine.cards[:] = [ROBERT, ELLA_ONE, ELLA_TWO]
-    scene.mine.ids[:] = [scene.mine.fresh("card") for _ in scene.mine.cards]
-    scene.cloud.cards[:] = [BOBBY, person("Ella", "Third", emails=(ELLA,))]
-    scene.cloud.ids[:] = [scene.cloud.fresh("card") for _ in scene.cloud.cards]
+    scene.mine.replace(ROBERT, ELLA_ONE, ELLA_TWO)
+    scene.cloud.replace(BOBBY, person("Ella", "Third", emails=(ELLA,)))
     scene.write_config(container=MINE, test=False)
 
     result = scene.run(typed="y\n")
@@ -411,8 +415,7 @@ def test_a_card_of_another_container_joins_a_set_and_is_never_grouped(tmp_path: 
 
 
 def test_a_messenger_identity_the_gate_ties_to_two_cards_is_a_set(scene: Scene) -> None:
-    scene.mine.cards[:] = [ROBERT, person("Roberto", "Sample", numbers=(DAVE_PHONE,))]
-    scene.mine.ids[:] = [scene.mine.fresh("card") for _ in scene.mine.cards]
+    scene.mine.replace(ROBERT, person("Roberto", "Sample", numbers=(DAVE_PHONE,)))
     scene.world.label(BOB_LID, "Bob Sample")
     scene.world.tie(BOB_LID, BOB, "Bob Sample")
     scene.world.tie(BOB_LID, DAVE_PHONE, "Bob Sample")
@@ -442,6 +445,46 @@ def test_the_gate_database_is_never_written(scene: Scene) -> None:
 
     assert scene.world.db.read_bytes() == before
     assert scene.world.access.last_reconciliation() is None
+
+
+def test_a_gate_database_of_an_older_schema_is_neither_migrated_nor_made(
+    scene: Scene, tmp_path: Path
+) -> None:
+    old = tmp_path / "old.db"
+    old_database(old, {BOB: "Bob Sample"})
+    before = old.read_bytes()
+    scene.write_config(container=MINE, test=True, gate_db=old)
+
+    result = scene.run(typed="y\n")
+
+    assert (result.status, result.err) == (1, f"glovebox: {GATE_UNREADABLE}\n")
+    assert old.read_bytes() == before and scene.framework.write_calls() == []
+
+
+def test_a_gate_database_that_is_not_there_is_not_made_and_has_no_ties(
+    scene: Scene, tmp_path: Path
+) -> None:
+    missing = tmp_path / "scratch-to-be.db"
+    scene.write_config(container=MINE, test=True, gate_db=missing)
+
+    result = scene.run(typed="n\n")
+
+    assert "sets: 2" in result.out and not missing.exists()
+
+
+def test_a_config_without_a_gate_database_never_falls_to_the_one_in_the_environment(
+    scene: Scene,
+) -> None:
+    scene.write_config(container=MINE, test=True, no_gate=True)
+    scene.mine.named.append(FakeGroup("old", "Glovebox: duplicates 4", []))
+    before = scene.world.db.read_bytes()
+
+    refused = scene.run(typed="y\n")
+    cleanup = scene.run("--cleanup", typed="y\n")
+
+    assert refused.err == f"glovebox: {NO_GATE}\n"
+    assert scene.framework.read_calls() == [] and cleanup.status == 0
+    assert scene.names() == [] and scene.world.db.read_bytes() == before
 
 
 def test_no_string_of_the_hostile_corpus_leaves_a_pipe_or_the_error_stream(tmp_path: Path) -> None:
@@ -549,8 +592,7 @@ def test_the_default_container_of_a_production_pin_is_written_to_by_name_only(
 ) -> None:
     scene = Scene(tmp_path, test=False)
     scene.write_config(container=CLOUD, test=False)
-    scene.cloud.cards[:] = [ROBERT, BOBBY]
-    scene.cloud.ids[:] = [scene.cloud.fresh("card") for _ in scene.cloud.cards]
+    scene.cloud.replace(ROBERT, BOBBY)
 
     result = scene.run(typed="y\n")
 
@@ -578,10 +620,3 @@ def test_every_operator_run_that_can_write_starts_with_a_mode_0600_backup_of_the
         first_step = runs.split(part, 1)[1].split("1. ", 1)[1].split("\n2. ", 1)[0]
         assert 'sqlite3 "$GLOVEBOX_DB" ".backup' in first_step or "step 1 of A" in first_step
         assert "600" in first_step
-
-
-def test_a_helper_that_changes_what_a_scene_holds_is_not_a_framework_call(scene: Scene) -> None:
-    # The merge of a test is the operator's act in Contacts: it is no call of the command.
-    scene.mine.merge(scene.mine.ids[0], scene.mine.ids[1], MERGED)
-
-    assert scene.framework.calls == []

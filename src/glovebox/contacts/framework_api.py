@@ -1,7 +1,8 @@
 """What the commands ask of Apple's Contacts framework (GLB-3.05, GLB-3.08), and nothing more.
 
 `Framework` is the adapter's whole interface. Most of it reads (GLB-3.05). Its only writes are the
-two that `glovebox contacts duplicates` needs (GLB-3.08): add a group of the reserved name
+two that `glovebox contacts duplicates` needs (GLB-3.08; the GLB-3.01 probe, a script with an
+interface of its own, wrote groups to a test container before): add a group of the reserved name
 `Glovebox: duplicates N` with members, and delete a group of that name. There is no method that
 changes or deletes a card, merges or links, and none that deletes any other group or a container;
 the add-a-card write is a later ticket's. `contacts/framework.py` is the PyObjC implementation,
@@ -104,7 +105,7 @@ class Framework(Protocol):
         ...
 
     def remove_group(self, container: str, group: str) -> None:
-        """One save request: delete the group with the identifier `group` of `container`, if its
-        name is a reserved one. The cards that were in it stay. Raises `FrameworkFailed`
-        otherwise."""
+        """One save request: delete the group with the identifier `group`, looked up in
+        `container` (an empty one is refused), if its name is a reserved one. The cards that were
+        in it stay. Raises `FrameworkFailed` otherwise."""
         ...

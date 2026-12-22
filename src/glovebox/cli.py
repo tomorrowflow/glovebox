@@ -348,7 +348,7 @@ def run(
         if args.command == "o365-login":
             return _o365_login(args, out, err)
         if args.command == "contacts" and args.action == "duplicates":
-            return _contacts_duplicates(args, env, out, stdin, framework)
+            return _contacts_duplicates(args, out, stdin, framework)
         if args.command == "contacts":
             # Opens no database: it reads Contacts and the config, and writes nothing.
             return check_contacts(
@@ -571,23 +571,22 @@ def _reconcile_contact_labels(
 
 def _contacts_duplicates(
     args: argparse.Namespace,
-    env: Mapping[str, str],
     out: TextIO,
     stdin: TextIO,
     framework: FrameworkFactory | None,
 ) -> int:
     """`contacts duplicates` (GLB-3.08). The pin and the guard of a test config come first: a
-    test config over a live gate database is refused before that database is opened. The gate's
-    database is read for the ties and labels and never written, and `--cleanup` opens none."""
+    test config over a live gate database is refused before that database is opened. As with
+    `label import --contacts`, the sidecar names the gate's database itself (never `GLOVEBOX_DB`,
+    so that a test config cannot fall to the service's). It is opened read-only, for the ties and
+    labels, and `--cleanup` opens none."""
     config: ContactsConfig = load_contacts_config(args.config)
     book = GroupBook(config, framework)
-    gate = None
-    if not args.cleanup:
-        path = config.gate_db or Settings.from_env(env).db_path
-        gate = Access(path)
+    if config.gate_db is None and not args.cleanup:
+        raise AccessError("the config file needs `gate_db`, the path of the gate's database")
     return contacts_duplicates(
         book,
-        gate,
+        None if args.cleanup else config.gate_db,
         region=config.default_region,
         cleanup=args.cleanup,
         out=out,

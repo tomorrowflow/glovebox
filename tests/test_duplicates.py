@@ -11,7 +11,7 @@ from glovebox.contacts.duplicates import (
     SAME_ADDRESS,
     SAME_MESSENGER,
     SAME_NUMBER,
-    Duplicates,
+    DuplicatesPlan,
     Fate,
     find_duplicates,
     lines_of,
@@ -41,7 +41,7 @@ def read(*cards: Card, elsewhere: tuple[Card, ...] = (), earlier: int = 0) -> Gr
     return GroupRead("the test container (local)", HERE, tuple(stored), groups)
 
 
-def names(found: Duplicates) -> list[list[str]]:
+def names(found: DuplicatesPlan) -> list[list[str]]:
     return [[member.name for member in each.members] for each in found.sets]
 
 
@@ -51,7 +51,7 @@ def sets_of(
     labeled: tuple[str, ...] = (),
     region: str | None = "49",
     earlier: int = 0,
-) -> Duplicates:
+) -> DuplicatesPlan:
     return find_duplicates(read(*cards, earlier=earlier), labeled, ties, region)
 
 
@@ -130,6 +130,9 @@ def test_a_set_of_more_than_five_cards_is_a_shared_identity_and_gets_no_group() 
     at_the_limit = sets_of(*sharing[:MAX_SET])
 
     assert [each.fate for each in over.sets] == [Fate.SHARED] and over.groupable == ()
+    shown_set = lines_of(over, names=True)
+    assert "set 1: 6 cards, shared identity: too many cards, no group" in shown_set
+    assert any(line.startswith("  same number: Member0, Member1") for line in shown_set)
     assert [each.fate for each in at_the_limit.sets] == [Fate.GROUP]
     assert len(at_the_limit.groupable[0].group.members) == MAX_SET
 

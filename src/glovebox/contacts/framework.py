@@ -8,11 +8,12 @@ starts). It holds no decision: it turns framework objects into the plain `Card` 
 `ContainerRecord` of the `Framework` protocol (`framework_api.py`), and every rule above that is
 `live.py`'s, proved over a fake.
 
-It writes two things only (GLB-3.08), each in one save request that names its container: a group
-of a reserved name `Glovebox: duplicates N` with members (`add_group`), and the deletion of a group
-of such a name (`remove_group`, which looks the group up in the container and refuses any other
-name). It names no call that changes or deletes a card, merges or links, or deletes a container;
-`tests/test_contacts_framework.py` fails if this file does.
+It writes two things only (GLB-3.08), each in one save request made for one container: a group of
+a reserved name `Glovebox: duplicates N` with members, added to the container it names
+(`add_group`), and the deletion of a group of such a name (`remove_group`, which looks the group up
+in the container first and refuses any other name). It names no call that changes or deletes a
+card, merges or links, or deletes a container; `tests/test_contacts_framework.py` fails if this
+file does.
 
 Every fetch names its keys, and the framework refuses access to a key that was not fetched, so
 what is read is bound by construction: the given, family and organization names, the nickname, the
@@ -127,7 +128,10 @@ class PyObjCFramework:
         return self._enumerate(self._in_container(container), self._keys(), False, stored)
 
     def groups(self, container: str) -> Sequence[GroupRecord]:
-        return [GroupRecord(str(g.identifier()), str(g.name())) for g in self._groups(container)]
+        return [
+            GroupRecord(str(group.identifier()), str(group.name()))
+            for group in self._groups(container)
+        ]
 
     # -- writing: the groups of `contacts duplicates`, and nothing else
 

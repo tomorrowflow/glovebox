@@ -57,6 +57,11 @@ class FakeContainer:
         self.made += 1
         return f"SENTINEL-{kind}-{self.identifier}-{self.made}"
 
+    def replace(self, *cards: Card) -> None:
+        """The cards the container holds from now on, each with a new identifier."""
+        self.cards[:] = cards
+        self.ids[:] = [self.fresh("card") for _ in cards]
+
     def add(self, card: Card) -> str:
         self.cards.append(card)
         self.ids.append(self.fresh("card"))
@@ -187,6 +192,9 @@ class FakeFramework:
     def _fail(self, call: str) -> None:
         if call in self.fails:
             raise FrameworkFailed(ERROR_TEXT)
+
+    def stop_failing(self) -> None:
+        self.fail_on_call.clear()
 
     def fail_next(self, call: str, nth: int) -> None:
         """Make the `nth` call of `call` from now on fail, as an interrupted run does."""

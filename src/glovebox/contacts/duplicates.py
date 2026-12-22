@@ -47,14 +47,14 @@ class Member:
 
 @dataclass(frozen=True)
 class Connection:
-    """Cards of a set that share one thing: `members` are places in `Duplicate.members`."""
+    """Cards of a set that share one thing: `members` are places in `DuplicateSet.members`."""
 
     reason: str
     members: tuple[int, ...]
 
 
 @dataclass(frozen=True)
-class Duplicate:
+class DuplicateSet:
     number: int  # its place in the plan; a set that is skipped leaves a gap in the groups' names
     members: tuple[Member, ...]
     connections: tuple[Connection, ...]
@@ -79,16 +79,16 @@ class Duplicate:
 
 
 @dataclass(frozen=True)
-class Duplicates:
+class DuplicatesPlan:
     container: str
     cards_read: int
     unreadable: int  # cards that could not be read: they are in no set
     national: int  # numbers in national form that no default region joined
-    sets: tuple[Duplicate, ...]
+    sets: tuple[DuplicateSet, ...]
     earlier: tuple[GroupRecord, ...]  # the groups of a reserved name that are there now
 
     @property
-    def groupable(self) -> tuple[Duplicate, ...]:
+    def groupable(self) -> tuple[DuplicateSet, ...]:
         return tuple(each for each in self.sets if each.fate is Fate.GROUP)
 
     @property
@@ -101,7 +101,7 @@ def find_duplicates(
     labeled: Collection[str],
     ties: Sequence[tuple[str, str]],
     country_code: str | None,
-) -> Duplicates:
+) -> DuplicatesPlan:
     """The sets of `read`'s cards. `labeled` are the identities the gate holds a label for and
     `ties` its ties (a messenger-only identity and the card identity it was found beside); a tie
     of an identity that has no label any more is no evidence."""
@@ -144,7 +144,7 @@ def find_duplicates(
         components.setdefault(root(place), []).append(place)
     joined = sorted((places for places in components.values() if len(places) > 1), key=min)
 
-    sets: list[Duplicate] = []
+    sets: list[DuplicateSet] = []
     for number, component in enumerate(joined, start=1):
         at = {place: index for index, place in enumerate(component)}
         members = tuple(
@@ -160,13 +160,13 @@ def find_duplicates(
             for reason, held in bundles
             if held[0] in at
         )
-        sets.append(Duplicate(number, members, tuple(connections)))
+        sets.append(DuplicateSet(number, members, tuple(connections)))
     national = (
         0
         if country_code is not None
         else sum(needs_region(number) for stored in cards for number in stored.card.numbers)
     )
-    return Duplicates(
+    return DuplicatesPlan(
         container=read.container,
         cards_read=len(read.cards),
         unreadable=len(read.cards) - len(cards),
@@ -176,7 +176,7 @@ def find_duplicates(
     )
 
 
-def lines_of(plan: Duplicates, *, names: bool, cleanup: bool = False) -> list[str]:
+def lines_of(plan: DuplicatesPlan, *, names: bool, cleanup: bool = False) -> list[str]:
     """The plan as the operator reads it. Without `names` (not a terminal) it is the number of
     sets, of cards in them and of earlier groups and nothing else, so that no name, number,
     address or ID of a card leaves the terminal."""
@@ -201,14 +201,12 @@ def lines_of(plan: Duplicates, *, names: bool, cleanup: bool = False) -> list[st
     return lines
 
 
-def _set_lines(each: Duplicate) -> list[str]:
+def _set_lines(each: DuplicateSet) -> list[str]:
     lines = [f"set {each.number}: {len(each.members)} cards, {each.fate.value}"]
     lines += [
         f"  {member_name(member)}{'' if member.here else ' (another account)'}"
         for member in each.members
     ]
-    if each.fate is Fate.SHARED:
-        return lines
     for connection in each.connections:
         who = ", ".join(member_name(each.members[place]) for place in connection.members)
         lines.append(f"  {connection.reason}: {who}")

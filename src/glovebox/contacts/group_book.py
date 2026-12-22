@@ -6,7 +6,7 @@ named `Glovebox: duplicates N` in the pinned container, with cards of that conta
 removal of a group of such a name from that container. The names are reserved (`RESERVED_GROUP`),
 so a group of that name is the sidecar's whoever made it, and no group of any other name is read as
 one, listed or removed. A card is never changed, deleted, merged or linked, and a group's removal
-leaves its cards. Every save names the pinned container: there is no default.
+leaves its cards. Every save is made for the pinned container: there is no default.
 
 Like `live.LiveReader`, everything that decides anything is here, over the `Framework` protocol and
 so over a fake in the tests: the permission states, the pin, the guard of a test container, and

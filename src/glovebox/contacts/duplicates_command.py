@@ -9,15 +9,18 @@ so that the state afterwards depends on the cards and the answers alone: a set t
 is gone with its group, a set not yet merged gets its group again, and a run that was interrupted
 is repaired by the next. `--cleanup` removes the groups and makes none. Removing a group removes no
 card, and nothing here changes, deletes, merges or links one. After the last answer the book is
-read again and the plan computed again; if it differs from the one shown, nothing is written.
+read again and the plan computed again; if it differs from the one shown, nothing is written. The
+gate's database is opened read-only, for the ties and the labels, and never written.
 """
 
+import sqlite3
+from pathlib import Path
 from typing import TextIO
 
-from glovebox.access import Access, AccessError
+from glovebox.access import AccessError
 from glovebox.contacts.duplicates import (
-    Duplicate,
-    Duplicates,
+    DuplicateSet,
+    DuplicatesPlan,
     find_duplicates,
     lines_of,
     member_name,
@@ -25,16 +28,24 @@ from glovebox.contacts.duplicates import (
 from glovebox.contacts.framework_api import GroupRecord
 from glovebox.contacts.group_book import GroupBook
 from glovebox.label_import import shown
+from glovebox.readonly import authorizer, read_only
 from glovebox.suggest.numbers import country_code
 
 STALE = "the address book changed while the plan was open: run again"
 NOTHING_TO_CHANGE = "nothing to change"
 NOTHING_CONFIRMED = "nothing confirmed, nothing written"
+GATE_UNREADABLE = "the gate's database cannot be read for its ties: is it made by this release?"
+
+_GATE_READS = {
+    ("contact_labels", "identity"),
+    ("contact_ties", "identity"),
+    ("contact_ties", "card_identity"),
+}
 
 
 def duplicates(
     book: GroupBook,
-    gate: Access | None,
+    gate_db: Path | None,
     *,
     region: str | None,
     cleanup: bool,
@@ -42,38 +53,59 @@ def duplicates(
     stdin: TextIO,
 ) -> int:
     """Run the command; the exit status (1 when the operator was asked and confirmed nothing). A
-    refused read, a stale plan and a group that could not be written are errors. `gate` is the
-    gate's database, read for the ties and the labels, never written; `--cleanup` reads none."""
+    refused read, a stale plan and a group that could not be written are errors. `gate_db` is the
+    gate's database, read-only, for the ties and the labels; `--cleanup` passes none."""
     code = country_code(region) if region is not None else None
-    shown_plan = _plan(book, gate, code, cleanup)
+    first = _plan(book, gate_db, code, cleanup)
     terminal = stdin.isatty() and out.isatty()
-    for line in lines_of(shown_plan, names=terminal, cleanup=cleanup):
+    for line in lines_of(first, names=terminal, cleanup=cleanup):
         print(line, file=out)
     if not terminal:
         return 0
-    groupable = () if cleanup else shown_plan.groupable
-    if not (shown_plan.earlier or groupable):
+    groupable = () if cleanup else first.groupable
+    if not (first.earlier or groupable):
         print(NOTHING_TO_CHANGE, file=out)
         return 0
-    asker = _Asker(out, stdin)
-    chosen = _confirmed(asker, shown_plan, groupable, cleanup)
+    chosen = _confirmed(_Asker(out, stdin), first, groupable, cleanup)
     if chosen is None:
         print(NOTHING_CONFIRMED, file=out)
         return 1
     removing, creating = chosen
-    if _plan(book, gate, code, cleanup) != shown_plan:
+    if _plan(book, gate_db, code, cleanup) != first:
         raise AccessError(STALE)
     book.replace(removing, [each.group for each in creating])
-    print(f"removed {_groups(len(removing))}, created {_groups(len(creating))}", file=out)
+    print(
+        f"removed {_count(len(removing), 'group')}, created {_count(len(creating), 'group')}",
+        file=out,
+    )
     return 0
 
 
-def _plan(book: GroupBook, gate: Access | None, code: str | None, cleanup: bool) -> Duplicates:
+def _plan(book: GroupBook, gate_db: Path | None, code: str | None, cleanup: bool) -> DuplicatesPlan:
     read = book.read(with_cards=not cleanup)
-    if gate is None:
-        return find_duplicates(read, (), (), code)
-    labeled = {identity for identity, _, _ in gate.contact_label_origins()}
-    return find_duplicates(read, labeled, gate.contact_ties(), code)
+    labeled, ties = _gate_ties(gate_db)
+    return find_duplicates(read, labeled, ties, code)
+
+
+def _gate_ties(gate_db: Path | None) -> tuple[set[str], list[tuple[str, str]]]:
+    """The identities the gate has labels for and its ties, in one read-only snapshot. A database
+    that is not there is a scratch one still to be made: it has none, and nothing makes it."""
+    if gate_db is None or not gate_db.exists() or gate_db.stat().st_size == 0:
+        return set(), []
+    try:
+        with read_only(gate_db, authorizer(_GATE_READS)) as database:
+            database.execute("begin")
+            labeled = {row[0] for row in database.execute("select identity from contact_labels")}
+            ties = [
+                (str(identity), str(card))
+                for identity, card in database.execute(
+                    "select identity, card_identity from contact_ties"
+                )
+            ]
+            database.execute("end")
+    except (OSError, sqlite3.Error):
+        raise AccessError(GATE_UNREADABLE) from None
+    return labeled, ties
 
 
 class _Asker:
@@ -93,26 +125,26 @@ class _Asker:
 
 
 def _confirmed(
-    asker: _Asker, plan: Duplicates, groupable: tuple[Duplicate, ...], cleanup: bool
-) -> tuple[list[GroupRecord], list[Duplicate]] | None:
+    asker: _Asker, plan: DuplicatesPlan, groupable: tuple[DuplicateSet, ...], cleanup: bool
+) -> tuple[list[GroupRecord], list[DuplicateSet]] | None:
     """The groups to remove and the sets to make groups of, or None when nothing is confirmed."""
     earlier = list(plan.earlier)
     if cleanup:
-        return (earlier, []) if asker.yes(f"remove {_earlier(len(earlier))}? [y/N]") else None
-    parts = []
-    if earlier:
-        parts.append(f"remove {_earlier(len(earlier))}")
+        return (
+            (earlier, []) if asker.yes(f"remove {_count(len(earlier), 'group')}? [y/N]") else None
+        )
+    removal = f"remove {_count(len(earlier), 'earlier group')}"
+    parts = [removal] if earlier else []
     if groupable:
         parts.append(f"create {len(groupable)} in {shown(plan.container)}")
-    options = "[y/N/p]" if groupable else "[y/N]"
-    answer = asker.reply(f"{' and '.join(parts)}? {options}")
+    answer = asker.reply(f"{' and '.join(parts)}? {'[y/N/p]' if groupable else '[y/N]'}")
     if answer == "y":
         return earlier, list(groupable)
     if answer != "p" or not groupable:
         return None
     # Set by set. Declining the removal keeps the earlier groups, and a set whose group is one of
     # them is not made again: two groups would carry one name.
-    removed = earlier if earlier and asker.yes(f"remove {_earlier(len(earlier))}? [y/N]") else []
+    removed = earlier if earlier and asker.yes(f"{removal}? [y/N]") else []
     kept = {group.name for group in earlier} - {group.name for group in removed}
     made = []
     for each in groupable:
@@ -124,9 +156,5 @@ def _confirmed(
     return (removed, made) if removed or made else None
 
 
-def _groups(count: int) -> str:
-    return f"{count} group{'' if count == 1 else 's'}"
-
-
-def _earlier(count: int) -> str:
-    return f"{count} earlier group{'' if count == 1 else 's'}"
+def _count(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"

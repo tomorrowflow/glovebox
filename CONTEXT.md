@@ -64,6 +64,14 @@ _Avoid_: Linked card (the operator's merge in Contacts), imported card
 What `glovebox label import --contacts` would change in the gate, shown before anything is written: `new`, `rename`, `follows its card` (counted), `remove`, `new card` and `added by Glovebox, no label` lines, and the counts of what is kept as stored. Names are shown on a terminal only; elsewhere it is counts and nothing is asked or written. Each section is confirmed apart (anything but `y` declines and nothing is remembered), there is no `--yes`, and a plan that differs when it is computed again after the last answer writes nothing (GLB-3.04, `src/glovebox/contacts/reconcile.py`). Not usable until a reader of Contacts ships.
 _Avoid_: Sync, import (the vCard import is another command)
 
+**Duplicate set**:
+Cards of the address book that `glovebox contacts duplicates` takes to be one person: everything connected by a shared phone number (E.164, or national form read in the config's `default_region`), a shared mail address, or a messenger-only identity the gate ties to both (GLB-3.08, `src/glovebox/contacts/duplicates.py`). Never joined by a name. A set of more than 5 cards is a **shared identity** (a family's landline) and gets no group; a set with fewer than two cards in the pinned container is listed and not grouped. The command makes each other set a **reserved group**, and the operator merges its cards in Contacts.
+_Avoid_: Duplicate contact, merge candidate (the command never merges)
+
+**Reserved group**:
+A group named `Glovebox: duplicates N` (a number) in the pinned container. The name belongs to `glovebox contacts duplicates` whoever made the group: a confirmed run removes every one and makes those of the sets it finds now, and `--cleanup` removes them and makes none. The only groups the sidecar ever removes, and removing one removes no card.
+_Avoid_: Temporary group, duplicates folder
+
 **Sidecar**:
 An offline command of the operator's command line that stays out of the gate and runs only when the operator starts it. `glovebox label suggest` is one: it reads the metadata of the operator's own message sources (who, which direction, when; never text; and, for a WhatsApp chat under a LID, the LID map of whatsmeow's `session.db`, for those two columns only; and, on a terminal, the **held names** of those chats), ranks the people of a vCard by **contact days** (distinct channel and calendar day on which the operator wrote to the person, each scored `0.5 ** (age_days / 365)`), lists the people it did not propose and the **unmatched identities** that are on no card, and proposes operator labels that the operator confirms, or, one line at a time, takes from a card or a **held name** or types, on a terminal; after the write it counts, from the gate's database opened read-only, how many stored items each label it wrote matches, and the others as one total.
 _Avoid_: Agent, worker, sync
