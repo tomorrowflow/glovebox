@@ -179,6 +179,44 @@ It prints one `key: value` line each: a fixed word, yes or no, or a count, never
 
 A config marked `test` over the service's database is refused with one fixed line before anything is read: try it once, with `"test": true` and the service's `gate_db`, and report that it was refused.
 
+## Grouping duplicates: the first writes to Contacts (GLB-3.08)
+
+`glovebox contacts duplicates --config PATH [--cleanup]` (`docs/contact-labels.md`, "Duplicates") is the first Glovebox command that **writes to Contacts**, and what it writes is exactly a group named `Glovebox: duplicates N` with cards of the pinned container in it, and the removal of such a group: it changes, deletes, merges and links no card. Like the commands above it is **operator-run**: it needs the login session, the address book and the permission window. It reads the gate's database (ties and labels) and never writes it. Run it as `frogger` in Terminal.app on the mini, from the checkout, with the `contacts` extra installed. Report counts and yes or no, never a name, a number or an identifier.
+
+**Backup first.** Every step below that can write to the gate's database or to Contacts starts from a backup of the gate's database, mode `0600`, beside the database, made before the run. This is the first step of each run, and it is not skipped because the command writes nothing to the gate: the acceptance of GLB-3.05 was answered `y` twice on the service database with no backup, and the result could not be restored exactly. **Before this ticket is merged, a run on the service database is answered `n` to every write question**; the `y` answers on the service database wait for the merged checkout.
+
+**A. In the test container, with a scratch gate database** (nothing here touches the service database or iCloud):
+
+1. **Back up the scratch gate database, mode `0600`, beside it.** Make the scratch database if it does not exist yet (`GLOVEBOX_DB=~/Documents/glovebox-sidecar/scratch.db .venv/bin/glovebox label list`), then, with `GLOVEBOX_DB` set to it:
+
+   ```sh
+   umask 077
+   BACKUP="$GLOVEBOX_DB.backup-$(date +%Y%m%dT%H%M%S)"
+   sqlite3 "$GLOVEBOX_DB" ".backup '$BACKUP'"
+   chmod 600 "$BACKUP"
+   stat -f '%Lp' "$BACKUP"   # prints 600
+   sqlite3 "$BACKUP" "pragma integrity_check"   # prints ok
+   ```
+
+   Report that the mode is `600` and the check says `ok`. (`.backup` is SQLite's own online copy, as in "Deploying a release that migrates the database".)
+2. **The cast.** `test.json` is the config of the GLB-3.05 run (a test container that is not the default and holds at most 50 cards, a scratch `gate_db`). Put four fictional cards in the container, by hand: two that share a phone number (a pair) and two that share a mail address (the second pair). `.venv/bin/glovebox contacts check --config ~/Documents/glovebox-sidecar/test.json`: note the container's card count (4) and group count.
+3. `.venv/bin/glovebox contacts duplicates --config ~/Documents/glovebox-sidecar/test.json`, answered `n`. Report the counts (`sets: 2`, `cards in sets: 4`, `earlier groups: 0`), that the command asked `create 2 in the test container`, and, from `contacts check`, that the group count did not change. Run it once more with its output piped (`| cat`): it must print the three counts and nothing else.
+4. The same command, answered `y`. Report from `contacts check` that the group count rose by 2 and the card count is still 4. In Contacts the two groups `Glovebox: duplicates 1` and `Glovebox: duplicates 2` each hold the two cards of a pair.
+5. **Merge one pair by hand.** In Contacts select the two cards of a group and choose Card, Merge Selected Cards. `contacts check`: the card count is 3.
+6. The command again, answered `y`. It asks `remove 2 earlier groups and create 1`. Report that **one group is left** and, from `contacts check`, that the card count is still 3 (the merge is the only change of the card count).
+7. `.venv/bin/glovebox contacts duplicates --config ~/Documents/glovebox-sidecar/test.json --cleanup`, answered `y`. Report that **no group is left** and the card count is still 3. Then run `sqlite3 "$GLOVEBOX_DB" "select count(*) from contact_labels"` against the scratch database and its backup: the same count.
+
+**B. The first iCloud write** (`sidecar.json` of the GLB-3.05 run: the service's `gate_db`, `"container"` the iCloud container's identifier, no `"test"`). Not before the A run has passed, and not before this ticket is merged for the `y` answers:
+
+1. **Back up the service's gate database, mode `0600`, beside it**, with the gate's own environment (`set -a; . ~/.config/glovebox/gate.env; set +a`), by the commands of step 1 of A. Report mode `600`, `ok`, and that the three counts of "Deploying a release that migrates the database" (labels, accounts, tokens) are the same in the backup and the live file. The command only reads this database, and the backup is what lets the operator say so afterwards.
+2. `.venv/bin/glovebox contacts check --config ~/Documents/glovebox-sidecar/sidecar.json`: report the iCloud container's **card count and group count before**.
+3. `.venv/bin/glovebox contacts duplicates --config ~/Documents/glovebox-sidecar/sidecar.json`, answered `n`. Read the plan on the terminal (names stay there); report the counts of sets, of cards in them, of earlier groups, and how many sets are marked `shared identity` or `not grouped`. **Before the ticket is merged, stop here**: this is the run answered `n`.
+4. After the merge, from the merged checkout: the same command, answered `y` (or `p`, set by set, for the sets you trust). Report the number of groups made, and from `contacts check` the card count (unchanged) and the group count.
+5. **Merge one set** in Contacts (select the cards of a group, Card, Merge Selected Cards). Run the command again, answered `y`: it asks to remove the earlier groups and create one fewer. Report that the group of the merged set is gone, and the **card count after**: it is the count before, minus what the merge removed.
+6. `.venv/bin/glovebox contacts duplicates --config ~/Documents/glovebox-sidecar/sidecar.json --cleanup`, answered `y`, leaves no group named `Glovebox: duplicates N`. Compare the service database's three counts with the backup's, and `glovebox label list --origins` with what it showed before: the same. Report the card counts before and after the whole run, and that the group `Glovebox` and your own groups are still there.
+
+If anything goes wrong in A or B, the groups are removed by `--cleanup`; a card is never lost by the command (a group's removal leaves its cards), and the gate's backup is there if a label looks wrong.
+
 ## Production runbook
 
 The operator does this as `frogger` on the Mac mini. Tickets and agents never administer production: no ticket installs, configures or restarts it, and no agent issues tokens or reads its host. An agent may use production only through the gate, with a scoped, operator-issued agent token (today the `main` agent, see "Publishing production to the tailnet"); that token reads permitted fields of the accounts it is issued for and nothing else. Production secrets and upstream credentials exist only on the production host in files that the agents' users cannot read (ADR 0004).

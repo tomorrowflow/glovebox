@@ -72,6 +72,7 @@ class Refusal(Enum):
         "the gate database of a config marked test cannot be read: name a scratch database"
     )
     ENUMERATION = "the cards could not be read to the end"
+    GROUP_WRITE = "a group could not be removed or saved: run again, the next run repairs it"
 
 
 class BookRefused(Exception):

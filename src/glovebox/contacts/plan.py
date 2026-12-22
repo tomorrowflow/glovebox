@@ -324,7 +324,7 @@ def _taken(identity: str, held: Stored, label: str | None) -> LabelChange:
     return LabelChange(identity, held[0], label, CONTACTS_ORIGIN, held[1])
 
 
-def _needs_region(text: str) -> bool:
+def needs_region(text: str) -> bool:
     """A number in national form: it is joined only where the default region is known."""
     number = number_text(text)
     return PHONE_NUMBER.fullmatch(number) is not None and not number.startswith("+")
@@ -341,7 +341,7 @@ def _withheld_reason(
     if any(card.problem is not None for card in read.cards):
         return UNREADABLE
     if country_code is None and any(
-        _needs_region(number) for card in read.cards for number in card.numbers
+        needs_region(number) for card in read.cards for number in card.numbers
     ):
         return NO_REGION
     if last is None or fewer_cards:
@@ -395,7 +395,7 @@ def lines_of(plan: Plan, *, names: bool) -> list[str]:
         ]:
             lines.append(f"  {kind}: {', '.join(shown(name) for name in each.names)}")
         if plan.shared or plan.tied_to_two:
-            lines.append("  `glovebox contacts duplicates` groups such cards (not yet available)")
+            lines.append("  `glovebox contacts duplicates` groups such cards for you to merge")
         lines += [f"  no valid label: {shown(name)}" for name in plan.bad_names]
     lines.append(f"numbers in national form: {plan.national}")
     return lines

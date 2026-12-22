@@ -20,7 +20,9 @@ from glovebox.access import OPERATIONS, Access, AccessError, Reconciled
 from glovebox.config import ConfigError, Settings
 from glovebox.contacts.book import BookEmpty, BookRefused, BookUnreadable, LiveBook, Refusal
 from glovebox.contacts.check import check as check_contacts
-from glovebox.contacts.config import load_contacts_config
+from glovebox.contacts.config import ContactsConfig, load_contacts_config
+from glovebox.contacts.duplicates_command import duplicates as contacts_duplicates
+from glovebox.contacts.group_book import GroupBook
 from glovebox.contacts.live import FrameworkFactory, open_live_book, pyobjc_framework
 from glovebox.contacts.reconcile import reconcile
 from glovebox.contacts.vcard_book import VCardBook
@@ -93,7 +95,11 @@ def build_parser() -> argparse.ArgumentParser:
     label.add_argument("--clear", action="store_true", help="take the label away")
 
     contacts = commands.add_parser(
-        "contacts", help="read Apple's Contacts on this Mac (reads, writes nothing)"
+        "contacts",
+        help=(
+            "read Apple's Contacts on this Mac; `duplicates` also makes and removes its own "
+            "groups of cards to merge (never changes a card)"
+        ),
     )
     contacts_commands = contacts.add_subparsers(dest="action", required=True)
     contacts_check = contacts_commands.add_parser(
@@ -112,6 +118,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--ids",
         action="store_true",
         help="show each container's identifier, for the config's `container` (terminal only)",
+    )
+    contacts_duplicates_parser = contacts_commands.add_parser(
+        "duplicates",
+        help=(
+            "group the cards that share a number, an address or a messenger identity as "
+            "`Glovebox: duplicates N`, for you to merge in Contacts; asks before each write"
+        ),
+    )
+    contacts_duplicates_parser.add_argument(
+        "--config",
+        type=Path,
+        required=True,
+        help="the sidecar's config file (mode 0600), whose `contacts` section pins a container",
+    )
+    contacts_duplicates_parser.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="remove the groups of earlier runs and make none",
     )
 
     label_parser = commands.add_parser(
@@ -323,6 +347,8 @@ def run(
     try:
         if args.command == "o365-login":
             return _o365_login(args, out, err)
+        if args.command == "contacts" and args.action == "duplicates":
+            return _contacts_duplicates(args, env, out, stdin, framework)
         if args.command == "contacts":
             # Opens no database: it reads Contacts and the config, and writes nothing.
             return check_contacts(
@@ -538,6 +564,32 @@ def _reconcile_contact_labels(
         now=now or settings.clock()(),
         region=region,
         fewer_cards=args.fewer_cards,
+        out=out,
+        stdin=stdin,
+    )
+
+
+def _contacts_duplicates(
+    args: argparse.Namespace,
+    env: Mapping[str, str],
+    out: TextIO,
+    stdin: TextIO,
+    framework: FrameworkFactory | None,
+) -> int:
+    """`contacts duplicates` (GLB-3.08). The pin and the guard of a test config come first: a
+    test config over a live gate database is refused before that database is opened. The gate's
+    database is read for the ties and labels and never written, and `--cleanup` opens none."""
+    config: ContactsConfig = load_contacts_config(args.config)
+    book = GroupBook(config, framework)
+    gate = None
+    if not args.cleanup:
+        path = config.gate_db or Settings.from_env(env).db_path
+        gate = Access(path)
+    return contacts_duplicates(
+        book,
+        gate,
+        region=config.default_region,
+        cleanup=args.cleanup,
         out=out,
         stdin=stdin,
     )

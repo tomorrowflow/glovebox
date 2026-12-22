@@ -8,8 +8,11 @@ starts). It holds no decision: it turns framework objects into the plain `Card` 
 `ContainerRecord` of the `Framework` protocol (`framework_api.py`), and every rule above that is
 `live.py`'s, proved over a fake.
 
-It only reads. It builds no save request and names no call that changes or deletes a card, a
-group or a container; `tests/test_contacts_framework.py` fails if this file does.
+It writes two things only (GLB-3.08), each in one save request that names its container: a group
+of a reserved name `Glovebox: duplicates N` with members (`add_group`), and the deletion of a group
+of such a name (`remove_group`, which looks the group up in the container and refuses any other
+name). It names no call that changes or deletes a card, merges or links, or deletes a container;
+`tests/test_contacts_framework.py` fails if this file does.
 
 Every fetch names its keys, and the framework refuses access to a key that was not fetched, so
 what is read is bound by construction: the given, family and organization names, the nickname, the
@@ -30,7 +33,13 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from glovebox.contacts.card import Card
-from glovebox.contacts.framework_api import FrameworkFailed, NotInstalled
+from glovebox.contacts.framework_api import (
+    RESERVED_GROUP,
+    FrameworkFailed,
+    GroupRecord,
+    NotInstalled,
+    StoredCard,
+)
 from glovebox.contacts.guard import ContainerRecord
 from glovebox.contacts.marker import NOTE, has_date_marker, has_note_marker
 
@@ -109,7 +118,59 @@ class PyObjCFramework:
         and none is unified with a card of another."""
         return self._enumerate(self._in_container(container), self._keys(), False, self._card)
 
+    def stored_cards(self, container: str) -> Sequence[StoredCard]:
+        """The cards of one container as stored there, with their identifiers."""
+
+        def stored(contact: Any) -> StoredCard:
+            return StoredCard(str(contact.identifier()), container, self._card(contact))
+
+        return self._enumerate(self._in_container(container), self._keys(), False, stored)
+
+    def groups(self, container: str) -> Sequence[GroupRecord]:
+        return [GroupRecord(str(g.identifier()), str(g.name())) for g in self._groups(container)]
+
+    # -- writing: the groups of `contacts duplicates`, and nothing else
+
+    def add_group(self, container: str, name: str, members: Sequence[str]) -> None:
+        # An empty container identifier would mean the default container, and a name that is not
+        # a reserved one is not the sidecar's to make.
+        if not container or not RESERVED_GROUP.fullmatch(name):
+            raise FrameworkFailed
+        wanted = set(members)
+        held = self._enumerate(
+            self._in_container(container), [], False, lambda contact: contact
+        )  # the identifier alone is fetched
+        found = [contact for contact in held if str(contact.identifier()) in wanted]
+        if len(found) != len(wanted):
+            raise FrameworkFailed
+        request = self._c.CNSaveRequest.alloc().init()
+        group = self._c.CNMutableGroup.alloc().init()
+        group.setName_(name)
+        request.addGroup_toContainerWithIdentifier_(group, container)
+        for contact in found:
+            request.addMember_toGroup_(contact, group)
+        self._save(request)
+
+    def remove_group(self, container: str, group: str) -> None:
+        if not container:
+            raise FrameworkFailed
+        for existing in self._groups(container):
+            if str(existing.identifier()) != group:
+                continue
+            if not RESERVED_GROUP.fullmatch(str(existing.name())):
+                raise FrameworkFailed
+            request = self._c.CNSaveRequest.alloc().init()
+            request.deleteGroup_(existing.mutableCopy())
+            self._save(request)
+            return
+        raise FrameworkFailed
+
     # -- helpers
+
+    def _save(self, request: Any) -> None:
+        ok, _ = self._store.executeSaveRequest_error_(request, None)
+        if not ok:
+            raise FrameworkFailed
 
     def _keys(self) -> list[Any]:
         c = self._c
@@ -157,12 +218,15 @@ class PyObjCFramework:
     def _in_container(self, identifier: str) -> Any:
         return self._c.CNContact.predicateForContactsInContainerWithIdentifier_(identifier)
 
-    def _group_count(self, container: str) -> int:
+    def _groups(self, container: str) -> list[Any]:
         predicate = self._c.CNGroup.predicateForGroupsInContainerWithIdentifier_(container)
         found, _ = self._store.groupsMatchingPredicate_error_(predicate, None)
         if found is None:
             raise FrameworkFailed
-        return len(found)
+        return list(found)
+
+    def _group_count(self, container: str) -> int:
+        return len(self._groups(container))
 
     def _enumerate[T](
         self, predicate: Any, keys: Sequence[Any], unify: bool, convert: Callable[[Any], T]
