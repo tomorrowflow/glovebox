@@ -342,6 +342,24 @@ In order. IDs are proposals. Every automated proof runs on the factory nodes wit
 - **Proof:** unit tests of what the probe prints, over a fake; lint and type check.
 - **Acceptance:** `Operator-run:` on the mini, in the test container, with the fictional cast; the answers are entered in this spec's ticket section as a table of yes, no and counts. Open questions 1 and 2 are then closed by the operator. No write to iCloud in this ticket at all.
 
+**Built (GLB-3.01).** `scripts/contacts_probe.py`, over `src/glovebox/contacts/probe_commands.py`, `probe.py` and `probe_model.py` (the commands, the steps and what is printed, tested over a fake), `probe_framework.py` (the PyObjC backend, the only file that imports the framework, lazily; it is not `contacts/framework.py`, which ticket 5 builds), the guard `src/glovebox/contacts/guard.py` and the `contacts` extra. The run is in `docs/environments.md`, "The Contacts probe". The probe's lines, and the answer each gives, for the operator to fill in after the run:
+
+| Question | Probe line or lines | Answer |
+|---|---|---|
+| Does the prompt appear for a Python started from Terminal? | `status_before: not_determined`, `access_request_returned`, `status_after`, and the operator's sight of the dialog | not yet run |
+| What happens over SSH? | `session: ssh`, `access_request_returned`, `access_granted`, `status_after` | not yet run |
+| Statuses this macOS reports | `status_before`, `status_after` | not yet run |
+| Containers, types, the default, a local one beside iCloud | `containers`, `container_N_type`, `container_N_cards`, `container_N_groups`, `container_N_default`, `container_local_present`, `test_container_type`, `other_containers`, and that `run` passed the guard and saved in it (`guard`, `note_write` or `date_write`) | not yet run |
+| Can a note be written and read back; if not, how does it fail? | `note_write`, `note_write_failure`, `note_write_error_code`, `note_read`, `note_read_failure`, `note_card_found_without_note_key` | not yet run |
+| Can a labeled date? | `date_write`, `date_read`, `date_label_kept`, `date_value_kept` | not yet run |
+| Which marker is usable (open question 1) | `marker_form`: `note`, `date_field` or `none` | not yet run |
+| Is one save with cards and memberships all or nothing when a part fails? | `atomic_unsaved_group_*`, `atomic_unsaved_card_*`: `save_failed`, `cards_left`, `groups_left`, `all_or_nothing` (`untested` if the part did not fail) | not yet run |
+| Does one save with cards and memberships work, and how many members? | `membership_save`, `members_after_save` | not yet run |
+| Does deleting a group leave its cards? | `group_delete`, `group_removed`, `cards_lost_by_group_delete`, `delete_group_keeps_cards` | not yet run |
+| How are linked cards read; how is a card mapped to its container? | `cards_raw`, `cards_unified`, `unified_equals_raw`, `container_of_card_found`, `container_of_card_is_the_test_container`, `container_of_unified_card_found`, `container_of_unified_card_is_the_test_container`, `reading_failure`, `merge_result` (`one_record`, `linked`, `not_merged`), `merge_cards_raw`, `merge_cards_unified`, `merge_unified_container_count` | not yet run |
+| After a merge by hand, does the marker survive? | `merge_marker_survives_note`, `merge_marker_survives_date`, `merge_note_markers`, `merge_date_markers`, `merge_note_read` | not yet run |
+| Is PyObjC enough (open question 2)? | the run itself: every line above came from a Python started from Terminal | not yet run |
+
 ### 2. GLB-3.02 The `Book` seam, the card record and the label of a card
 
 - **Depends on:** nothing.
