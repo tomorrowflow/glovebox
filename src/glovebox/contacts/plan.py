@@ -56,7 +56,8 @@ class Line:
     """One line of the plan: a card (`card`, its place in the read), or one identity where it
     has none. `identities` are the ones it writes or removes and `tied` the messenger-only ones
     among them, which follow the card by a tie. A line of a kind the operator may confirm
-    carries the `changes` that confirming it writes to the gate."""
+    carries the `changes` that confirming it writes to the gate: for a `new card` line, the ones
+    that are written once its card is made and read back, never before."""
 
     mark: str
     kind: str
@@ -240,7 +241,24 @@ def plan_reconciliation(
         if from_gate:
             label = stored[key if key in from_gate else from_gate[0]][0]
             mark = _mark("c", new_cards)
-            new_cards.append(Line(mark, NEW_CARD, label, (), (key,), (), (), None))
+            # What follows the card once it is there and read back (GLB-3.07): the labels the
+            # gate wrote for this number or address, which the card now names, take the origin
+            # Contacts. The write of these is never made before the card is.
+            # The IDs tied to this key alone, with the same label, follow their card as they do
+            # once it exists (they are not shown on the line, as the follows are counted).
+            following = [
+                identity
+                for identity in messenger_only
+                if tied.get(identity) == {key}
+                and not tied_cards(identity)
+                and stored[identity] == (label, GATE_ORIGIN)
+            ]
+            after = tuple(
+                _taken(identity, stored[identity], label)
+                for identity in [*from_gate, *following]
+                if stored[identity][0] == label
+            )
+            new_cards.append(Line(mark, NEW_CARD, label, (), (key,), (), after, None))
         if not from_contacts:
             continue
         if not allowed:

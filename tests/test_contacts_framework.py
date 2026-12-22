@@ -115,14 +115,15 @@ def test_the_adapter_fetches_only_the_keys_the_spec_allows() -> None:
         assert never not in named
 
 
-def test_the_framework_is_imported_by_the_two_backends_only() -> None:
+def test_the_framework_is_imported_by_the_three_backends_only() -> None:
     importers = {
         path.name
         for path in SRC.rglob("*.py")
         if re.search(r"^\s*(import|from) (Contacts|objc|Foundation)\b", path.read_text(), re.M)
     }
 
-    assert importers == {"framework.py", "probe_framework.py"}
+    # The reader, the probe's and the writer of new cards (GLB-3.07): three files, each its own.
+    assert importers == {"framework.py", "probe_framework.py", "writer.py"}
 
 
 def test_the_adapter_loads_without_pyobjc_and_the_gate_never_reaches_it() -> None:

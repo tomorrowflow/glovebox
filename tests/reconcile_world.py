@@ -4,6 +4,7 @@ terminal or not. Nothing here touches Contacts; every name, address and number i
 """
 
 import io
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,8 +13,10 @@ from glovebox import cli
 from glovebox.access import GATE_ORIGIN, Access, LabelChange, LabelTie, Reconciled
 from glovebox.contacts.card import Card
 from glovebox.contacts.live import FrameworkFactory
+from glovebox.contacts.newcards import WriterFactory
 from tests.conftest import clean_environment
 from tests.fake_book import FakeBook
+from tests.fake_writer import PIN, FakeWriter
 
 NOW = datetime(2026, 12, 21, 9, 30, tzinfo=UTC)
 EARLIER = Reconciled(datetime(2026, 12, 20, 18, 4, tzinfo=UTC), 1, 1)
@@ -86,9 +89,11 @@ class World:
         stdin: io.StringIO | None = None,
         out: io.StringIO | None = None,
         framework: FrameworkFactory | None = None,
+        writer: WriterFactory | None = None,
     ) -> Result:
         """Any command over the world's database. `book` replaces the live reader of Contacts,
-        or `framework` the framework under the real one (GLB-3.05)."""
+        `framework` the framework under the real one (GLB-3.05) and `writer` the writer of new
+        cards (GLB-3.07)."""
         out = out or io.StringIO()
         err = io.StringIO()
         status = cli.run(
@@ -99,9 +104,37 @@ class World:
             stdin or io.StringIO(),
             book=book,
             framework=framework,
+            writer=writer,
             now=NOW,
         )
         return Result(status, out.getvalue(), err.getvalue())
+
+    def write_cards(
+        self,
+        book: FakeBook,
+        writer: FakeWriter,
+        *args: str,
+        typed: str,
+        marker: str = "date_field",
+        terminal: bool = True,
+    ) -> Result:
+        """`label import --contacts --config` over `book`, on a terminal or not, with `writer` to
+        make the cards of the confirmed `new card` lines: the config names the writer's
+        container."""
+        config = self.db.parent / "sidecar.json"
+        document = {
+            "gate_db": str(self.db),
+            "contacts": {"container": PIN, "marker": marker, "default_region": "DE"},
+        }
+        config.write_text(json.dumps(document), encoding="utf-8")
+        config.chmod(0o600)
+        return self.cli(
+            ["label", "import", "--contacts", "--config", str(config), *args],
+            book=book,
+            stdin=Terminal(typed) if terminal else io.StringIO(typed),
+            out=Terminal() if terminal else io.StringIO(),
+            writer=lambda: writer,
+        )
 
     def labels(self) -> dict[str, tuple[str, str]]:
         """Identity to (label, origin), as the gate holds them."""

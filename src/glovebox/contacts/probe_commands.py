@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 
 from glovebox.contacts.guard import ContainerRecord, GuardRefused
-from glovebox.contacts.marker import MARKER_WORDS
+from glovebox.contacts.marker import MARKER_WORDS, marker_line
 from glovebox.contacts.probe import (
     DATE_KEYS,
     MARKER_KEYS,
@@ -38,7 +38,6 @@ from glovebox.contacts.probe_model import (
     Report,
     date_markers,
     load_cast,
-    marker_line,
     note_markers,
 )
 

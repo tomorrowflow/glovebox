@@ -6,7 +6,9 @@ fake in the tests: the permission states, the pin, the guard of a test container
 live gate database in a test config, and whether a read is the whole book. A read that is not the
 whole book is a `BookRefused`, one fixed line that names no card, container or identifier, and
 nothing it had read is kept. This module reads Contacts and writes nothing, in Contacts or
-anywhere; the PyObjC implementation is `framework.py`, loaded here only when a read starts.
+anywhere; the PyObjC implementation is `framework.py`, loaded here only when a read starts. The
+one thing it names of the writes is the factory of their PyObjC backend (`pyobjc_writer`,
+GLB-3.07), loaded only when a card is to be made; the pin check (`pinned_container`) is shared.
 """
 
 import sqlite3
@@ -31,6 +33,7 @@ from glovebox.contacts.guard import (
     GuardRefused,
     check_test_container,
 )
+from glovebox.contacts.writer_api import CardWriter
 from glovebox.readonly import authorizer, read_only
 from glovebox.sources import SOURCE_KINDS
 
@@ -71,6 +74,13 @@ def pyobjc_framework(marker: str) -> Framework:
     from glovebox.contacts.framework import PyObjCFramework
 
     return PyObjCFramework(marker)
+
+
+def pyobjc_writer() -> CardWriter:
+    """The writer of new cards (GLB-3.07), loaded only when a card is to be made."""
+    from glovebox.contacts.writer import PyObjCWriter
+
+    return PyObjCWriter()
 
 
 def refuse_live_gate(config: ContactsConfig) -> None:
