@@ -137,9 +137,8 @@ class PyObjCFramework:
         if not container or not RESERVED_GROUP.fullmatch(name):
             raise FrameworkFailed
         wanted = set(members)
-        held = self._enumerate(
-            self._in_container(container), [], False, lambda contact: contact
-        )  # the identifier alone is fetched
+        # Only the identifier is fetched (`_enumerate` adds it): a member is found by it alone.
+        held = self._enumerate(self._in_container(container), [], False, lambda contact: contact)
         found = [contact for contact in held if str(contact.identifier()) in wanted]
         if len(found) != len(wanted):
             raise FrameworkFailed

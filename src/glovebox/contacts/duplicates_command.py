@@ -15,7 +15,13 @@ read again and the plan computed again; if it differs from the one shown, nothin
 from typing import TextIO
 
 from glovebox.access import Access, AccessError
-from glovebox.contacts.duplicates import Duplicate, Duplicates, find_duplicates, lines_of
+from glovebox.contacts.duplicates import (
+    Duplicate,
+    Duplicates,
+    find_duplicates,
+    lines_of,
+    member_name,
+)
 from glovebox.contacts.framework_api import GroupRecord
 from glovebox.contacts.group_book import GroupBook
 from glovebox.label_import import shown
@@ -58,11 +64,7 @@ def duplicates(
     if _plan(book, gate, code, cleanup) != shown_plan:
         raise AccessError(STALE)
     book.replace(removing, [each.group for each in creating])
-    print(
-        f"removed {len(removing)} group{'' if len(removing) == 1 else 's'}, "
-        f"created {len(creating)} group{'' if len(creating) == 1 else 's'}",
-        file=out,
-    )
+    print(f"removed {_groups(len(removing))}, created {_groups(len(creating))}", file=out)
     return 0
 
 
@@ -95,13 +97,11 @@ def _confirmed(
 ) -> tuple[list[GroupRecord], list[Duplicate]] | None:
     """The groups to remove and the sets to make groups of, or None when nothing is confirmed."""
     earlier = list(plan.earlier)
-    removing = len(earlier)
     if cleanup:
-        question = f"remove {_groups(removing)}? [y/N]"
-        return (earlier, []) if asker.yes(question) else None
+        return (earlier, []) if asker.yes(f"remove {_earlier(len(earlier))}? [y/N]") else None
     parts = []
-    if removing:
-        parts.append(f"remove {removing} earlier group{'' if removing == 1 else 's'}")
+    if earlier:
+        parts.append(f"remove {_earlier(len(earlier))}")
     if groupable:
         parts.append(f"create {len(groupable)} in {shown(plan.container)}")
     options = "[y/N/p]" if groupable else "[y/N]"
@@ -112,17 +112,21 @@ def _confirmed(
         return None
     # Set by set. Declining the removal keeps the earlier groups, and a set whose group is one of
     # them is not made again: two groups would carry one name.
-    removed = earlier if earlier and asker.yes(f"remove {_groups(removing)}? [y/N]") else []
+    removed = earlier if earlier and asker.yes(f"remove {_earlier(len(earlier))}? [y/N]") else []
     kept = {group.name for group in earlier} - {group.name for group in removed}
     made = []
     for each in groupable:
         if each.group.name in kept:
             continue
-        who = ", ".join(shown(member.name) for member in each.here)
+        who = ", ".join(member_name(member) for member in each.here)
         if asker.yes(f"set {each.number} ({who}): make its group? [y/N]"):
             made.append(each)
     return (removed, made) if removed or made else None
 
 
 def _groups(count: int) -> str:
+    return f"{count} group{'' if count == 1 else 's'}"
+
+
+def _earlier(count: int) -> str:
     return f"{count} earlier group{'' if count == 1 else 's'}"

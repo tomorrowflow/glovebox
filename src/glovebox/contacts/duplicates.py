@@ -204,15 +204,17 @@ def lines_of(plan: Duplicates, *, names: bool, cleanup: bool = False) -> list[st
 def _set_lines(each: Duplicate) -> list[str]:
     lines = [f"set {each.number}: {len(each.members)} cards, {each.fate.value}"]
     lines += [
-        f"  {_name(member)}{'' if member.here else ' (another account)'}" for member in each.members
+        f"  {member_name(member)}{'' if member.here else ' (another account)'}"
+        for member in each.members
     ]
     if each.fate is Fate.SHARED:
         return lines
     for connection in each.connections:
-        who = ", ".join(_name(each.members[place]) for place in connection.members)
+        who = ", ".join(member_name(each.members[place]) for place in connection.members)
         lines.append(f"  {connection.reason}: {who}")
     return lines
 
 
-def _name(member: Member) -> str:
+def member_name(member: Member) -> str:
+    """The card's name for the terminal, cut and with no control character, or `(no name)`."""
     return shown(member.name) if member.name else NO_NAME
