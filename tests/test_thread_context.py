@@ -17,7 +17,12 @@ from typing import Any
 
 import pytest
 
-from glovebox.inference import DEADLINE_DEFINITION, PROPOSED_TIMES_DEFINITION
+from glovebox.inference import (
+    DEADLINE_DEFINITION,
+    DEADLINE_IN_THREAD,
+    PROPOSED_TIMES_DEFINITION,
+    PROPOSED_TIMES_IN_THREAD,
+)
 from tests.client import agent_client
 from tests.conftest import GateStarter, RunningGate
 from tests.decision_standin import DecisionStandin, deciding
@@ -276,16 +281,17 @@ async def test_a_date_in_unrelated_history_is_not_the_messages_deadline(
 
     assert "Dienstag, der 27." in user  # the model is shown the history that has a date in it
     asked = key_line(system, "deadline")
-    # Only a deadline the message itself states or refers to counts, and a day an earlier message
-    # names that the message neither states nor refers to is "unknown".
+    # A date an earlier message names for anything but the message's own deadline is not one, and
+    # where the answer would be a guess the key says "unknown".
+    assert asked == DEADLINE_IN_THREAD
     assert "the message to judge" in asked
-    assert "states or refers to" in asked
-    assert "earlier message" in asked
-    assert asked.endswith('"unknown".')
+    assert "names for anything else" in asked
+    assert "is not its deadline" in asked
+    assert asked.endswith("an empty deadline is better than a wrong one.")
 
 
 @pytest.mark.anyio
-async def test_a_deadline_the_message_refers_to_in_an_earlier_one_still_counts(
+async def test_a_chase_of_a_deadline_an_earlier_message_set_still_counts(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
     document = thread_document(
@@ -306,14 +312,148 @@ async def test_a_deadline_the_message_refers_to_in_an_earlier_one_still_counts(
         system, user = models.chat_request("Hast du meine Nachricht gesehen?")
 
     assert "20. Januar" in user
-    # A message that refers to what an earlier one asked still has its date.
+    # A message that chases what an earlier one asked for by a date still has that date.
     asked = key_line(system, "deadline")
-    assert "or refers to" in asked
+    assert "about that deadline itself" in asked
+    assert "chases what an earlier message asked for by a date" in asked
     assert asked.startswith(DEADLINE_DEFINITION)
 
 
 @pytest.mark.anyio
-async def test_a_proposed_day_of_an_earlier_message_is_still_asked_for_as_before(
+async def test_the_messages_own_explicit_deadline_decides_whatever_the_history_says(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            say(
+                "d1",
+                DAVE,
+                "2026-01-05T11:30:00Z",
+                text="Das Protokoll hatte ich dir am 9.1. geschickt.",
+            ),
+            say(
+                "d2", DAVE, "2026-01-05T11:45:00Z", text="Schick mir die Unterschrift bis zum 14.!"
+            ),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        system, user = models.chat_request("Schick mir die Unterschrift bis zum 14.!")
+
+    assert "am 9.1." in user  # the history holds a date, the message its own
+    asked = key_line(system, "deadline")
+    # The date the message states is its deadline whatever earlier messages say, and only when it
+    # states none does the deadline of an earlier one come into question.
+    assert asked.index("states itself") < asked.index("If it states none")
+    assert "whatever the earlier messages say" in asked
+
+
+@pytest.mark.anyio
+async def test_a_deadline_that_names_a_day_only_is_asked_for_at_noon_so_its_day_survives_utc(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            say("d1", DAVE, "2026-01-05T11:30:00Z", text="Das Protokoll liegt bei dir."),
+            say(
+                "d2", DAVE, "2026-01-05T11:45:00Z", text="Schick mir die Unterschrift bis zum 14.!"
+            ),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        system, _ = models.chat_request("Schick mir die Unterschrift bis zum 14.!")
+
+    asked = key_line(system, "deadline")
+    # The gate keeps a deadline as a UTC minute and a day-only deadline written at midnight of
+    # the operator's zone is the day before in UTC, so the thread's request asks for noon. It
+    # stays the last thing before the leave-empty rule, which still ends the key.
+    assert "names a day and no time" in asked
+    assert "12:00" in asked
+    assert asked.index("12:00") < asked.index("better than a wrong one")
+    assert asked.endswith("better than a wrong one.")
+    # The reference time that gives the zone is in the same request, for the offset to write.
+    assert "Europe/Berlin" in system
+
+
+@pytest.mark.anyio
+async def test_a_short_reply_about_the_deadline_itself_may_take_the_earlier_one(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            say(
+                "d1",
+                DAVE,
+                "2026-01-05T11:30:00Z",
+                text="Brauche die Unterlagen bis Freitag, 12 Uhr.",
+            ),
+            mine("o1", "2026-01-05T11:40:00Z", text="Ich schaue heute Abend drauf."),
+            say("d2", DAVE, "2026-01-05T11:45:00Z", text="Bis dahin klappt das?"),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        system, user = models.chat_request("Bis dahin klappt das?")
+
+    assert "bis Freitag, 12 Uhr" in user
+    asked = key_line(system, "deadline")
+    # The rule says what a reference to the deadline itself is by kinds of wording, not by the
+    # words of any message of the measured set: a chase of what was asked for by a date, or a
+    # phrase that names that time.
+    assert "about that deadline itself" in asked
+    assert "by then" in asked
+    assert "deadline of an earlier message counts" in asked
+
+
+@pytest.mark.anyio
+async def test_a_reply_that_only_answers_an_earlier_message_does_not_inherit_its_date(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            mine("o1", "2026-01-05T11:41:00Z", text="Abendessen am 24.?"),
+            say("d1", DAVE, "2026-01-05T11:45:00Z", text="Ja! Um 19:30?"),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        system, user = models.chat_request("Ja! Um 19:30?")
+
+    assert "am 24.?" in user
+    asked = key_line(system, "deadline")
+    # Answering or accepting an earlier message is no reference to a deadline, so the day it
+    # proposed stays in `proposed_times` and out of `deadline`.
+    assert "only answers or accepts an earlier one inherits no date" in asked
+    assert "such as a day proposed for a meeting" in asked
+    assert key_line(system, "proposed_times") == PROPOSED_TIMES_IN_THREAD
+
+
+@pytest.mark.anyio
+async def test_a_day_of_an_earlier_message_is_not_taken_for_an_unconnected_message(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    async with hybrid_gate(start_gate, tmp_path, UNRELATED) as models:
+        system, _ = models.chat_request("Danke noch für die Fotos!")
+
+    # A message on another subject than the earlier day or date gets neither a deadline nor a
+    # proposed day from it, and a deadline that would be a guess is left empty.
+    assert "names for anything else" in key_line(system, "deadline")
+    assert "better than a wrong one" in key_line(system, "deadline")
+    assert "has no connection" in key_line(system, "proposed_times")
+    assert "answers" in key_line(system, "proposed_times")
+
+
+@pytest.mark.anyio
+async def test_a_reply_may_take_the_day_it_answers_from_an_earlier_message(
     start_gate: GateStarter, tmp_path: Path
 ) -> None:
     document = thread_document(
@@ -328,7 +468,14 @@ async def test_a_proposed_day_of_an_earlier_message_is_still_asked_for_as_before
     async with hybrid_gate(start_gate, tmp_path, document) as models:
         system, _ = models.chat_request("Prima, dann um 14 Uhr?")
 
-    assert key_line(system, "proposed_times") == PROPOSED_TIMES_DEFINITION
+    asked = key_line(system, "proposed_times")
+    assert asked == PROPOSED_TIMES_IN_THREAD
+    # The key is still the plain one, then says where a reply's day may come from: the earlier
+    # message it answers, never one it does not answer, and then the whole date-time.
+    assert asked.startswith(PROPOSED_TIMES_DEFINITION)
+    assert "earlier message" in asked
+    assert "answers" in asked
+    assert "full date-time" in asked
     assert "for what a short reply refers to" in system  # a reply may still refer back
 
 
@@ -372,6 +519,26 @@ async def test_a_message_with_no_earlier_one_keeps_the_plain_deadline_wording(
         system, _ = models.chat_request("Bis zum 20. Januar bitte!")
 
     assert key_line(system, "deadline") == DEADLINE_DEFINITION
+    assert "12:00" not in system  # the noon rule is the thread's request alone
+
+
+@pytest.mark.anyio
+async def test_a_message_with_no_earlier_one_keeps_the_plain_proposed_times_wording(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    document = thread_document(
+        conversation(
+            "dm-dave",
+            [OPERATOR, DAVE],
+            say("d1", DAVE, "2026-01-05T11:45:00Z", text="Kannst du am 27. um 14 Uhr?"),
+        )
+    )
+
+    async with hybrid_gate(start_gate, tmp_path, document) as models:
+        system, _ = models.chat_request("Kannst du am 27. um 14 Uhr?")
+
+    assert key_line(system, "proposed_times") == PROPOSED_TIMES_DEFINITION
+    assert "earlier message" not in system
 
 
 # --- which messages --------------------------------------------------------------------

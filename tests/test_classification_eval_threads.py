@@ -436,6 +436,56 @@ def test_the_chat_model_alone_cannot_measure_a_thread_and_the_run_is_refused(
     assert len(asked) == len(THREADS.items)
 
 
+def test_only_names_the_messages_to_ask_and_the_report_does_not_name_them(tmp_path: Path) -> None:
+    chosen = ["thread-de-06", "thread-en-13-standalone"]
+    by_id = {item.id: item for item in THREADS.items}
+    with (
+        deciding(decided_by_thread_label) as decision,
+        model(perfect_reply, BY_REQUEST) as (url, asked),
+    ):
+        done = run(
+            "--set",
+            THREADS_FILE,
+            "--only",
+            ",".join(chosen),
+            "--config",
+            write_decision_config(tmp_path, decision.url, url),
+            "--json",
+        )
+
+    assert done.returncode == 0, done.stderr
+    assert sorted(asked) == sorted(request_for(by_id[name]) for name in chosen)
+    assert sorted(seen["body"]["state"] for seen in decision.seen) == sorted(
+        by_id[name].text for name in chosen
+    )
+    assert json.loads(done.stdout)["earlier_messages"] == "given"
+    assert not any(name in done.stdout + done.stderr for name in chosen)
+
+
+@pytest.mark.parametrize("only", ["thread-de-06,no-such-message", "", ","])
+def test_only_with_a_message_the_set_does_not_have_is_refused(tmp_path: Path, only: str) -> None:
+    with (
+        deciding(decided_by_thread_label) as decision,
+        model(perfect_reply, BY_REQUEST) as (
+            url,
+            asked,
+        ),
+    ):
+        done = run(
+            "--set",
+            THREADS_FILE,
+            "--only",
+            only,
+            "--config",
+            write_decision_config(tmp_path, decision.url, url),
+        )
+
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr.startswith("evaluation: ")
+    assert "Traceback" not in done.stderr
+    assert asked == [] and decision.seen == []
+
+
 def test_the_decision_model_alone_cannot_measure_a_thread_either(tmp_path: Path) -> None:
     with deciding(decided_by_thread_label) as decision:
         done = run(

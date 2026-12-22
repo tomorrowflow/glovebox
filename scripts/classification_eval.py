@@ -28,7 +28,11 @@ topic list is used instead of the configuration's, so that the labels fit it.
 
 Usage, from the repository root with the dev install (`.venv/bin/python`):
 
-    .venv/bin/python scripts/classification_eval.py [--config FILE] [--set FILE] [--alone] [--json]
+    .venv/bin/python scripts/classification_eval.py [--config FILE] [--set FILE] [--alone]
+        [--only ID,ID] [--json]
+
+`--only` cuts the set to the messages with those IDs, for a check of single messages (the
+report is still aggregates: with one message each number is 0% or 100%).
 
 `--config` defaults to `GLOVEBOX_CLASSIFIER_CONFIG`; with neither, the default local runtime
 and model are used. Exit status: 0 if every message was classified by the model, 1 if the
@@ -46,7 +50,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, get_args
@@ -363,6 +367,16 @@ def _is_amount(text: str) -> bool:
     return re.fullmatch(AMOUNT_PATTERN, text) is not None
 
 
+def restrict_to(eval_set: EvalSet, only: str) -> EvalSet:
+    """The set cut to the messages whose IDs `only` lists, comma-separated, in the set's order.
+    An empty list, or an ID the set does not hold, is refused without naming it."""
+    wanted = [name.strip() for name in only.split(",")]
+    known = {item.id for item in eval_set.items}
+    if not all(wanted) or not set(wanted) <= known:
+        raise Unusable("--only needs the IDs of messages the evaluation set holds")
+    return replace(eval_set, items=tuple(item for item in eval_set.items if item.id in wanted))
+
+
 def check_range(eval_set: EvalSet, deadline_range: DeadlineRange) -> None:
     """Refuse a deadline label on a day the gate would never accept a deadline for, and a
     proposed-time label outside the calendar look-ahead, which no validated output could agree
@@ -594,11 +608,17 @@ def main() -> int:
         default=Path(os.environ[CONFIG_VAR]) if os.environ.get(CONFIG_VAR) else None,
         help=f"the classifier configuration (default: ${CONFIG_VAR})",
     )
+    parser.add_argument(
+        "--only",
+        help="ask only the messages with these IDs (comma-separated), for a per-message check",
+    )
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     arguments = parser.parse_args()
     use_earlier = not arguments.alone
     try:
         eval_set = load_set(arguments.set)
+        if arguments.only is not None:
+            eval_set = restrict_to(eval_set, arguments.only)
         config = local_endpoint(arguments.config)
         check_range(eval_set, config.deadline_range)
         if use_earlier:

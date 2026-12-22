@@ -66,11 +66,22 @@ the date and time by which something is due, as ISO 8601 with a UTC offset (for 
 2026-01-31T09:00:00+00:00), or "unknown" if the message names none or it is not clear."""
 # The deadline in a request that carries earlier messages (GLB-2.09): given earlier messages with
 # a date in them, the model took a day they name for the deadline of a message that has none.
+# GLB-2.12: the message's own explicit deadline decides; an earlier message's counts only for a
+# message that is about that deadline itself, and a guess is left empty, since a wrong date is
+# worse than none. A day named without a time is asked for at noon: the gate keeps a deadline as a
+# UTC minute, and midnight of the operator's zone is the day before in UTC (a candidate for the
+# one explicit deadline still wrong after the round above, not shown to be it). The examples here
+# and below are kinds of wording, no message of the evaluation set.
 DEADLINE_IN_THREAD = f"""\
-{DEADLINE_DEFINITION} Only a deadline that the message to judge states or refers to counts \
-("by Friday", or "Is it done yet?" in reply to an earlier message that set one). A date or \
-time that only an earlier message names, such as a day proposed for a meeting, is not its \
-deadline, and the answer is then "unknown"."""
+{DEADLINE_DEFINITION} A deadline that the message to judge states itself ("by Friday") is its \
+deadline, whatever the earlier messages say. If it states none, the deadline of an earlier \
+message counts only when the message to judge is about that deadline itself: it chases what \
+an earlier message asked for by a date, or names that time ("Is it done yet?", "Will that be \
+ready by then?"). A message that only answers or accepts an earlier one inherits no date from \
+it, and a date or time that an earlier message names for anything else, such as a day \
+proposed for a meeting, is not its deadline. When the deadline names a day and no time, give \
+that day at 12:00 in the time zone named above, never at midnight. Where the answer would \
+rest on a guess, answer "unknown": an empty deadline is better than a wrong one."""
 URGENCY_DEFINITION = """\
 "high" if it needs attention today or very soon, "normal", "low" if it can wait, or \
 "unknown" if you cannot tell."""
@@ -84,6 +95,13 @@ a list of at most 3 proposed start times, each as ISO 8601 with a UTC offset, or
 (24-hour, for example 13:00) only if the message names a time of day and no day at all (a \
 message that says "tomorrow" or "Friday" names a day: give the full date-time), an empty \
 list if none is named, or "unknown" if you cannot tell."""
+# The proposed times in a request that carries earlier messages (GLB-2.12): a reply takes its day
+# from the proposal it answers, and from that one only.
+PROPOSED_TIMES_IN_THREAD = f"""\
+{PROPOSED_TIMES_DEFINITION} If the message to judge answers or follows up on a day or time that \
+an earlier message proposed ("Does 3 pm work then?", "That day suits me"), the day is that earlier \
+message's: give the full date-time, not the time alone, when that day is clear. A day that only \
+an earlier message names and the message to judge has no connection to is not proposed by it."""
 COMMITMENT_DEFINITION = """\
 "yes" if the writer promises to do something or to deliver something, "no" if not, \
 "unknown" if you cannot tell."""
@@ -98,6 +116,8 @@ EXTRACTED = {
     "currency": CURRENCY_DEFINITION,
     "proposed_times": PROPOSED_TIMES_DEFINITION,
 }
+# The definitions that differ in a request that carries earlier messages.
+IN_THREAD = {"deadline": DEADLINE_IN_THREAD, "proposed_times": PROPOSED_TIMES_IN_THREAD}
 
 INSTRUCTIONS = f"""\
 You sort one message. {UNTRUSTED_TEXT}
@@ -203,8 +223,9 @@ def extraction_instructions(
     fields: Sequence[str], reference: Reference, in_thread: bool = False
 ) -> str:
     """The request for the values of `fields` alone, each one of `EXTRACTED`. `in_thread` adds
-    what the earlier messages written before the text are, and which deadline counts then."""
-    definitions = EXTRACTED | ({"deadline": DEADLINE_IN_THREAD} if in_thread else {})
+    what the earlier messages written before the text are, and which deadline and which proposed
+    times count then (`IN_THREAD`)."""
+    definitions = EXTRACTED | (IN_THREAD if in_thread else {})
     return EXTRACTION.format(
         keys="\n".join(f'- "{field}": {definitions[field]}' for field in fields),
         reference=reference_time(reference) + (f"\n\n{THREAD_CONTEXT}" if in_thread else ""),
