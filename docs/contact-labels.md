@@ -140,7 +140,7 @@ Two ways reach it, and both ask first, on a terminal only (never in a bulk answe
 
 **Contacts first, then the gate.** The two stores share no transaction, and nothing shows that Contacts saves a request all or nothing, so Glovebox does not assume it:
 
-1. The book is read afresh. A person any of whose numbers or addresses is on a card now gets **no card** (no card twice); a card an interrupted run made is found here.
+1. The book is read afresh. A person any of whose numbers or addresses is on a card now gets **no card** (no card twice); a card an interrupted run made is found here. A card that could not be read stops the run: whoever is on it would be invisible. `label suggest` also reads the book and the labels again after your last answer, as `label import` does, and a plan that differs writes nothing, to Contacts or to the gate.
 2. The group `Glovebox` of the pinned container is found, or made by a save of its own and listed again. Two groups of that name, or none after the save, stop the run before any card.
 3. Each card is a save of its own (the card and its place in the group), and the first failure stops the run. The pinned container, and for a test container its guard, are checked on a fresh listing before each save.
 4. The book is read once more, and each card is looked for by its numbers and addresses, its mark and its label. **What is there decides, never what a save answered.**
@@ -152,7 +152,7 @@ If a card could not be made, **nothing is written to the gate at all**, the outp
 |---|---|---|
 | Nothing was saved (refused, or it could not be made) | no card, the gate unchanged | the same plan, or the same people proposed again |
 | Some cards were saved, a later one failed | those cards exist and carry the mark, the gate unchanged | a `label import` shows each as `follows its card` (it has the label) or `added by Glovebox, no label` (it has none: `label suggest` did not write it), asked line by line, and `label suggest` proposes it as a person on a card; people with no card come back as `new card` lines or as people on no card. **No second card is made for a person who has one** |
-| A card was saved and its place in the group was not | the card is in the container, outside the group | counted in the output (`not confirmed in the group`). It is not put in again: you may have taken it out |
+| A card was saved and its place in the group was not | the card is in the container, outside the group | counted in the output of the run that made it, also where that run failed (`not confirmed in the group`). It is not put in again: you may have taken it out, and a later run cannot tell the two apart |
 | Cards saved, the gate's write lost or refused (a `label add` landed meanwhile, a database that cannot be written) | cards exist, the gate unchanged | the same as above; the command says that the cards stay in Contacts |
 | Ctrl-C during the saves | anything above | the same; the command says nothing was written to the gate |
 

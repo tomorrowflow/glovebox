@@ -21,17 +21,17 @@ from pathlib import Path
 from string import ascii_lowercase
 from typing import TextIO
 
-from glovebox.access import Access, AccessError, LabelTie
+from glovebox.access import Access, LabelTie
 from glovebox.contacts.book import YES_REFUSED, Book, BookEmpty, BookUnreadable, LiveBook
 from glovebox.contacts.card import Card
-from glovebox.contacts.newcards import CARDS_KEPT, GATE_UNWRITABLE, CardMaker
+from glovebox.contacts.newcards import CardMaker, add_or_report, gate_write_after_cards
 from glovebox.contacts.plan import Plan, lines_of
-from glovebox.contacts.reconcile import plan_of
+from glovebox.contacts.reconcile import STALE, plan_of
 from glovebox.contacts.vcard_book import VCardBook
 from glovebox.label_import import shown, write_label_identities
 from glovebox.suggest import imap, imessage, label_matches, o365, signal_desktop, whatsapp
 from glovebox.suggest.ask import STOP, Question, ask
-from glovebox.suggest.cards import CardPlan, Offer, ask_cards, make_cards
+from glovebox.suggest.cards import CardPlan, Offer, ask_cards
 from glovebox.suggest.config import SourceConfig, load_config
 from glovebox.suggest.events import Links, SourceRead, SuggestError, merged
 from glovebox.suggest.mail import MAIL_CHANNELS
@@ -185,9 +185,8 @@ def run(
     card_plan = None
     if live is not None:
         access = Access(config.gate_db)
-        for line in _reconciliation_lines(
-            plan_of(access, book_read, region, code, False), config_path
-        ):
+        reconciliation = plan_of(access, book_read, region, code, False)
+        for line in _reconciliation_lines(reconciliation, config_path):
             print(line, file=out)
         tie_plan = _tie_plan(ranked, chosen, found, links, labels, access.contact_ties())
         if card_maker is not None:
@@ -197,6 +196,7 @@ def run(
                 shown(book_read.container),
                 now.astimezone(UTC).date(),
                 code,
+                lambda: plan_of(access, live.read(), region, code, False) == reconciliation,
             )
 
     for line in _plan_lines(chosen, proposals, top, already, tie_plan):
@@ -438,34 +438,29 @@ def _confirm_and_write(
         return 1 if asked else 0
     made = 0
     if card_plan is not None and chosen_cards:
-        added = make_cards(card_plan, chosen_cards, out)
+        if not card_plan.unchanged():
+            raise SuggestError(STALE)
+        wishes = [offer.wish for offer in chosen_cards]
+        added = add_or_report(
+            card_plan.maker, wishes, day=card_plan.day, country_code=card_plan.code, out=out
+        )
         if added is None:
             return 1
         made = added.count
         # A card that is there holds a number or an address the label was not confirmed under
         # (the number a LID is tied to): it is labeled with the person, as the card names it.
-        for offer, was_made in zip(chosen_cards, added.made, strict=True):
-            if was_made:
-                confirmed = [*confirmed, *offer.also_labeled()]
+        for offer in added.made_of(chosen_cards):
+            confirmed = [*confirmed, *offer.also_labeled()]
     if tie_plan is None:
         inserted = write_label_identities(Access(gate_db), confirmed, insert_only=True)
         new_ties = 0
     else:
         pairs = [(i, label) for label, identities in confirmed for i in identities]
         found = [*ties_for(confirmed, tie_plan.fresh), *tied]
-        try:
+        with gate_write_after_cards(made, out):
             inserted, new_ties = Access(gate_db).write_contact_labels_with_ties(
                 pairs, found, insert_only=True
             )
-        except sqlite3.Error:
-            if not made:
-                raise
-            print(CARDS_KEPT, file=out)
-            raise AccessError(GATE_UNWRITABLE) from None
-        except AccessError:
-            if made:
-                print(CARDS_KEPT, file=out)
-            raise
     count = _identity_count(confirmed)
     if count or tie_plan is None:
         print(f"wrote {len(inserted)} label(s)", file=out)

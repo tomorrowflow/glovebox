@@ -18,7 +18,6 @@ there, which the next run lists as `added by Glovebox, no label`, and the people
 come back as `new card` lines.
 """
 
-import sqlite3
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TextIO
@@ -26,17 +25,15 @@ from typing import TextIO
 from glovebox.access import Access, AccessError, LabelChange, Reconciled
 from glovebox.contacts.book import BookRead, LiveBook
 from glovebox.contacts.newcards import (
-    CARDS_KEPT,
-    GATE_UNWRITABLE,
-    INTERRUPTED,
     NO_WRITER,
     Added,
     CardMaker,
-    CardsNotAdded,
     Wish,
+    add_or_report,
+    gate_write_after_cards,
 )
 from glovebox.contacts.plan import Line, Plan, line_text, lines_of, plan_reconciliation
-from glovebox.label_import import E164, shown
+from glovebox.label_import import shown
 from glovebox.suggest.numbers import country_code
 
 STALE = "the address book or the labels changed while the plan was open: run again"
@@ -83,56 +80,21 @@ def reconcile(
         raise AccessError(STALE)
     made = Added((), 0)
     if wanted and cards is not None:
-        try:
-            made = cards.add(
-                [_wish(line) for line in wanted],
-                day=now.astimezone(UTC).date(),
-                country_code=code,
-            )
-        except CardsNotAdded as failed:
-            for text in failed.lines():
-                print(text, file=out)
+        # The wishes: one number or address each, the label, nothing else.
+        wishes = [Wish.of(line.label, line.identities) for line in wanted]
+        day = now.astimezone(UTC).date()
+        if (result := add_or_report(cards, wishes, day=day, country_code=code, out=out)) is None:
             return 1
-        except KeyboardInterrupt:
-            print(f"\n{INTERRUPTED}", file=out)
-            return 1
-        print(made.line(), file=out)
+        made = result
         # A person who got no card because one is there now keeps the lines for the next run.
-        changes += [
-            change
-            for line, was_made in zip(wanted, made.made, strict=True)
-            if was_made
-            for change in line.changes
-        ]
+        changes += [change for line in made.made_of(wanted) for change in line.changes]
         if not changes and not made.count:
             print(NO_CARD_MADE, file=out)
             return 1
-    _write_gate(access, changes, _reconciled(shown, now, made.count), made.count, out)
+    with gate_write_after_cards(made.count, out):
+        access.apply_reconciliation(changes, [], _reconciled(shown, now, made.count))
     print(f"wrote {len(changes)} label changes", file=out)
     return 0
-
-
-def _wish(line: Line) -> Wish:
-    """The card of a `new card` line: the label, and its number or address; nothing else."""
-    (key,) = line.identities
-    return Wish(line.label, (key,), ()) if E164.fullmatch(key) else Wish(line.label, (), (key,))
-
-
-def _write_gate(
-    access: Access, changes: list[LabelChange], reconciled: Reconciled, added: int, out: TextIO
-) -> None:
-    """The gate's one transaction. Where cards were made already, a write that is refused or
-    fails says so: the cards stay, and the next run converges on them."""
-    try:
-        access.apply_reconciliation(changes, [], reconciled)
-    except AccessError:
-        if added:
-            print(CARDS_KEPT, file=out)
-        raise
-    except sqlite3.Error:
-        if added:
-            print(CARDS_KEPT, file=out)
-        raise AccessError(GATE_UNWRITABLE) from None
 
 
 def _reconciled(plan: Plan, now: datetime, made: int = 0) -> Reconciled:

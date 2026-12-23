@@ -16,14 +16,15 @@ that the person is not proposed again to be labeled under what the card now hold
 confirmed that card, with that name, for that number.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import TextIO
 
-from glovebox.contacts.newcards import INTERRUPTED, Added, CardMaker, CardsNotAdded, Wish
+from glovebox.contacts.newcards import CardMaker, Wish
 from glovebox.contacts.plan import join_key
-from glovebox.label_import import E164, shown
+from glovebox.contacts.writer_api import GROUP_NAME
+from glovebox.label_import import shown
 from glovebox.suggest.unmatched import Candidate
 
 
@@ -48,13 +49,16 @@ class Offer:
 class CardPlan:
     """What a `--contacts` run needs to make cards: the maker, the candidates of the plan by their
     identities (a line's identities are what its label is written under), the container in fixed
-    words for the question, the run's date (UTC) and the region's country code."""
+    words for the question, the run's date (UTC), the region's country code, and `unchanged`,
+    which reads the book and the labels again and says whether the plan the run began with still
+    holds: the stale-plan check, made before anything is written to Contacts."""
 
     maker: CardMaker
     candidates: Mapping[tuple[str, ...], Candidate]
     where: str
     day: date
     code: str | None
+    unchanged: Callable[[], bool]
 
     def offers(self, confirmed: Sequence[tuple[str, tuple[str, ...]]]) -> list[Offer]:
         """The people confirmed at a line of "not on a card" who have a number or an address a
@@ -73,12 +77,8 @@ def wish_of(label: str, candidate: Candidate) -> Wish | None:
     recorded for it and the number the sources tie its IDs to; none of its other IDs. None where
     it has nothing a card can hold."""
     held = [*candidate.identities, *([candidate.number] if candidate.number else [])]
-    keys = list(dict.fromkeys(key for key in held if join_key(key) == key))
-    numbers = tuple(key for key in keys if E164.fullmatch(key))
-    emails = tuple(key for key in keys if not E164.fullmatch(key))
-    if not numbers and not emails:
-        return None
-    return Wish(label, numbers, emails)
+    keys = [key for key in held if join_key(key) == key]
+    return Wish.of(label, keys) if keys else None
 
 
 def ask_cards(plan: CardPlan, offers: Sequence[Offer], out: TextIO, stdin: TextIO) -> list[Offer]:
@@ -87,7 +87,7 @@ def ask_cards(plan: CardPlan, offers: Sequence[Offer], out: TextIO, stdin: TextI
     count = len(offers)
     question = (
         f"add {count} card{'s' if count != 1 else ''} for the people confirmed on no card"
-        f' to "Glovebox" in {plan.where}? [y/N/p]'
+        f' to "{GROUP_NAME}" in {plan.where}? [y/N/p]'
     )
     out.write(f"{question} ")
     out.flush()
@@ -104,21 +104,3 @@ def ask_cards(plan: CardPlan, offers: Sequence[Offer], out: TextIO, stdin: TextI
         if stdin.readline().strip().lower() == "y":
             chosen.append(offer)
     return chosen
-
-
-def make_cards(plan: CardPlan, offers: Sequence[Offer], out: TextIO) -> Added | None:
-    """Make the cards of `offers` and say what was done; None, with the reason printed, where they
-    are not all there, which leaves the gate unwritten."""
-    try:
-        added = plan.maker.add(
-            [offer.wish for offer in offers], day=plan.day, country_code=plan.code
-        )
-    except CardsNotAdded as failed:
-        for line in failed.lines():
-            print(line, file=out)
-        return None
-    except KeyboardInterrupt:
-        print(f"\n{INTERRUPTED}", file=out)
-        return None
-    print(added.line(), file=out)
-    return added

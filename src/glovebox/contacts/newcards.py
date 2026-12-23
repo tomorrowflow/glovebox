@@ -31,11 +31,15 @@ Every save names the pinned container and the guard of a test container is check
 listing before each (`live.pinned_container`).
 """
 
-from collections.abc import Callable, Sequence
+import sqlite3
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
+from typing import TextIO
 
+from glovebox.access import AccessError
 from glovebox.contacts.book import BookRead, BookRefused, LiveBook, Refusal
 from glovebox.contacts.card import card_label
 from glovebox.contacts.config import ContactsConfig
@@ -53,6 +57,7 @@ from glovebox.contacts.writer_api import (
     SaveRequest,
     WriterFailed,
 )
+from glovebox.label_import import E164
 
 type WriterFactory = Callable[[], CardWriter]
 
@@ -76,20 +81,25 @@ class Failure(Enum):
     REFUSED = "Contacts did not accept a card"
     NOT_READ_BACK = "a card that was saved is not there when the book is read again"
     READ_FAILED = "the cards could not be read back after the save"
+    UNREADABLE_CARD = "a card of the book could not be read, so no card is added"
 
 
 class CardsNotAdded(Exception):
     """Cards were not all added, so nothing is written to the gate. `added` is how many of the
-    `wanted` cards the book shows afterwards (None where it could not be read)."""
+    `wanted` cards the book shows afterwards (None where it could not be read) and `outside` how
+    many of those are not confirmed in the group."""
 
-    def __init__(self, failure: Failure, added: int | None, wanted: int) -> None:
+    def __init__(self, failure: Failure, added: int | None, wanted: int, outside: int = 0) -> None:
         super().__init__(failure.value)
         self.failure = failure
         self.added = added
         self.wanted = wanted
+        self.outside = outside
 
     def lines(self) -> list[str]:
         found = "" if self.added is None else f": {self.added} of {self.wanted} cards are there"
+        if self.outside:
+            found += f", {self.outside} not confirmed in the group"
         return [f"{self.failure.value}{found}", NOT_WRITTEN]
 
 
@@ -104,6 +114,13 @@ class Wish:
     def __post_init__(self) -> None:
         if not self.numbers and not self.emails:
             raise ValueError("a card needs a number or an address")
+
+    @classmethod
+    def of(cls, label: str, keys: Iterable[str]) -> "Wish":
+        """The card of `label` for `keys`, each an E.164 number or a canonical address."""
+        distinct = list(dict.fromkeys(keys))
+        numbers = tuple(key for key in distinct if E164.fullmatch(key))
+        return cls(label, numbers, tuple(key for key in distinct if key not in numbers))
 
     @property
     def identities(self) -> frozenset[str]:
@@ -122,6 +139,10 @@ class Added:
     @property
     def count(self) -> int:
         return sum(self.made)
+
+    def made_of[T](self, items: Sequence[T]) -> list[T]:
+        """The `items` (one for each wish, in order) whose card was made."""
+        return [item for item, was_made in zip(items, self.made, strict=True) if was_made]
 
     def line(self) -> str:
         """What was done, in counts."""
@@ -155,33 +176,33 @@ class CardMaker:
         for the caller to write to the gate."""
         if not wishes:
             return Added((), 0)
-        todo = self._cards_to_make(wishes, self._book.read(), country_code)
+        before = self._book.read()
+        if any(card.problem is not None for card in before.cards):
+            # An identity on a card that could not be read is invisible: nobody is known to be on
+            # no card, so no card is made.
+            raise CardsNotAdded(Failure.UNREADABLE_CARD, 0, len(wishes))
+        todo = self._cards_to_make(wishes, before, country_code)
         if not todo:
             return Added((False,) * len(wishes), 0)
-        pin = self._config.container
         try:
             writer = self._factory()
         except NotInstalled:
             raise BookRefused(Refusal.NO_READER) from None
         attempted: list[int] = []
-        outside = 0
         failure: Failure | None = None
+        group: str | None = None
+        members_before: frozenset[str] | None = None
         try:
             group = self._group(writer)
-            known = _members(writer, group)
+            members_before = _members(writer, group)
             for place in todo:
                 self._guard(writer)
                 attempted.append(place)
                 card = new_card(wishes[place], day, self._config.marker)
-                outcome = writer.save(SaveRequest(pin, (AddCard(card, group),)))
-                if not outcome.ok:
+                saved = writer.save(SaveRequest(self._config.container, (AddCard(card, group),)))
+                if not saved.ok:
                     failure = Failure.REFUSED
                     break
-                # A save that added a card adds one member of the group, or the card is outside.
-                members = _members(writer, group)
-                if known is None or members is None or members <= known:
-                    outside += 1
-                known = members if members is not None else known
         except _Stopped as stopped:
             failure = stopped.failure
         except BookRefused:
@@ -193,10 +214,11 @@ class CardMaker:
         except BookRefused:
             raise CardsNotAdded(Failure.READ_FAILED, None, len(todo)) from None
         present = sum(_is_there(after, wishes[place], country_code) for place in attempted)
+        outside = _outside_group(writer, group, members_before, present)
         if failure is None and present < len(attempted):
             failure = Failure.NOT_READ_BACK
         if failure is not None:
-            raise CardsNotAdded(failure, present, len(todo))
+            raise CardsNotAdded(failure, present, len(todo), outside)
         return Added(tuple(place in todo for place in range(len(wishes))), outside)
 
     def _cards_to_make(
@@ -243,6 +265,43 @@ class _Stopped(Exception):
         self.failure = failure
 
 
+def add_or_report(
+    maker: CardMaker, wishes: Sequence[Wish], *, day: date, country_code: str | None, out: TextIO
+) -> Added | None:
+    """`CardMaker.add`, and what was done in counts; None, with the reason printed, where the
+    cards are not all there or the run was interrupted, which leaves the gate unwritten. A
+    refused book (`BookRefused`) is for the command to report, as for any read."""
+    try:
+        added = maker.add(wishes, day=day, country_code=country_code)
+    except CardsNotAdded as failed:
+        for line in failed.lines():
+            print(line, file=out)
+        return None
+    except KeyboardInterrupt:
+        print(f"\n{INTERRUPTED}", file=out)
+        return None
+    print(added.line(), file=out)
+    return added
+
+
+@contextmanager
+def gate_write_after_cards(made: int, out: TextIO) -> Iterator[None]:
+    """Around the gate's write after `made` cards were made: a write that is refused, or that
+    fails, says that the cards stay and the next run finds them. A database that cannot be
+    written is a fixed line where cards were made, and the database's own error otherwise."""
+    try:
+        yield
+    except AccessError:
+        if made:
+            print(CARDS_KEPT, file=out)
+        raise
+    except sqlite3.Error:
+        if not made:
+            raise
+        print(CARDS_KEPT, file=out)
+        raise AccessError(GATE_UNWRITABLE) from None
+
+
 def _members(writer: CardWriter, group: str) -> frozenset[str] | None:
     """Who is in the group now, or None where that cannot be asked: then no card is confirmed
     in it."""
@@ -250,6 +309,17 @@ def _members(writer: CardWriter, group: str) -> frozenset[str] | None:
         return writer.members(group)
     except WriterFailed:
         return None
+
+
+def _outside_group(
+    writer: CardWriter, group: str | None, before: frozenset[str] | None, present: int
+) -> int:
+    """How many of the `present` cards made are not confirmed in the group: those the group did
+    not gain as members since `before`; all of them where that cannot be asked."""
+    if group is None or before is None:
+        return present
+    after = _members(writer, group)
+    return present if after is None else max(present - len(after - before), 0)
 
 
 def _named(writer: CardWriter, container: str) -> list[str]:

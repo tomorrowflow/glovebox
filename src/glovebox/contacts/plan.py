@@ -400,6 +400,11 @@ def lines_of(plan: Plan, *, names: bool) -> list[str]:
     lines += _section(plan.new_cards, names)
     lines.append(f"added by Glovebox, no label ({len(plan.marked)})")
     lines += _section(plan.marked, names)
+    if names and plan.marked:
+        lines.append(
+            "  a card of a run that was lost has the number or address only: an ID and its tie"
+            " confirmed in that run come back in the next `glovebox label suggest`"
+        )
     lines.append(
         f"kept as stored: {len(plan.shared)} shared between cards, {len(plan.tied_to_two)} tied"
         f" to two cards, {len(plan.bad_names)} card names that are no valid label,"

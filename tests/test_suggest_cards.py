@@ -23,6 +23,7 @@ from glovebox.contacts.config import ContactsConfig
 from glovebox.contacts.newcards import CardMaker
 from glovebox.contacts.writer_api import AddCard
 from glovebox.suggest import command
+from glovebox.suggest.events import SuggestError
 from tests.conftest import clean_environment
 from tests.fake_book import FakeBook
 from tests.fake_writer import (
@@ -429,11 +430,26 @@ def test_a_book_that_gained_a_card_for_the_person_meanwhile_makes_no_second_one(
 ) -> None:
     book = FakeBook(ELLA_CARD)
     writer = FakeWriter(book)
-    # The maker's own read is the second of the run, after the plan's: a card for Cara is in it.
-    book.before_read(2, lambda: book.add(Card(given_name="Kara", numbers=(CARA,))))
+    # The maker's own read is the third of the run, after the plan's and the stale check's.
+    book.before_read(3, lambda: book.add(Card(given_name="Kara", numbers=(CARA,))))
 
     status, output = run(world, book, writer, "Cara Stone\nBob Sample\ny\n")
 
     assert status == 0 and "1 not made, the person is on a card now" in output
     assert [made.given for made in writer.made] == ["Bob"]
     assert len(cards_of(book, CARA)) == 1
+
+
+def test_a_plan_that_went_stale_before_the_cards_makes_none_and_writes_nothing(
+    world: World,
+) -> None:
+    book = FakeBook(ELLA_CARD)
+    writer = FakeWriter(book)
+    before = gate_state(world.db)
+    # The stale check is the second read of the run: the book has a new card in it.
+    book.before_read(2, lambda: book.add(Card(given_name="Zed", emails=("zed@example.test",))))
+
+    with pytest.raises(SuggestError, match="changed while the plan was open"):
+        run(world, book, writer, "Cara Stone\nBob Sample\ny\n")
+
+    assert writer.calls == [] and gate_state(world.db) == before

@@ -301,6 +301,28 @@ def test_a_book_that_cannot_be_read_after_the_save_is_a_failure_with_no_count() 
     assert stopped.lines()[0] == "the cards could not be read back after the save"
 
 
+def test_a_failed_run_counts_the_cards_that_are_there_and_outside_the_group() -> None:
+    book = FakeBook()
+    writer = FakeWriter(book, fails={1: PARTIAL})
+
+    stopped = fails((BOB_WISH, CARA_WISH), book, writer, Failure.REFUSED)
+
+    assert (stopped.added, stopped.outside) == (1, 1)
+    assert stopped.lines()[0] == (
+        "Contacts did not accept a card: 1 of 2 cards are there, 1 not confirmed in the group"
+    )
+
+
+def test_a_book_with_a_card_that_could_not_be_read_makes_no_card() -> None:
+    # Whoever is on that card is invisible: nobody is known to be on no card.
+    book = FakeBook(Card(problem="a field of the card could not be read"))
+    writer = FakeWriter(book)
+
+    stopped = fails((BOB_WISH,), book, writer, Failure.UNREADABLE_CARD)
+
+    assert stopped.added == 0 and writer.calls == []
+
+
 def test_an_interrupt_in_a_save_is_not_swallowed_and_what_was_saved_stays() -> None:
     book = FakeBook()
     writer = FakeWriter(book, fails={2: INTERRUPTED})
