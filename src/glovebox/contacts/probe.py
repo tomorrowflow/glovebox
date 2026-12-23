@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from glovebox.contacts.guard import ContainerRecord, GuardRefused, check_test_container
-from glovebox.contacts.marker import MARKER_WORDS
+from glovebox.contacts.marker import MARKER_WORDS, marker_line
 from glovebox.contacts.probe_model import (
     AddCard,
     AddGroup,
@@ -35,7 +35,6 @@ from glovebox.contacts.probe_model import (
     SaveRequest,
     group_name,
     group_token,
-    marker_line,
     owner_name,
     owner_token,
 )

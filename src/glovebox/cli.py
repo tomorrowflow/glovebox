@@ -18,12 +18,25 @@ from urllib.parse import urlsplit
 from glovebox import answered_stats, classification_stats, davcalendar, imapmail, label_diagnose
 from glovebox.access import OPERATIONS, Access, AccessError, Reconciled
 from glovebox.config import ConfigError, Settings
-from glovebox.contacts.book import BookEmpty, BookRefused, BookUnreadable, LiveBook, Refusal
+from glovebox.contacts.book import (
+    YES_REFUSED,
+    BookEmpty,
+    BookRefused,
+    BookUnreadable,
+    LiveBook,
+    Refusal,
+)
 from glovebox.contacts.check import check as check_contacts
 from glovebox.contacts.config import ContactsConfig, load_contacts_config
 from glovebox.contacts.duplicates_command import duplicates as contacts_duplicates
 from glovebox.contacts.group_book import GroupBook
-from glovebox.contacts.live import FrameworkFactory, open_live_book, pyobjc_framework
+from glovebox.contacts.live import (
+    FrameworkFactory,
+    open_live_book,
+    pyobjc_framework,
+    pyobjc_writer,
+)
+from glovebox.contacts.newcards import CardMaker, WriterFactory
 from glovebox.contacts.reconcile import reconcile
 from glovebox.contacts.vcard_book import VCardBook
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
@@ -49,7 +62,6 @@ FIXTURE_ACCOUNT = "fixture"
 FIXTURE_TOKEN_VAR = "GLOVEBOX_FIXTURE_TOKEN"
 FIXTURE_URL_VAR = "GLOVEBOX_STANDIN_MAILBOX_MAIL"
 FIXTURE_FILE_VAR = "GLOVEBOX_MAIL_FIXTURE"
-YES_REFUSED = "--yes is not accepted with --contacts: every change is confirmed on a terminal"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -207,11 +219,22 @@ def build_parser() -> argparse.ArgumentParser:
     contact_suggest = contact_commands.add_parser(
         "suggest",
         help=(
-            "propose the people you talk to most, from a vCard file and your message sources; "
-            "shows the plan, writes on confirmation"
+            "propose the people you talk to most, from a vCard file or (--contacts) Contacts, "
+            "and your message sources; shows the plan, writes on confirmation"
         ),
     )
-    contact_suggest.add_argument("file", type=Path, help="the .vcf file (vCard 3.0 or 4.0)")
+    contact_suggest.add_argument(
+        "file", type=Path, nargs="?", help="the .vcf file (vCard 3.0 or 4.0)"
+    )
+    contact_suggest.add_argument(
+        "--contacts",
+        action="store_true",
+        help=(
+            "take the people from Contacts instead of a file: the config needs a `contacts` "
+            "section that pins the container; every change is confirmed on a terminal, and "
+            "--yes is refused"
+        ),
+    )
     contact_suggest.add_argument(
         "--config", type=Path, required=True, help="the sidecar's config file (mode 0600)"
     )
@@ -339,10 +362,12 @@ def run(
     *,
     book: LiveBook | None = None,
     framework: FrameworkFactory | None = None,
+    writer: WriterFactory | None = None,
     now: datetime | None = None,
 ) -> int:
     """Run one operator command; the exit status. `serve` is not run here. `book` replaces the
-    live reader of Contacts, `framework` the framework under it and `now` the clock, for tests."""
+    live reader of Contacts, `framework` the framework under it, `writer` the writer of new cards
+    and `now` the clock, for tests."""
     args = build_parser().parse_args(argv)
     try:
         if args.command == "o365-login":
@@ -359,21 +384,26 @@ def run(
                 out=out,
             )
         if args.command == "label" and args.action == "import" and args.contacts:
-            return _reconcile_contact_labels(args, env, out, stdin, book, framework, now)
+            return _reconcile_contact_labels(args, env, out, stdin, book, framework, writer, now)
         if args.command == "label" and args.action == "suggest":
             # Not through `Access(GLOVEBOX_DB)`: the sidecar names the gate's database itself.
+            live, region, cards = _live_suggest_book(args, book, framework, writer)
+            if live is None and args.file is None:
+                raise AccessError("give the .vcf file, or --contacts")
             return suggest.run(
                 args.file,
                 args.config,
                 top=args.top,
-                region=args.default_region,
+                region=region,
                 yes=args.yes,
-                now=Settings.from_env(env).clock()(),
+                now=now or Settings.from_env(env).clock()(),
                 out=out,
                 stdin=stdin,
                 more=args.more,
                 find=args.find,
                 include_bulk=args.include_bulk,
+                live=live,
+                card_maker=cards,
             )
         settings = Settings.from_env(env)
         if args.command in ("classification", "answered"):
@@ -538,13 +568,16 @@ def _reconcile_contact_labels(
     stdin: TextIO,
     book: LiveBook | None,
     framework: FrameworkFactory | None,
+    writer: WriterFactory | None,
     now: datetime | None,
 ) -> int:
     """The reconciliation with Contacts (GLB-3.04, GLB-3.05). `--yes` is refused before anything
     is read: a live source that a flag could confirm would be a sync job. With `--config` the
     sidecar names the gate's database itself, as `label suggest` does, and the live reader is
     opened first: a test config over a live gate database is refused before that database is
-    opened, so that nothing of it is touched."""
+    opened, so that nothing of it is touched. A config is also what lets a confirmed `new card`
+    line make its card (GLB-3.07): it names the container, the test mark and the form of the mark
+    `added by Glovebox`."""
     if args.yes:
         raise AccessError(YES_REFUSED)
     if args.file is not None:
@@ -566,6 +599,7 @@ def _reconcile_contact_labels(
         fewer_cards=args.fewer_cards,
         out=out,
         stdin=stdin,
+        cards=None if config is None else CardMaker(config, book, writer or pyobjc_writer),
     )
 
 
@@ -592,6 +626,30 @@ def _contacts_duplicates(
         out=out,
         stdin=stdin,
     )
+
+
+def _live_suggest_book(
+    args: argparse.Namespace,
+    book: LiveBook | None,
+    framework: FrameworkFactory | None,
+    writer: WriterFactory | None,
+) -> tuple[LiveBook | None, str | None, CardMaker | None]:
+    """The live reader of `label suggest --contacts`, the default region (GLB-3.06) and the maker
+    of the cards of people confirmed on no card (GLB-3.07), or nothing and `--default-region` for
+    a vCard file. `--yes` is refused before anything is read, and the reader is opened first, so
+    that a test config over a live gate database is refused before the sources or that database
+    are touched."""
+    if not args.contacts:
+        return None, args.default_region, None
+    if args.yes:
+        raise AccessError(YES_REFUSED)
+    if args.file is not None:
+        raise AccessError("give a file or --contacts, not both")
+    config = load_contacts_config(args.config)
+    if book is None:
+        book = open_live_book(config, framework)
+    cards = CardMaker(config, book, writer or pyobjc_writer)
+    return book, args.default_region or config.default_region, cards
 
 
 def _import_contact_labels(

@@ -56,7 +56,8 @@ class Line:
     """One line of the plan: a card (`card`, its place in the read), or one identity where it
     has none. `identities` are the ones it writes or removes and `tied` the messenger-only ones
     among them, which follow the card by a tie. A line of a kind the operator may confirm
-    carries the `changes` that confirming it writes to the gate."""
+    carries the `changes` that confirming it writes to the gate: for a `new card` line, the ones
+    that are written once its card is made and read back, never before."""
 
     mark: str
     kind: str
@@ -240,7 +241,22 @@ def plan_reconciliation(
         if from_gate:
             label = stored[key if key in from_gate else from_gate[0]][0]
             mark = _mark("c", new_cards)
-            new_cards.append(Line(mark, NEW_CARD, label, (), (key,), (), (), None))
+            # What follows once the card is there and read back (GLB-3.07): the labels the gate
+            # wrote for this number or address, and the IDs tied to it alone, take the origin
+            # Contacts. These are not shown on the line, as the follows are counted.
+            following = [
+                identity
+                for identity in messenger_only
+                if tied.get(identity) == {key}
+                and not tied_cards(identity)
+                and stored[identity] == (label, GATE_ORIGIN)
+            ]
+            after = tuple(
+                _taken(identity, stored[identity], label)
+                for identity in [*from_gate, *following]
+                if stored[identity][0] == label
+            )
+            new_cards.append(Line(mark, NEW_CARD, label, (), (key,), (), after, None))
         if not from_contacts:
             continue
         if not allowed:
@@ -384,6 +400,11 @@ def lines_of(plan: Plan, *, names: bool) -> list[str]:
     lines += _section(plan.new_cards, names)
     lines.append(f"added by Glovebox, no label ({len(plan.marked)})")
     lines += _section(plan.marked, names)
+    if names and plan.marked:
+        lines.append(
+            "  a card of a run that was lost has the number or address only: an ID and its tie"
+            " confirmed in that run come back in the next `glovebox label suggest`"
+        )
     lines.append(
         f"kept as stored: {len(plan.shared)} shared between cards, {len(plan.tied_to_two)} tied"
         f" to two cards, {len(plan.bad_names)} card names that are no valid label,"

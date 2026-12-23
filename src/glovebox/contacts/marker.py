@@ -22,6 +22,11 @@ _MARKER_LINE = re.compile(rf"{MARKER_WORDS} ([0-9]{{4}})-([0-9]{{2}})-([0-9]{{2}
 _LINE_END = re.compile(r"\r\n|\n|\r")
 
 
+def marker_line(day: date) -> str:
+    """The marker as a note line: the words and the date of the run (UTC)."""
+    return f"{MARKER_WORDS} {day.isoformat()}"
+
+
 def real_date(year: int, month: int, day: int) -> bool:
     try:
         date(year, month, day)

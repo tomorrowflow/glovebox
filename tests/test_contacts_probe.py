@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from glovebox.contacts.guard import MAX_TEST_CARDS, GuardRefused
-from glovebox.contacts.marker import MARKER_WORDS, is_marker_line
+from glovebox.contacts.marker import MARKER_WORDS, is_marker_line, marker_line
 from glovebox.contacts.probe import Writer, find_owned
 from glovebox.contacts.probe_commands import main
 from glovebox.contacts.probe_model import (
@@ -35,7 +35,6 @@ from glovebox.contacts.probe_model import (
     group_name,
     group_token,
     load_cast,
-    marker_line,
     note_markers,
     owner_name,
     owner_token,

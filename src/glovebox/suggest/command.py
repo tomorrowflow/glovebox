@@ -14,19 +14,24 @@ import sqlite3
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
-from datetime import datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from string import ascii_lowercase
 from typing import TextIO
 
-from glovebox.access import Access
-from glovebox.contacts.book import Book, BookEmpty, BookUnreadable
+from glovebox.access import Access, LabelTie
+from glovebox.contacts.book import YES_REFUSED, Book, BookEmpty, BookUnreadable, LiveBook
 from glovebox.contacts.card import Card
+from glovebox.contacts.newcards import CardMaker, add_or_report, gate_write_after_cards
+from glovebox.contacts.plan import Plan, lines_of
+from glovebox.contacts.reconcile import STALE, plan_of
 from glovebox.contacts.vcard_book import VCardBook
 from glovebox.label_import import shown, write_label_identities
 from glovebox.suggest import imap, imessage, label_matches, o365, signal_desktop, whatsapp
 from glovebox.suggest.ask import STOP, Question, ask
+from glovebox.suggest.cards import CardPlan, Offer, ask_cards
 from glovebox.suggest.config import SourceConfig, load_config
 from glovebox.suggest.events import Links, SourceRead, SuggestError, merged
 from glovebox.suggest.mail import MAIL_CHANNELS
@@ -40,6 +45,7 @@ from glovebox.suggest.people import (
     without_unmatched_rewrites,
 )
 from glovebox.suggest.ranking import Ranked, Standing, in_window, rank
+from glovebox.suggest.ties import TieLine, fresh_ties, newly_given, ties_for
 from glovebox.suggest.unmatched import Candidate, Unmatched, find_unmatched
 from glovebox.suggest.unproposed import (
     SharedIdentity,
@@ -61,6 +67,8 @@ BULK_LISTED = "mail senders listed as likely newsletters or no-reply"
 OFFER_LETTERS = ascii_lowercase.replace(STOP, "")
 # In front of the letter that chooses a name the contact chose for themselves.
 CONTACT_KEY = "!"
+# The tag of a line that asks whether to record the ties a store newly gives: `t1`.
+TIE_PREFIX = "t"
 Entry = Candidate | Unproposed | SharedIdentity
 Reader = Callable[[SourceConfig, datetime], SourceRead]
 # What each kind needs of its entry in the config, checked for every source before any is read:
@@ -75,7 +83,7 @@ CHECKS: dict[str, Callable[[SourceConfig], object]] = {
 
 
 def run(
-    contacts: Path,
+    contacts: Path | None,
     config_path: Path,
     *,
     top: int,
@@ -88,10 +96,21 @@ def run(
     find: str | None = None,
     include_bulk: bool = False,
     book: Book | None = None,
+    live: LiveBook | None = None,
+    card_maker: CardMaker | None = None,
 ) -> int:
     """`contacts` is the vCard file the operator exported; `book` replaces the reader of that
-    file as the source of the people, and the file is then only named in the cleanup hint."""
-    contacts = contacts.expanduser()  # a quoted `~/…` reaches us unexpanded, as in the docs
+    file as the source of the people, and the file is then only named in the cleanup hint.
+
+    With `live` (`--contacts`, GLB-3.06) the people come from the live book instead and
+    `contacts` is None: the counts of the reconciliation are printed first, the ties found
+    beside a label are written with it, and `--yes` is refused, as it is for `label import`.
+    With `card_maker` too (GLB-3.07) a person confirmed on no card, who has a number or address,
+    can be given a card in Contacts before the labels are written (`suggest/cards.py`)."""
+    if live is not None and yes:
+        raise SuggestError(YES_REFUSED)
+    if contacts is not None:
+        contacts = contacts.expanduser()  # a quoted `~/…` reaches us unexpanded, as in the docs
     config = load_config(config_path)
     for source in config.sources:
         if source.kind not in CHECKS:
@@ -111,7 +130,15 @@ def run(
     if more > MAX_MORE:
         print(f"--more is capped at {MAX_MORE}", file=out)
         more = MAX_MORE
-    cards = _cards_of(VCardBook(contacts) if book is None else book)
+    if live is not None:
+        book_read = live.read()
+        cards = list(book_read.cards)
+    else:
+        if book is None:
+            if contacts is None:
+                raise SuggestError("give the .vcf file, or --contacts")
+            book = VCardBook(contacts)
+        cards = _cards_of(book)
     labels = _existing_labels(config.gate_db)
     window = timedelta(days=365 * config.window_years)
     people, skipped = people_of(cards, code)
@@ -139,7 +166,12 @@ def run(
         *(person.matching for person in resolution.people)
     )
     ranked, unowned = rank(
-        resolution.people, in_window(events, now, window), now, links, labels.keys() | on_cards
+        resolution.people,
+        in_window(events, now, window),
+        now,
+        links,
+        labels.keys() | on_cards,
+        labels.keys(),
     )
     eligible = [entry for entry in ranked if entry.eligible]
     proposals = [entry for entry in eligible if not entry.person.labeled]
@@ -149,8 +181,25 @@ def run(
     found = find_unmatched(
         unowned, links, labels, on_cards, card_names(cards, code), now, held_names, include_bulk
     )
+    tie_plan = None
+    card_plan = None
+    if live is not None:
+        access = Access(config.gate_db)
+        reconciliation = plan_of(access, book_read, region, code, False)
+        for line in _reconciliation_lines(reconciliation, config_path):
+            print(line, file=out)
+        tie_plan = _tie_plan(ranked, chosen, found, links, labels, access.contact_ties())
+        if card_maker is not None:
+            card_plan = CardPlan(
+                card_maker,
+                {candidate.identities: candidate for candidate in found.candidates},
+                shown(book_read.container),
+                now.astimezone(UTC).date(),
+                code,
+                lambda: plan_of(access, live.read(), region, code, False) == reconciliation,
+            )
 
-    for line in _plan_lines(chosen, proposals, top, already):
+    for line in _plan_lines(chosen, proposals, top, already, tie_plan):
         print(line, file=out)
     print("", file=out)
     counts = [
@@ -181,23 +230,94 @@ def run(
             *find_shared(unowned, links, labels, on_cards, resolution.shared, now),
         ]
     )
+    ties = {} if tie_plan is None else tie_plan.fresh
     listed = [
-        *_print_section(ON_A_CARD, unproposed, more, find, code, out),
-        *_print_section(NOT_ON_A_CARD, found.candidates, more, find, code, out),
+        *_print_section(ON_A_CARD, unproposed, more, find, code, ties, out),
+        *_print_section(NOT_ON_A_CARD, found.candidates, more, find, code, ties, out),
     ]
+    if tie_plan is not None:
+        _print_ties_asked(tie_plan.asked, out)
     if find is not None and (matching := sum(c.matches(find, code) for c in found.hidden_bulk)):
         print(
             f'hidden mail senders matching "{shown(find.strip())}": {matching} '
             "(--include-bulk lists them)",
             file=out,
         )
-    if listed and not terminal:
+    if (listed or (tie_plan and tie_plan.asked)) and not terminal:
         print("no question is asked: one is asked on a terminal, and not with --yes", file=out)
     selected = [(entry.person.label, entry.identities) for entry in chosen]
     questions = listed if terminal else []
-    status = _confirm_and_write(config.gate_db, selected, questions, labels, links, yes, out, stdin)
+    if tie_plan is not None and not terminal:
+        tie_plan = replace(tie_plan, asked=())
+    status = _confirm_and_write(
+        config.gate_db, selected, questions, labels, links, yes, out, stdin, tie_plan, card_plan
+    )
     _print_cleanup(contacts, config.sources, gate_logins, out)
     return status
+
+
+@dataclass(frozen=True)
+class TiePlan:
+    """The ties of a `--contacts` run (`suggest/ties.py`): `fresh` is each messenger-only
+    identity that may be written with its card identity, written with the confirmation of the
+    line its label is confirmed on; `carried` the ties a store newly gives for the people
+    within `--top`, written with the bulk answer; `asked` those of the other people, a question
+    each, on a terminal only."""
+
+    fresh: Mapping[str, str]
+    carried: tuple[TieLine, ...]
+    asked: tuple[TieLine, ...]
+
+
+def _tie_plan(
+    ranked: Sequence[Ranked],
+    chosen: Sequence[Ranked],
+    found: Unmatched,
+    links: Links,
+    labels: Mapping[str, str],
+    known: Sequence[tuple[str, str]],
+) -> TiePlan:
+    new = newly_given(ranked, links, labels, known)
+    within = {entry.person.matching for entry in chosen}
+    return TiePlan(
+        fresh_ties(ranked, found.candidates, links),
+        tuple(line for line in new if line.key in within),
+        tuple(sorted((line for line in new if line.key not in within), key=_by_person)),
+    )
+
+
+def _by_person(line: TieLine) -> tuple[str, tuple[str, ...]]:
+    return line.person, tuple(tie.identity for tie in line.ties)
+
+
+def _reconciliation_lines(plan: Plan, config_path: Path) -> list[str]:
+    """What `label import --contacts` would do now, as counts and no name, ahead of this
+    command's own plan; this command changes no label that exists (GLB-3.06)."""
+    lines = [*lines_of(plan, names=False), ""]
+    if not plan.empty:
+        lines.append(
+            "run `glovebox label import --contacts --config "
+            f"{shlex.quote(str(config_path))}` to apply these: label suggest only adds labels"
+        )
+        lines.append("")
+    return lines
+
+
+def _print_ties_asked(lines: Sequence[TieLine], out: TextIO) -> None:
+    """The labeled IDs of the people outside `--top` that a store now ties to their card: each
+    is a line of its own, asked on a terminal."""
+    if not lines:
+        return
+    print(f"labeled IDs that a store now ties to a card ({len(lines)}):", file=out)
+    for place, line in enumerate(lines, start=1):
+        print(f" {TIE_PREFIX}{place}  {_tie_subject(line)}", file=out)
+        for tie in line.ties:
+            print(f"     {_tie_text(tie.identity, tie.card_identity)}", file=out)
+
+
+def _tie_subject(line: TieLine) -> str:
+    count = len(line.ties)
+    return f"{shown(line.person)}, {count} ID{'' if count == 1 else 's'}"
 
 
 def _mail_counts(found: Unmatched, include_bulk: bool) -> list[tuple[str, int | str]]:
@@ -214,11 +334,16 @@ def _mail_counts(found: Unmatched, include_bulk: bool) -> list[tuple[str, int | 
 
 
 def _print_cleanup(
-    contacts: Path, sources: Sequence[SourceConfig], gate_logins: Sequence[Path], out: TextIO
+    contacts: Path | None,
+    sources: Sequence[SourceConfig],
+    gate_logins: Sequence[Path],
+    out: TextIO,
 ) -> None:
-    """What the operator is left to delete: the address book and each Office 365 login made for
-    the run, but never a file that is one of the gate's own logins."""
-    print(f"to delete the address book you exported: rm {shlex.quote(str(contacts))}", file=out)
+    """What the operator is left to delete: the address book they exported (none when the
+    people came from Contacts) and each Office 365 login made for the run, but never a file
+    that is one of the gate's own logins."""
+    if contacts is not None:
+        print(f"to delete the address book you exported: rm {shlex.quote(str(contacts))}", file=out)
     for source in sources:
         if source.kind == "o365":
             login = source.path("credentials")
@@ -240,15 +365,32 @@ def _confirm_and_write(
     yes: bool,
     out: TextIO,
     stdin: TextIO,
+    tie_plan: TiePlan | None = None,
+    card_plan: CardPlan | None = None,
 ) -> int:
     """Ask what is to be asked, then write everything confirmed in one transaction. `selected`
     is the list within `--top`, which the bulk question (or `--yes`) confirms; `questions` are
     the lines of the plan that are asked one at a time. The status is 1 when the operator was
     asked and confirmed nothing, and when they interrupt, which writes nothing; 0 when something
-    was written or there was nothing to propose. The end of the input stops the questions as `q`
-    does, and keeps what was confirmed."""
+    was written or there was nothing to propose. At a label question the end of the input stops
+    the questions as `q` does, and keeps what was confirmed. With a `tie_plan` (`--contacts`) the
+    ties go in the same transaction: those found beside a label with that label's confirmation,
+    and the ones a store newly gives with the line they are on. There `q` at a label question,
+    and the end of the input at the bulk question or a label question, also end every question
+    after it, the label and tie questions (a `q` at a tie question is an answer of no, as any
+    answer but `y` is); a vCard run asks its label questions after the bulk question whatever
+    the answer to it.
+
+    With a `card_plan` (GLB-3.07) a last question follows the others, unless they were stopped:
+    whether to add a card for the people just confirmed on no card. Contacts comes first: the
+    cards are made and read back before the gate is written, and if they are not all made the
+    gate is not written at all, so that what the operator confirmed is asked again and the cards
+    that were made are found, marked, by the next run (`contacts/newcards.py`)."""
     confirmed: list[tuple[str, tuple[str, ...]]] = []
+    tied: list[LabelTie] = []
+    chosen_cards: list[Offer] = []
     asked = False
+    stopped = False
     try:
         identities = _identity_count(selected)
         if identities and yes:
@@ -257,31 +399,75 @@ def _confirm_and_write(
             out.write(f"write {identities} label(s) for {len(selected)} contact(s)? [y/N] ")
             out.flush()
             asked = True
-            if stdin.readline().strip().lower() in ("y", "yes"):
+            answer = stdin.readline()
+            # The end of the input here ends every question after it, for `--contacts`; a vCard
+            # run goes on to its label questions as it always did.
+            stopped = tie_plan is not None and not answer
+            if answer.strip().lower() in ("y", "yes"):
                 confirmed = list(selected)
-        if questions:
+        if tie_plan is not None and confirmed:
+            # The people within `--top` are confirmed together with the ties on their lines.
+            tied += [tie for line in tie_plan.carried for tie in line.ties]
+        if questions and not stopped:
             print("", file=out)
             asked = True
-            confirmed += ask(
+            answers = ask(
                 questions,
                 lambda label: _named_elsewhere(label, labels, links, confirmed),
                 out,
                 stdin,
             )
+            confirmed += answers.labels
+            stopped = stopped or answers.stopped
             if confirmed:
                 summary = f"{_identity_count(confirmed)} label(s) for {len(confirmed)} contact(s)"
                 print(f"confirmed: {summary}", file=out)
+        if tie_plan is not None and tie_plan.asked and not stopped:
+            print("", file=out)
+            asked = True
+            tied += _ask_ties(tie_plan.asked, out, stdin)
+        if card_plan is not None and not stopped and (offers := card_plan.offers(confirmed)):
+            print("", file=out)
+            asked = True
+            chosen_cards = ask_cards(card_plan, offers, out, stdin)
     except KeyboardInterrupt:
         print("\ninterrupted: nothing written", file=out)
         return 1
-    if not confirmed:
+    if not confirmed and not tied:
         print("nothing written" if asked else "nothing to write", file=out)
         return 1 if asked else 0
+    made = 0
+    if card_plan is not None and chosen_cards:
+        if not card_plan.unchanged():
+            raise SuggestError(STALE)
+        wishes = [offer.wish for offer in chosen_cards]
+        added = add_or_report(
+            card_plan.maker, wishes, day=card_plan.day, country_code=card_plan.code, out=out
+        )
+        if added is None:
+            return 1
+        made = added.count
+        # A card that is there holds a number or an address the label was not confirmed under
+        # (the number a LID is tied to): it is labeled with the person, as the card names it.
+        for offer in added.made_of(chosen_cards):
+            confirmed = [*confirmed, *offer.also_labeled()]
+    if tie_plan is None:
+        inserted = write_label_identities(Access(gate_db), confirmed, insert_only=True)
+        new_ties = 0
+    else:
+        pairs = [(i, label) for label, identities in confirmed for i in identities]
+        found = [*ties_for(confirmed, tie_plan.fresh), *tied]
+        with gate_write_after_cards(made, out):
+            inserted, new_ties = Access(gate_db).write_contact_labels_with_ties(
+                pairs, found, insert_only=True
+            )
     count = _identity_count(confirmed)
-    inserted = write_label_identities(Access(gate_db), confirmed, insert_only=True)
-    print(f"wrote {len(inserted)} label(s)", file=out)
+    if count or tie_plan is None:
+        print(f"wrote {len(inserted)} label(s)", file=out)
     if len(inserted) < count:
         print(f"{count - len(inserted)} already labeled meanwhile, left as they are", file=out)
+    if tie_plan is not None:
+        print(f"wrote {new_ties} tie(s)", file=out)
     try:
         report = label_matches.lines(label_matches.read_matches(gate_db, inserted))
     except SuggestError as error:  # the labels are written: a count that fails changes nothing
@@ -289,6 +475,21 @@ def _confirm_and_write(
     for line in report:
         print(line, file=out)
     return 0
+
+
+def _ask_ties(lines: Sequence[TieLine], out: TextIO, stdin: TextIO) -> list[LabelTie]:
+    """One yes or no for each person whose labeled IDs a store now ties to their card; anything
+    but a `y` leaves the line as it is, and the end of the input stops the questions."""
+    confirmed: list[LabelTie] = []
+    for place, line in enumerate(lines, start=1):
+        out.write(f"{TIE_PREFIX}{place} {_tie_subject(line)}: record the tie(s)? [y/N] ")
+        out.flush()
+        answer = stdin.readline()
+        if not answer:
+            break
+        if answer.strip().lower() in ("y", "yes"):
+            confirmed += line.ties
+    return confirmed
 
 
 def _identity_count(pairs: Sequence[tuple[str, tuple[str, ...]]]) -> int:
@@ -313,6 +514,7 @@ def _print_section(
     more: int,
     find: str | None,
     code: str | None,
+    ties: Mapping[str, str],
     out: TextIO,
 ) -> list[Question]:
     """A section of the plan, cut at `more` lines after `find` has chosen, and a question for
@@ -333,7 +535,7 @@ def _print_section(
     placed: Counter[str] = Counter()
     for entry in listed:
         placed[entry.prefix] += 1
-        lines, question = _describe(f"{entry.prefix}{placed[entry.prefix]}", entry)
+        lines, question = _describe(f"{entry.prefix}{placed[entry.prefix]}", entry, ties)
         for line in lines:
             print(line, file=out)
         questions.append(question)
@@ -347,12 +549,12 @@ def _print_section(
     return questions
 
 
-def _describe(tag: str, entry: Entry) -> tuple[list[str], Question]:
+def _describe(tag: str, entry: Entry, ties: Mapping[str, str]) -> tuple[list[str], Question]:
     """The lines of the plan for one entry and the question about it."""
     match entry:
         case Candidate():
             keyed = _hint_keys(entry.hints)
-            return _candidate_lines(tag, entry, keyed), Question(
+            return _candidate_lines(tag, entry, keyed, ties), Question(
                 tag,
                 entry.identities,
                 _subject(entry.identities),
@@ -361,7 +563,7 @@ def _describe(tag: str, entry: Entry) -> tuple[list[str], Question]:
         case Unproposed():
             count = len(entry.identities)
             subject = f"{entry.label}, {count} identit{'y' if count == 1 else 'ies'}"
-            return _unproposed_lines(tag, entry), Question(
+            return _unproposed_lines(tag, entry, ties), Question(
                 tag, entry.identities, subject, {"y": entry.label}
             )
         case SharedIdentity():
@@ -409,8 +611,19 @@ def _detail(standing: Standing) -> str:
     return detail
 
 
+def _tie_note(identities: Sequence[str], ties: Mapping[str, str]) -> list[str]:
+    """The line that says which of `identities` are written with a tie, and to which card
+    identity; none where there is none."""
+    found = [_tie_text(i, ties[i]) for i in identities if i in ties]
+    return [f"     ties: {', '.join(found)}"] if found else []
+
+
+def _tie_text(identity: str, card_identity: str) -> str:
+    return f"{shown(identity)} to {shown(card_identity)}"
+
+
 def _candidate_lines(
-    tag: str, candidate: Candidate, keyed: Sequence[tuple[str, Hint]]
+    tag: str, candidate: Candidate, keyed: Sequence[tuple[str, Hint]], ties: Mapping[str, str]
 ) -> list[str]:
     """The lines of the plan for one candidate: its identities with the sources that recorded
     them, its standing, and the names the messengers hold for it, each under its key with its
@@ -426,6 +639,7 @@ def _candidate_lines(
     else:
         number = None
     lines = [f" {tag}  {who}{f' ({number})' if number else ''}", _detail(candidate.standing)]
+    lines += _tie_note(candidate.identities, ties)
     lines += [
         f"     {key}) {hint.text}  {', '.join(hint.sources)}: {hint.author.value}"
         for key, hint in keyed
@@ -444,7 +658,7 @@ def _candidate_lines(
     return lines
 
 
-def _unproposed_lines(tag: str, person: Unproposed) -> list[str]:
+def _unproposed_lines(tag: str, person: Unproposed, ties: Mapping[str, str]) -> list[str]:
     """The line of a person on a card who was not proposed, with the reason."""
     standing = person.standing
     fields = [
@@ -454,7 +668,7 @@ def _unproposed_lines(tag: str, person: Unproposed) -> list[str]:
         ",".join(standing.channels),
         person.reason,
     ]
-    return [f" {tag}  " + "  ".join(fields)]
+    return [f" {tag}  " + "  ".join(fields), *_tie_note(person.identities, ties)]
 
 
 def _shared_lines(tag: str, shared: SharedIdentity, offers: Mapping[str, str]) -> list[str]:
@@ -473,9 +687,14 @@ def _shared_lines(tag: str, shared: SharedIdentity, offers: Mapping[str, str]) -
 
 
 def _plan_lines(
-    chosen: Sequence[Ranked], proposals: Sequence[Ranked], top: int, labeled: Sequence[Ranked]
+    chosen: Sequence[Ranked],
+    proposals: Sequence[Ranked],
+    top: int,
+    labeled: Sequence[Ranked],
+    tie_plan: TiePlan | None = None,
 ) -> list[str]:
     lines = []
+    carried = {} if tie_plan is None else {line.key: line for line in tie_plan.carried}
     for position, entry in enumerate(chosen, start=1):
         fields = [
             str(position),
@@ -493,6 +712,12 @@ def _plan_lines(
             fields.append(f"whatsapp: {', '.join(derived)}")
         if entry.chat_ids:
             fields.append(f"chat IDs: {', '.join(shown(i) for i in entry.chat_ids)}")
+        if tie_plan is not None:
+            texts = [_tie_text(i, tie_plan.fresh[i]) for i in entry.chat_ids if i in tie_plan.fresh]
+            if (line := carried.get(entry.person.matching)) is not None:
+                texts += [_tie_text(t.identity, t.card_identity) for t in line.ties]
+            if texts:
+                fields.append(f"ties: {', '.join(texts)}")
         lines.append("\t".join(fields))
     if len(proposals) > len(chosen):
         lines.append(

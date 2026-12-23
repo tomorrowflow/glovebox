@@ -19,7 +19,7 @@ input stream, never through a line editor with a history).
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TextIO
+from typing import NamedTuple, TextIO
 
 from glovebox.formats import LABEL_RULE, is_label
 from glovebox.labels import normalized_label
@@ -46,23 +46,30 @@ class Question:
     offers: Mapping[str, str] = field(default_factory=dict)
 
 
+class Asked(NamedTuple):
+    # What was typed, each label with the identities of its line.
+    labels: list[tuple[str, tuple[str, ...]]]
+    stopped: bool  # `q`, or the end of the input: the caller asks nothing more
+
+
 def ask(
     questions: Sequence[Question],
     named_elsewhere: Callable[[str], int],
     out: TextIO,
     stdin: TextIO,
-) -> list[tuple[str, tuple[str, ...]]]:
-    """The labels the operator typed, each with the identities of its line, in the order of the
-    lines. `named_elsewhere(label)` is how many other contacts already have the label (in the
-    gate, or in the bulk answer), and the labels typed here are counted on top of it. Asking
-    stops at `q` or where the input ends."""
+) -> Asked:
+    """What the operator typed: the labels, each with the identities of its line, in the order of
+    the lines, and whether asking stopped, at `q` or where the input ends, so that the caller asks
+    no other question after it. `named_elsewhere(label)` is how many other contacts already have
+    the label (in the gate, or in the bulk answer), and the labels typed here are counted on top
+    of it."""
     chosen: list[tuple[str, tuple[str, ...]]] = []
     for question in questions:
         label = _answer(question, out, stdin)
         if label is Reply.SKIP:
             continue
         if label is Reply.STOP:
-            break
+            return Asked(chosen, stopped=True)
         others = named_elsewhere(label) + sum(1 for typed, _ in chosen if typed == label)
         chosen.append((label, question.identities))
         count = len(question.identities)
@@ -70,7 +77,7 @@ def ask(
         if others:
             noun = "contact" if others == 1 else "contacts"
             print(f"  note: also the label of {others} other {noun}", file=out)
-    return chosen
+    return Asked(chosen, stopped=False)
 
 
 def _answer(question: Question, out: TextIO, stdin: TextIO) -> Reply | str:

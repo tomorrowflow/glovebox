@@ -8,14 +8,30 @@ answer the book and the labels are read again and the plan is computed again; if
 the one that was shown nothing is written. The gate's write is one transaction that checks the
 label each line expects (`Access.apply_reconciliation`), and nothing is written outside it, a
 time included: a read the operator did not confirm leaves no trace.
+
+A confirmed `new card` line makes a card (GLB-3.07, `contacts/newcards.py`): **Contacts first,
+then the gate**. The cards are made and read back before the gate is written, and the gate write
+carries the changes that follow them (the labels the gate wrote for that number or address take
+the origin Contacts) with everything else the operator confirmed. If cards could not all be made
+nothing is written to the gate at all: the cards that were made are marked and have no label
+there, which the next run lists as `added by Glovebox, no label`, and the people with no card yet
+come back as `new card` lines.
 """
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TextIO
 
 from glovebox.access import Access, AccessError, LabelChange, Reconciled
-from glovebox.contacts.book import LiveBook
+from glovebox.contacts.book import BookRead, LiveBook
+from glovebox.contacts.newcards import (
+    NO_WRITER,
+    Added,
+    CardMaker,
+    Wish,
+    add_or_report,
+    gate_write_after_cards,
+)
 from glovebox.contacts.plan import Line, Plan, line_text, lines_of, plan_reconciliation
 from glovebox.label_import import shown
 from glovebox.suggest.numbers import country_code
@@ -23,7 +39,7 @@ from glovebox.suggest.numbers import country_code
 STALE = "the address book or the labels changed while the plan was open: run again"
 NOTHING_TO_CHANGE = "nothing to change"
 NOTHING_CONFIRMED = "nothing confirmed, nothing written"
-NO_NEW_CARDS_YET = "a card is not added to Contacts yet: nothing was added"
+NO_CARD_MADE = "no card was made: each person is on a card now: run again"
 
 
 def reconcile(
@@ -35,9 +51,12 @@ def reconcile(
     fewer_cards: bool,
     out: TextIO,
     stdin: TextIO,
+    cards: CardMaker | None = None,
 ) -> int:
     """Run the reconciliation; the exit status (1 when the operator was asked and confirmed
-    nothing). A refused read or a stale plan is an error."""
+    nothing, and when cards that were confirmed could not all be made). A refused read or a stale
+    plan is an error. `cards` makes the cards of the confirmed `new card` lines: with none, such a
+    line is offered, and a `y` says that no card can be added."""
     code = country_code(region) if region is not None else None
     shown = _plan(access, book, region, code, fewer_cards)
     terminal = stdin.isatty() and out.isatty()
@@ -48,34 +67,57 @@ def reconcile(
     if shown.empty:
         print(NOTHING_TO_CHANGE, file=out)
         return 0
-    asker = _Asker(out, stdin)
-    changes = _confirmed(shown, asker)
-    if asker.cards_wanted:
-        print(NO_NEW_CARDS_YET, file=out)
-    if not changes:
-        if not asker.cards_wanted:
-            print(NOTHING_CONFIRMED, file=out)
+    changes, wanted = _confirmed(shown, _Asker(out, stdin))
+    if wanted and cards is None:
+        print(NO_WRITER, file=out)
+        wanted = []
+        if not changes:
+            return 1
+    if not changes and not wanted:
+        print(NOTHING_CONFIRMED, file=out)
         return 1
     if _plan(access, book, region, code, fewer_cards) != shown:
         raise AccessError(STALE)
-    access.apply_reconciliation(changes, [], _reconciled(shown, now))
+    made = Added((), 0)
+    if wanted and cards is not None:
+        # The wishes: one number or address each, the label, nothing else.
+        wishes = [Wish.of(line.label, line.identities) for line in wanted]
+        day = now.astimezone(UTC).date()
+        if (result := add_or_report(cards, wishes, day=day, country_code=code, out=out)) is None:
+            return 1
+        made = result
+        # A person who got no card because one is there now keeps the lines for the next run.
+        changes += [change for line in made.made_of(wanted) for change in line.changes]
+        if not changes and not made.count:
+            print(NO_CARD_MADE, file=out)
+            return 1
+    with gate_write_after_cards(made.count, out):
+        access.apply_reconciliation(changes, [], _reconciled(shown, now, made.count))
     print(f"wrote {len(changes)} label changes", file=out)
     return 0
 
 
-def _reconciled(plan: Plan, now: datetime) -> Reconciled:
-    """What the gate keeps of this run. A read that held its removals back is not a baseline:
-    keeping what the last confirmed run saw stops a short read, once confirmed for something
-    else, from making the next one look whole."""
+def _reconciled(plan: Plan, now: datetime, made: int = 0) -> Reconciled:
+    """What the gate keeps of this run: the cards the book holds now, those just made included.
+    A read that held its removals back is not a baseline: keeping what the last confirmed run
+    saw stops a short read, once confirmed for something else, from making the next one look
+    whole."""
     if plan.withheld is None or plan.last is None:
-        return Reconciled(now, plan.containers, plan.cards_read)
+        return Reconciled(now, plan.containers, plan.cards_read + made)
     return Reconciled(now, plan.last.containers, plan.last.cards)
 
 
 def _plan(
     access: Access, book: LiveBook, region: str | None, code: str | None, fewer_cards: bool
 ) -> Plan:
-    read = book.read()
+    return plan_of(access, book.read(), region, code, fewer_cards)
+
+
+def plan_of(
+    access: Access, read: BookRead, region: str | None, code: str | None, fewer_cards: bool
+) -> Plan:
+    """The plan for one read of the book and the labels, ties and last reconciliation the gate
+    holds now. Nothing is written: `label suggest --contacts` prints its counts first."""
     stored = {
         identity: (label, origin) for identity, label, origin in access.contact_label_origins()
     }
@@ -96,7 +138,6 @@ class _Asker:
     def __init__(self, out: TextIO, stdin: TextIO) -> None:
         self._out = out
         self._stdin = stdin
-        self.cards_wanted = False
 
     def yes(self, question: str) -> bool:
         return self.reply(question).strip().lower() == "y"
@@ -117,9 +158,11 @@ class _Asker:
         return [line for line in lines if self.yes(f"{line_text(line)}? [y/N]")]
 
 
-def _confirmed(plan: Plan, asker: _Asker) -> list[LabelChange]:
-    """Ask the questions after the whole plan and return what the answers change in the gate."""
+def _confirmed(plan: Plan, asker: _Asker) -> tuple[list[LabelChange], list[Line]]:
+    """Ask the questions after the whole plan: what the answers change in the gate at once, and
+    the `new card` lines confirmed, whose changes wait until their cards are made."""
     changes: list[LabelChange] = []
+    wanted: list[Line] = []
     if plan.bulk or plan.follows:
         parts = [
             f"{len(plan.new)} new" if plan.new else "",
@@ -146,12 +189,11 @@ def _confirmed(plan: Plan, asker: _Asker) -> list[LabelChange]:
         changes += [change for line in removed for change in line.changes]
     if plan.new_cards:
         count = len(plan.new_cards)
-        added = asker.section(
+        wanted = asker.section(
             f'add {count} card{"s" if count > 1 else ""} to "Glovebox" in {shown(plan.container)}?',
             plan.new_cards,
         )
-        asker.cards_wanted = bool(added)
     for line in plan.marked:
         if asker.yes(f"{line_text(line)}? [y/N]"):
             changes += line.changes
-    return changes
+    return changes, wanted
