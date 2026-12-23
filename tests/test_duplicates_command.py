@@ -7,7 +7,9 @@ and no name leaves the terminal. Every name, address and number is fictional.
 
 import io
 import json
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -19,7 +21,7 @@ from glovebox.contacts.duplicates_command import (
     NOTHING_TO_CHANGE,
     STALE,
 )
-from glovebox.contacts.framework_api import StoredCard
+from glovebox.contacts.framework_api import GroupRecord, StoredCard
 from tests.fake_framework import ERROR_TEXT, FakeContainer, FakeFramework, FakeGroup, factory_of
 from tests.hostile import CORPUS, corpus_fragments
 from tests.reconcile_world import (
@@ -60,6 +62,10 @@ class Scene:
         self.cloud = FakeContainer(CLOUD, "carddav", is_default=True, cards=[person("Gina")])
         self.framework = FakeFramework(self.mine, self.cloud)
         self.config = tmp_path / "sidecar.json"
+        # The lock that lets one run at a time change the groups: private to the test, so that
+        # runs of other tests on the same container identifier never meet it.
+        self.locks = tmp_path / "locks"
+        self.locks.mkdir()
         self.write_config(container=MINE, test=test)
 
     def write_config(
@@ -79,12 +85,15 @@ class Scene:
         framework: FakeFramework | None = None,
     ) -> Result:
         stdin = Terminal(typed) if terminal else io.StringIO(typed)
-        return self.world.cli(
+        return self.cli(
             ["contacts", "duplicates", "--config", str(self.config), *args],
             stdin=stdin,
             out=Terminal() if terminal else io.StringIO(),
             framework=factory_of(framework or self.framework),
         )
+
+    def cli(self, argv: list[str], **streams: Any) -> Result:
+        return self.world.cli(argv, environment={"TMPDIR": str(self.locks)}, **streams)
 
     def names(self, container: FakeContainer | None = None) -> list[str]:
         return (container or self.mine).group_names()
@@ -164,7 +173,7 @@ def test_unless_both_streams_are_a_terminal_a_y_writes_and_removes_nothing(
 ) -> None:
     scene.mine.named.append(FakeGroup("old", "Glovebox: duplicates 4", []))
 
-    result = scene.world.cli(
+    result = scene.cli(
         ["contacts", "duplicates", "--config", str(scene.config), *flags],
         stdin=(Terminal if input_is_terminal else io.StringIO)("y\ny\ny\n"),
         out=Terminal() if output_is_terminal else io.StringIO(),
@@ -244,20 +253,20 @@ def test_nothing_to_change_asks_nothing(tmp_path: Path) -> None:
     assert scene.framework.write_calls() == []
 
 
-@pytest.mark.parametrize(
-    ("call", "number"),
-    [("add_group", 1), ("add_group", 2), ("remove_group", 1), ("remove_group", 2)],
-)
-def test_a_run_interrupted_in_a_write_is_repaired_by_the_next(
-    scene: Scene, call: str, number: int
+@pytest.mark.parametrize("number", [1, 2])
+def test_a_group_that_could_not_be_made_does_not_stop_the_others_and_a_rerun_makes_it(
+    scene: Scene, number: int
 ) -> None:
-    scene.run(typed="y\n")
-    scene.framework.fail_next(call, number)
+    scene.framework.fail_next("add_group", number)
 
     broken = scene.run(typed="y\n")
 
     assert broken.status == 1 and broken.err == f"glovebox: {Refusal.GROUP_WRITE.value}\n"
-    assert ERROR_TEXT not in broken.err + broken.out
+    assert broken.out.endswith(
+        "removed 0 groups, created 1 group\n"
+        "0 groups could not be removed and stays, 1 group not made\n"
+    )
+    assert ERROR_TEXT not in broken.err + broken.out and len(scene.names()) == 1
     scene.framework.stop_failing()
 
     repaired = scene.run(typed="y\n")
@@ -268,13 +277,108 @@ def test_a_run_interrupted_in_a_write_is_repaired_by_the_next(
     assert len(scene.mine.cards) == 4
 
 
+def test_a_deletion_that_fails_once_is_asked_again_after_the_group_is_emptied(
+    scene: Scene,
+) -> None:
+    scene.run(typed="y\n")
+    scene.framework.fail_next("remove_group", 1)
+
+    result = scene.run(typed="y\n")
+
+    assert result.status == 0 and result.err == ""
+    assert scene.framework.write_calls()[2:5] == [
+        f"remove_group:{MINE}",
+        f"empty_group:{MINE}",
+        f"remove_group:{MINE}",
+    ]
+    assert scene.names() == ["Glovebox: duplicates 1", "Glovebox: duplicates 2"]
+    assert len(scene.mine.cards) == 4
+
+
+def test_a_group_that_will_not_go_is_kept_its_name_is_not_made_twice_and_the_rest_is_done(
+    scene: Scene,
+) -> None:
+    """The refusal of the framework that the operator met (run A6, error 134092), when even
+    emptying the group does not help: the other groups are removed, no card is touched, the run
+    says what stays and the error number, and does not promise that a rerun repairs it."""
+    scene.run(typed="y\n")
+    scene.mine.merge(scene.mine.ids[0], scene.mine.ids[1], MERGED)
+    scene.framework.fails = {"empty_group"}
+
+    broken = scene.run(typed="y\n")
+
+    assert broken.status == 1 and broken.err == f"glovebox: {Refusal.GROUP_WRITE.value}\n"
+    assert "repair" not in broken.err and "next run" not in broken.err
+    assert broken.out.endswith(
+        "removed 1 group, created 0 groups\n"
+        "1 group could not be removed and stays, 1 group not made, framework error codes 134092\n"
+    )
+    # The group of the merged cards stays as it was, the other was removed, nothing was made
+    # under the name that the kept group holds, and the cards are the three that were left.
+    assert scene.names() == ["Glovebox: duplicates 1"]
+    assert len(scene.mine.cards) == 3
+    scene.framework.fails = set()
+
+    repaired = scene.run(typed="y\n")
+
+    assert repaired.status == 0 and scene.names() == ["Glovebox: duplicates 1"]
+    assert scene.members("Glovebox: duplicates 1") == sorted(scene.mine.ids[:2])
+
+
+def test_a_rerun_after_a_manual_merge_leaves_one_group_and_every_card_and_unrelated_group(
+    scene: Scene,
+) -> None:
+    """Run A6 of the operator: two groups, one pair merged in Contacts, the rerun."""
+    scene.run(typed="y\n")
+    scene.mine.merge(scene.mine.ids[0], scene.mine.ids[1], MERGED)
+    scene.mine.named += [
+        FakeGroup("family", "Family", list(scene.mine.ids)),
+        FakeGroup("glovebox", "Glovebox", [scene.mine.ids[0]]),
+    ]
+    cards = list(scene.mine.ids)
+
+    result = scene.run(typed="y\n")
+
+    assert result.status == 0 and result.err == ""
+    assert result.out.endswith("removed 2 groups, created 1 group\n")
+    assert scene.names() == ["Family", "Glovebox", "Glovebox: duplicates 1"]
+    assert scene.members("Glovebox: duplicates 1") == sorted(scene.mine.ids[:2])
+    assert scene.members("Family") == sorted(cards) and scene.members("Glovebox") == [cards[0]]
+    assert list(scene.mine.ids) == cards and len(scene.mine.cards) == 3
+    # Only the group the framework refused was emptied first.
+    assert [call.split(":")[0] for call in scene.framework.write_calls()[2:]] == [
+        "remove_group",
+        "empty_group",
+        "remove_group",
+        "remove_group",
+        "add_group",
+    ]
+
+
+def test_the_cleanup_after_a_manual_merge_removes_both_groups_and_nothing_else(
+    scene: Scene,
+) -> None:
+    """Run A7 of the operator: the cleanup after the merge leaves none, and the cards stay."""
+    scene.run(typed="y\n")
+    scene.mine.merge(scene.mine.ids[0], scene.mine.ids[1], MERGED)
+    scene.mine.named.append(FakeGroup("family", "Family", list(scene.mine.ids)))
+    cards = list(scene.mine.ids)
+
+    result = scene.run("--cleanup", typed="y\n")
+
+    assert result.status == 0 and result.out.endswith("removed 2 groups, created 0 groups\n")
+    assert scene.names() == ["Family"] and scene.members("Family") == sorted(cards)
+    assert list(scene.mine.ids) == cards and len(scene.mine.cards) == 3
+    assert "add_group" not in " ".join(scene.framework.write_calls()[2:])
+
+
 def test_an_interrupt_at_the_question_writes_nothing_and_the_next_run_shows_the_same_plan(
     scene: Scene,
 ) -> None:
     before = scene.run(typed="n\n").out
 
     with pytest.raises(KeyboardInterrupt):
-        scene.world.cli(
+        scene.cli(
             ["contacts", "duplicates", "--config", str(scene.config)],
             stdin=Interrupted(),
             out=Terminal(),
@@ -391,6 +495,114 @@ def test_a_plan_that_changed_while_it_was_open_writes_nothing(scene: Scene) -> N
 
     assert result.status == 1 and result.err == f"glovebox: {STALE}\n"
     assert moving.write_calls() == [] and scene.names() == ["Glovebox: duplicates 4"]
+
+
+class Overlap:
+    """A second run that starts while the first is in the middle of a call, as a second terminal
+    would: `other` runs once, right after the `nth` call of `call` of the first run."""
+
+    def __init__(self, scene: Scene, call: str, nth: int, *other_args: str) -> None:
+        self.second: Result | None = None
+        self.writes_of_the_second: list[str] = []
+        overlap = self
+
+        class Interleaved(FakeFramework):
+            def _after(self, name: str) -> None:
+                made = sum(1 for each in self.calls if each.startswith(f"{name}:"))
+                if name == call and made == nth and overlap.second is None:
+                    before = len(self.write_calls())
+                    overlap.second = scene.run(*other_args, typed="y\n", framework=self)
+                    overlap.writes_of_the_second = self.write_calls()[before:]
+
+            def stored_cards(self, container: str) -> list[StoredCard]:
+                found = list(super().stored_cards(container))
+                self._after("stored_cards")
+                return found
+
+            def groups(self, container: str) -> list[GroupRecord]:
+                found = list(super().groups(container))
+                self._after("groups")
+                return found
+
+            def add_group(self, container: str, name: str, members: Sequence[str]) -> None:
+                super().add_group(container, name, members)
+                self._after("add_group")
+
+            def remove_group(self, container: str, group: str) -> None:
+                super().remove_group(container, group)
+                self._after("remove_group")
+
+        self.framework = Interleaved(scene.mine, scene.cloud)
+
+
+def test_a_second_confirmation_that_arrives_while_the_first_writes_is_refused_and_writes_nothing(
+    scene: Scene,
+) -> None:
+    overlap = Overlap(scene, "add_group", 1)
+
+    first = scene.run(typed="y\n", framework=overlap.framework)
+
+    second = overlap.second
+    assert second is not None and second.status == 1
+    assert second.err == f"glovebox: {Refusal.GROUPS_BUSY.value}\n"
+    assert overlap.writes_of_the_second == []
+    assert first.status == 0 and first.out.endswith("removed 0 groups, created 2 groups\n")
+    assert scene.names() == ["Glovebox: duplicates 1", "Glovebox: duplicates 2"]
+
+
+def test_a_second_confirmation_that_arrives_during_the_first_ones_check_is_refused(
+    scene: Scene,
+) -> None:
+    """Both runs have confirmed. The first has the lock when it checks its plan again, so the
+    second cannot also pass its check before either writes."""
+    overlap = Overlap(scene, "stored_cards", 2)
+
+    first = scene.run(typed="y\n", framework=overlap.framework)
+
+    second = overlap.second
+    assert second is not None and second.err == f"glovebox: {Refusal.GROUPS_BUSY.value}\n"
+    assert overlap.writes_of_the_second == []
+    assert first.status == 0
+    assert scene.names() == ["Glovebox: duplicates 1", "Glovebox: duplicates 2"]
+
+
+def test_a_run_that_confirms_after_another_has_written_finds_its_plan_stale(
+    scene: Scene,
+) -> None:
+    """The second run starts and finishes while the first waits at its question: the first one's
+    check, under the lock, sees groups that its plan did not, and writes nothing."""
+    overlap = Overlap(scene, "groups", 1)  # the end of the first run's first read
+
+    first = scene.run(typed="y\n", framework=overlap.framework)
+
+    second = overlap.second
+    assert second is not None and second.status == 0
+    assert first.status == 1 and first.err == f"glovebox: {STALE}\n"
+    assert scene.names() == ["Glovebox: duplicates 1", "Glovebox: duplicates 2"]
+    assert len(overlap.framework.write_calls()) == 2  # the second run's, and none of the first's
+    # The lock is free again: the next run works.
+    assert scene.run(typed="y\n").status == 0
+
+
+def test_two_cleanups_that_overlap_do_not_both_write(scene: Scene) -> None:
+    scene.run(typed="y\n")
+    overlap = Overlap(scene, "remove_group", 1, "--cleanup")
+
+    first = scene.run("--cleanup", typed="y\n", framework=overlap.framework)
+
+    second = overlap.second
+    assert second is not None and second.err == f"glovebox: {Refusal.GROUPS_BUSY.value}\n"
+    assert overlap.writes_of_the_second == []
+    assert first.status == 0 and scene.names() == []
+
+
+def test_a_lock_that_cannot_be_made_writes_nothing(scene: Scene) -> None:
+    scene.locks = scene.locks / "not-a-directory"
+
+    result = scene.run(typed="y\n")
+
+    assert (result.status, result.err) == (1, f"glovebox: {Refusal.GROUPS_LOCK.value}\n")
+    assert scene.framework.write_calls() == [] and scene.names() == []
 
 
 def test_a_card_of_another_container_joins_a_set_and_is_never_grouped(tmp_path: Path) -> None:
@@ -574,7 +786,7 @@ def test_a_read_that_stops_with_an_error_proposes_and_writes_nothing(scene: Scen
 
 
 def test_without_the_contacts_extra_the_command_says_so_in_one_line(scene: Scene) -> None:
-    result = scene.world.cli(
+    result = scene.cli(
         ["contacts", "duplicates", "--config", str(scene.config)],
         framework=factory_of(None),
     )
@@ -584,7 +796,7 @@ def test_without_the_contacts_extra_the_command_says_so_in_one_line(scene: Scene
 
 def test_the_config_is_required(scene: Scene) -> None:
     with pytest.raises(SystemExit):
-        scene.world.cli(["contacts", "duplicates"], framework=factory_of(scene.framework))
+        scene.cli(["contacts", "duplicates"], framework=factory_of(scene.framework))
 
 
 def test_the_default_container_of_a_production_pin_is_written_to_by_name_only(

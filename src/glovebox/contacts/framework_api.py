@@ -1,11 +1,13 @@
 """What the commands ask of Apple's Contacts framework (GLB-3.05, GLB-3.08), and nothing more.
 
 `Framework` is the adapter's whole interface. Most of it reads (GLB-3.05). Its only writes are the
-two that `glovebox contacts duplicates` needs (GLB-3.08; the GLB-3.01 probe, a script with an
+three that `glovebox contacts duplicates` needs (GLB-3.08; the GLB-3.01 probe, a script with an
 interface of its own, wrote groups to a test container before): add a group of the reserved name
-`Glovebox: duplicates N` with members, and delete a group of that name. There is no method that
-changes or deletes a card, merges or links, and none that deletes any other group or a container;
-the add-a-card write is a later ticket's. `contacts/framework.py` is the PyObjC implementation,
+`Glovebox: duplicates N` with members, delete a group of that name, and take the cards out of
+one (the step before a deletion that the framework refused). There is no method that changes or
+deletes a card, merges or links, and none that deletes any other group or a container; the card
+writer of new cards is GLB-3.07's own interface (`writer_api.py`). `contacts/framework.py` is the
+PyObjC implementation,
 the one file that imports the framework; everything that decides anything (the permission states,
 the pin, the guard, whether a read is whole, which groups are the sidecar's) is in
 `contacts/live.py` and `contacts/group_book.py`, over this protocol, where a fake proves it.
@@ -44,7 +46,13 @@ class NotInstalled(Exception):
 
 class FrameworkFailed(Exception):
     """A call of the framework failed. The message is never the framework's: the reader turns
-    this into one fixed line and drops what it had read."""
+    this into one fixed line and drops what it had read. `code` is the number of the framework's
+    error when a save was refused (a number says nothing of a card, and is what the operator
+    reports); None where there was none."""
+
+    def __init__(self, message: str = "", *, code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -108,4 +116,12 @@ class Framework(Protocol):
         """One save request: delete the group with the identifier `group`, looked up in
         `container` (an empty one is refused), if its name is a reserved one. The cards that were
         in it stay. Raises `FrameworkFailed` otherwise."""
+        ...
+
+    def empty_group(self, container: str, group: str) -> None:
+        """One save request: take every card out of the group with the identifier `group`, looked
+        up in `container` (an empty one is refused), if its name is a reserved one. No card is
+        changed or deleted, and the group stays. It is the step before a deletion that the
+        framework refused (GLB-3.08: Core Data error 134092 after the operator merged cards of a
+        group). Raises `FrameworkFailed` otherwise."""
         ...

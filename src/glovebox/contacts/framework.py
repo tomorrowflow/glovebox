@@ -11,9 +11,10 @@ starts). It holds no decision: it turns framework objects into the plain `Card` 
 It writes two things only (GLB-3.08), each in one save request made for one container: a group of
 a reserved name `Glovebox: duplicates N` with members, added to the container it names
 (`add_group`), and the deletion of a group of such a name (`remove_group`, which looks the group up
-in the container first and refuses any other name). It names no call that changes or deletes a
-card, merges or links, or deletes a container; `tests/test_contacts_framework.py` fails if this
-file does.
+in the container first and refuses any other name). A third request, `empty_group`, takes the
+cards out of such a group, so that a deletion the framework refused can be asked again; it
+changes no card. It names no call that changes or deletes a card, merges or links, or deletes a
+container; `tests/test_contacts_framework.py` fails if this file does.
 
 Every fetch names its keys, and the framework refuses access to a key that was not fetched, so
 what is read is bound by construction: the given, family and organization names, the nickname, the
@@ -49,6 +50,14 @@ STATUS_WORDS = {0: "not_determined", 1: "restricted", 2: "denied", 3: "authorize
 CONTAINER_KINDS = {0: "unassigned", 1: "local", 2: "exchange", 3: "carddav"}
 
 UNREADABLE_CARD = "a field of the card could not be read"
+
+
+def _error_code(error: Any) -> int | None:
+    """The number of an `NSError`, and nothing else of it: its message can quote what was asked."""
+    try:
+        return int(error.code())
+    except Exception:
+        return None
 
 
 def _counted(contact: Any) -> None:
@@ -155,25 +164,46 @@ class PyObjCFramework:
         self._save(request)
 
     def remove_group(self, container: str, group: str) -> None:
-        if not container:
-            raise FrameworkFailed
-        for existing in self._groups(container):
-            if str(existing.identifier()) != group:
-                continue
-            if not RESERVED_GROUP.fullmatch(str(existing.name())):
-                raise FrameworkFailed
-            request = self._c.CNSaveRequest.alloc().init()
-            request.deleteGroup_(existing.mutableCopy())
-            self._save(request)
+        request = self._c.CNSaveRequest.alloc().init()
+        request.deleteGroup_(self._reserved_group(container, group).mutableCopy())
+        self._save(request)
+
+    def empty_group(self, container: str, group: str) -> None:
+        existing = self._reserved_group(container, group)
+        # Only the identifier of each card is fetched: a member is taken out by it alone.
+        members = self._enumerate(
+            self._c.CNContact.predicateForContactsInGroupWithIdentifier_(group),
+            [],
+            False,
+            lambda contact: contact,
+        )
+        if not members:
             return
-        raise FrameworkFailed
+        request = self._c.CNSaveRequest.alloc().init()
+        mutable = existing.mutableCopy()
+        for contact in members:
+            request.removeMember_fromGroup_(contact, mutable)
+        self._save(request)
 
     # -- helpers
 
-    def _save(self, request: Any) -> None:
-        ok, _ = self._store.executeSaveRequest_error_(request, None)
-        if not ok:
+    def _reserved_group(self, container: str, group: str) -> Any:
+        """The group with the identifier `group` of `container`, if its name is a reserved one:
+        the only groups a write of this adapter touches, and an empty container (the default's
+        meaning) is refused."""
+        if not container:
             raise FrameworkFailed
+        for existing in self._groups(container):
+            if str(existing.identifier()) == group:
+                if not RESERVED_GROUP.fullmatch(str(existing.name())):
+                    raise FrameworkFailed
+                return existing
+        raise FrameworkFailed
+
+    def _save(self, request: Any) -> None:
+        ok, error = self._store.executeSaveRequest_error_(request, None)
+        if not ok:
+            raise FrameworkFailed(code=_error_code(error))
 
     def _keys(self) -> list[Any]:
         c = self._c

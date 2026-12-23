@@ -373,7 +373,7 @@ def run(
         if args.command == "o365-login":
             return _o365_login(args, out, err)
         if args.command == "contacts" and args.action == "duplicates":
-            return _contacts_duplicates(args, out, stdin, framework)
+            return _contacts_duplicates(args, env, out, stdin, framework)
         if args.command == "contacts":
             # Opens no database: it reads Contacts and the config, and writes nothing.
             return check_contacts(
@@ -605,6 +605,7 @@ def _reconcile_contact_labels(
 
 def _contacts_duplicates(
     args: argparse.Namespace,
+    env: Mapping[str, str],
     out: TextIO,
     stdin: TextIO,
     framework: FrameworkFactory | None,
@@ -613,9 +614,10 @@ def _contacts_duplicates(
     test config over a live gate database is refused before that database is opened. As with
     `label import --contacts`, the sidecar names the gate's database itself (never `GLOVEBOX_DB`,
     so that a test config cannot fall to the service's). It is opened read-only, for the ties and
-    labels, and `--cleanup` opens none."""
+    labels, and `--cleanup` opens none. The lock that lets one run at a time change the groups of
+    a container is a file in the temporary directory (`TMPDIR`, as the system names it)."""
     config: ContactsConfig = load_contacts_config(args.config)
-    book = GroupBook(config, framework)
+    book = GroupBook(config, framework, Path(env["TMPDIR"]) if "TMPDIR" in env else None)
     if config.gate_db is None and not args.cleanup:
         raise AccessError("the config file needs `gate_db`, the path of the gate's database")
     return contacts_duplicates(

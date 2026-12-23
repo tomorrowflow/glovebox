@@ -90,15 +90,16 @@ class World:
         out: io.StringIO | None = None,
         framework: FrameworkFactory | None = None,
         writer: WriterFactory | None = None,
+        environment: dict[str, str] | None = None,
     ) -> Result:
         """Any command over the world's database. `book` replaces the live reader of Contacts,
-        `framework` the framework under the real one (GLB-3.05) and `writer` the writer of new
-        cards (GLB-3.07)."""
+        `framework` the framework under the real one (GLB-3.05), `writer` the writer of new
+        cards (GLB-3.07) and `environment` adds to the variables the command sees."""
         out = out or io.StringIO()
         err = io.StringIO()
         status = cli.run(
             argv,
-            clean_environment(self.db),
+            clean_environment(self.db, **(environment or {})),
             out,
             err,
             stdin or io.StringIO(),

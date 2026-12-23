@@ -6,11 +6,14 @@ removed, and there is no `--yes`. Anything but a `y` leaves Contacts as it is. A
 removes every group named `Glovebox: duplicates N` in the pinned container (the names are reserved:
 such a group is the sidecar's whoever made it) and then makes the groups of the sets it finds now,
 so that the state afterwards depends on the cards and the answers alone: a set the operator merged
-is gone with its group, a set not yet merged gets its group again, and a run that was interrupted
-is repaired by the next. `--cleanup` removes the groups and makes none. Removing a group removes no
-card, and nothing here changes, deletes, merges or links one. After the last answer the book is
-read again and the plan computed again; if it differs from the one shown, nothing is written. The
-gate's database is opened read-only, for the ties and the labels, and never written.
+is gone with its group, and a set not yet merged gets its group again. A group that cannot be
+removed or made does not stop the others: the counts and the framework's error numbers are
+printed, and no repair by a rerun is promised. `--cleanup` removes the groups and makes none.
+Removing a group removes no card, and nothing here changes, deletes, merges or links one. After the
+last answer the book is read again and the plan computed again, under the lock of the container
+(`GroupBook.exclusive`) that the writes are made under; if the plan differs from the one shown, or
+another run holds the lock, nothing is written. The gate's database is opened read-only, for the
+ties and the labels, and never written.
 """
 
 import sqlite3
@@ -18,6 +21,7 @@ from pathlib import Path
 from typing import TextIO
 
 from glovebox.access import AccessError
+from glovebox.contacts.book import BookRefused, Refusal
 from glovebox.contacts.duplicates import (
     DuplicateSet,
     DuplicatesPlan,
@@ -71,14 +75,26 @@ def duplicates(
         print(NOTHING_CONFIRMED, file=out)
         return 1
     removing, creating = chosen
-    if _plan(book, gate_db, code, cleanup) != first:
-        raise AccessError(STALE)
-    book.replace(removing, [each.group for each in creating])
+    # The check and the write are one step under the lock of the container: two runs that both
+    # confirmed cannot both pass the check before either has written. The one that comes second
+    # is refused, or, if it waited for the first, finds its plan stale.
+    with book.exclusive():
+        if _plan(book, gate_db, code, cleanup) != first:
+            raise AccessError(STALE)
+        done = book.replace(removing, [each.group for each in creating])
     print(
-        f"removed {_count(len(removing), 'group')}, created {_count(len(creating), 'group')}",
+        f"removed {_count(done.removed, 'group')}, created {_count(done.created, 'group')}",
         file=out,
     )
-    return 0
+    if done.complete:
+        return 0
+    codes = f", framework error codes {', '.join(map(str, done.codes))}" if done.codes else ""
+    print(
+        f"{_count(done.kept, 'group')} could not be removed and stays, "
+        f"{_count(done.unmade, 'group')} not made{codes}",
+        file=out,
+    )
+    raise BookRefused(Refusal.GROUP_WRITE)
 
 
 def _plan(book: GroupBook, gate_db: Path | None, code: str | None, cleanup: bool) -> DuplicatesPlan:

@@ -33,6 +33,12 @@ class FakeGroup:
     identifier: str
     name: str
     members: list[str] = field(default_factory=list)
+    # What the operator saw on the mini (GLB-3.08, operator run A6): a group in which cards were
+    # merged is not deleted while it holds cards; the save is refused with a Core Data error.
+    refuses_delete_while_full: bool = False
+
+
+REFUSED_CODE = 134092  # the number of that error; it says nothing of a card
 
 
 @dataclass
@@ -80,6 +86,7 @@ class FakeContainer:
             held = [member for member in group.members if member not in (first, second)]
             if len(held) < len(group.members):
                 held.append(merged)
+                group.refuses_delete_while_full = True
             group.members = held
         return merged
 
@@ -176,7 +183,20 @@ class FakeFramework:
         named = [g for each in found for g in each.named if g.identifier == group]
         if not (container and named and RESERVED_GROUP.fullmatch(named[0].name)):
             raise FrameworkFailed(ERROR_TEXT)
+        if named[0].refuses_delete_while_full and named[0].members:
+            raise FrameworkFailed(ERROR_TEXT, code=REFUSED_CODE)
         found[0].named.remove(named[0])
+
+    def empty_group(self, container: str, group: str) -> None:
+        """One save request that takes every card out of a group of a reserved name: no card is
+        changed, and the group stays."""
+        self.calls.append(f"empty_group:{container}")
+        self._fail_on_call("empty_group")
+        found = [each for each in self._containers if each.identifier == container]
+        named = [g for each in found for g in each.named if g.identifier == group]
+        if not (container and named and RESERVED_GROUP.fullmatch(named[0].name)):
+            raise FrameworkFailed(ERROR_TEXT)
+        named[0].members.clear()
 
     def read_calls(self) -> list[str]:
         """The calls that fetched the fields of cards."""
@@ -187,7 +207,11 @@ class FakeFramework:
         ]
 
     def write_calls(self) -> list[str]:
-        return [call for call in self.calls if call.startswith(("add_group", "remove_group"))]
+        return [
+            call
+            for call in self.calls
+            if call.startswith(("add_group", "remove_group", "empty_group"))
+        ]
 
     def _fail(self, call: str) -> None:
         if call in self.fails:
