@@ -3,7 +3,8 @@
 The adapter cannot run on the factory nodes, so two kinds of test stand for it. Structural ones
 read what the code can do: the interface has no call that saves, changes or deletes a card, the
 adapter's source names no such call and no key beyond the ones the spec allows, the framework is
-imported by the two backends only, and no module the gate loads reaches it. And a fake of the
+imported by the three backends only (the reader's, the probe's and the writer's of GLB-3.07), and
+no module the gate loads reaches it. And a fake of the
 framework's own module (`Contacts`, built from Apple's documentation: a contact refuses a property
 that was not fetched, an enumeration reports its error in the result tuple) runs the adapter's
 code: what it fetches, how it unifies, what it turns a contact into and how it fails. The real
@@ -115,14 +116,15 @@ def test_the_adapter_fetches_only_the_keys_the_spec_allows() -> None:
         assert never not in named
 
 
-def test_the_framework_is_imported_by_the_two_backends_only() -> None:
+def test_the_framework_is_imported_by_the_three_backends_only() -> None:
     importers = {
         path.name
         for path in SRC.rglob("*.py")
         if re.search(r"^\s*(import|from) (Contacts|objc|Foundation)\b", path.read_text(), re.M)
     }
 
-    assert importers == {"framework.py", "probe_framework.py"}
+    # The reader, the probe's and the writer of new cards (GLB-3.07): three files, each its own.
+    assert importers == {"framework.py", "probe_framework.py", "writer.py"}
 
 
 def test_the_adapter_loads_without_pyobjc_and_the_gate_never_reaches_it() -> None:

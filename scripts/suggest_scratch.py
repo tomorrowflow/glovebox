@@ -9,9 +9,11 @@ touches no Contacts and prints no name: only where the files are and the clock t
 
     .venv/bin/python scripts/suggest_scratch.py ~/Documents/glovebox-sidecar/scratch --container ID
 
-The cast, for you to add to the test container as cards: Bob Sample, +4915550101 (a WhatsApp chat
-under a LID joined to that number), and Cara Stone, +4915550102 (an iMessage chat). A third chat,
-under a LID nothing joins, is a person who is only an ID.
+The cast: Bob Sample, +4915550101 (a WhatsApp chat under a LID joined to that number), and Cara
+Stone, +4915550102 (an iMessage chat). A third chat, under a LID nothing joins, is a person who is
+only an ID. For the run of GLB-3.06 add Bob and Cara to the test container as cards; for the run
+of GLB-3.07 (`docs/environments.md`, "Adding cards to Contacts") leave them out, so that they are
+the two people to confirm on no card and the command makes their cards.
 
 It needs the `dev` extra too (`pip install -c constraints.txt -e ".[contacts,dev]"`): the stores are
 built by the test fixtures. The folder must not exist yet.

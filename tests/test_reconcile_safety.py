@@ -508,10 +508,13 @@ def test_label_remove_of_a_tied_identity_takes_its_tie_with_it(world: World) -> 
     assert world.access.contact_ties() == []
 
 
-def test_the_guide_has_a_section_for_the_new_workflow_that_says_it_is_read_only_so_far() -> None:
+def test_the_guide_has_a_section_for_the_new_workflow_that_says_what_it_writes_to_contacts() -> (
+    None
+):
     guide = (REPO / "docs" / "contact-labels.md").read_text()
 
     section = guide.split("## Contacts (new)", 1)[1].split("\n## ", 1)[0]
-    assert "read-only so far" in section.lower()
+    assert "reader has no call that writes" in section
+    assert "only** a confirmed new card" in section and "New cards in Contacts" in section
     assert "contacts check" in section
     assert "label import --contacts" in section and "--yes" in section

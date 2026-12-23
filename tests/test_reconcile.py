@@ -295,7 +295,7 @@ def test_a_tie_to_an_identity_on_no_card_whose_label_the_gate_wrote_stays_in_the
     assert HIDDEN_LID not in shown.out.split("kept as stored")[0]  # no card for a hidden ID
 
 
-def test_a_person_the_gate_labeled_on_no_card_is_offered_a_card_and_a_yes_adds_none_yet(
+def test_a_yes_to_a_new_card_with_no_config_to_name_the_container_adds_none_and_writes_nothing(
     world: World,
 ) -> None:
     world.label(CAROL, "Carol Placeholder")
@@ -306,8 +306,8 @@ def test_a_person_the_gate_labeled_on_no_card_is_offered_a_card_and_a_yes_adds_n
     assert 'new cards in "Glovebox" (1):' in shown.out
     assert f"c1  new card  Carol Placeholder  {CAROL}  on no card" in shown.out
     assert 'add 1 card to "Glovebox" in iCloud (CardDAV, default container)? [y/N/p]' in shown.out
-    assert "nothing confirmed" not in shown.out  # something was: the card, which is not built
-    assert "a card is not added to Contacts yet: nothing was added" in shown.out
+    assert "nothing confirmed" not in shown.out  # something was: the card, which cannot be made
+    assert "no card is added: --config names the container that cards are added to" in shown.out
     assert shown.status == 1 and world.labels() == {CAROL: ("Carol Placeholder", "gate")}
     assert world.access.last_reconciliation() is None
 

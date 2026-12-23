@@ -33,6 +33,14 @@ class FakeBook:
     def replace(self, *cards: Card) -> None:
         self._cards = list(cards)
 
+    def add(self, card: Card) -> None:
+        """A card that arrives in the book: what a save of the writer leaves in it (GLB-3.07)."""
+        self._cards.append(card)
+
+    def holds(self) -> tuple[Card, ...]:
+        """The cards now in the book, without counting a read."""
+        return tuple(self._cards)
+
     def before_read(self, number: int, change: Callable[[], None]) -> None:
         """Run `change` as the `number`th read starts: the book that moves under an open plan."""
         self._before_read[number] = change

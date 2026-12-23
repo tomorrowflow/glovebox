@@ -224,10 +224,6 @@ def group_token(name: str) -> str | None:
     return found[1] if found else None
 
 
-def marker_line(day: date) -> str:
-    return f"{MARKER_WORDS} {day.isoformat()}"
-
-
 def note_markers(note: str | None) -> int:
     """How many lines of a note are the marker. The rest of the note is never kept."""
     return sum(is_marker_line(line) for line in (note or "").splitlines())
