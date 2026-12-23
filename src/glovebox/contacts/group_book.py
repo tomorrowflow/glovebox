@@ -129,7 +129,9 @@ class GroupBook:
         are replaced, so that two runs that both confirmed cannot both pass the check before
         either writes. A run that finds it held writes nothing (`GROUPS_BUSY`). The lock is the
         operating system's (`flock` on a file in the temporary directory, named by a hash of the
-        pin): it is released when the run ends, by whatever way, and leaves nothing to clean."""
+        pin): it is released when this block ends, by whatever way. The empty lock file stays
+        (mode 0600) and holds nothing. It is per user and per `TMPDIR`: two runs that see
+        another temporary directory (another user, `sudo`) do not meet."""
         name = hashlib.sha256(self._config.container.encode()).hexdigest()[:16]
         try:
             descriptor = os.open(
@@ -162,17 +164,20 @@ class GroupBook:
             open_access(framework)
             pinned = pinned_container(framework.containers(), self._config).identifier
         except FrameworkFailed:
-            raise BookRefused(Refusal.ENUMERATION) from None
-        codes: list[int] = []
+            raise BookRefused(Refusal.GROUPS_UNREACHABLE) from None
+        codes: set[int] = set()
         kept: list[GroupRecord] = []
+        removed = created = unmade = 0
         for group in remove:
-            if RESERVED_GROUP.fullmatch(group.name):
-                failed = _removed(framework, pinned, group)
-                if failed is not None:
-                    kept.append(group)
-                    codes += [] if failed.code is None else [failed.code]
+            if not RESERVED_GROUP.fullmatch(group.name):
+                continue
+            failure = _removal_failure(framework, pinned, group)
+            if failure is None:
+                removed += 1
+            else:
+                kept.append(group)
+                codes.update(_numbers(failure))
         taken = {group.name for group in kept}
-        created = unmade = 0
         for new in create:
             if new.name in taken:
                 unmade += 1
@@ -181,17 +186,23 @@ class GroupBook:
                 framework.add_group(pinned, new.name, new.members)
             except FrameworkFailed as failed:
                 unmade += 1
-                codes += [] if failed.code is None else [failed.code]
+                codes.update(_numbers(failed))
             else:
                 created += 1
-        removed = sum(1 for group in remove if RESERVED_GROUP.fullmatch(group.name)) - len(kept)
-        return Replaced(removed, created, len(kept), unmade, tuple(sorted(set(codes))))
+        return Replaced(removed, created, len(kept), unmade, tuple(sorted(codes)))
 
 
-def _removed(framework: Framework, container: str, group: GroupRecord) -> FrameworkFailed | None:
+def _numbers(failure: FrameworkFailed) -> list[int]:
+    return [] if failure.code is None else [failure.code]
+
+
+def _removal_failure(
+    framework: Framework, container: str, group: GroupRecord
+) -> FrameworkFailed | None:
     """None once the group is gone, else why it is not (the refusal of the framework that carries
     a number: the first one, if the later steps have none). A deletion the framework refuses is
-    asked again after the group is emptied."""
+    asked again after the group is emptied; if the deletion then fails again, the group stays
+    empty."""
     try:
         framework.remove_group(container, group.identifier)
         return None

@@ -7,10 +7,10 @@ interface of its own, wrote groups to a test container before): add a group of t
 one (the step before a deletion that the framework refused). There is no method that changes or
 deletes a card, merges or links, and none that deletes any other group or a container; the card
 writer of new cards is GLB-3.07's own interface (`writer_api.py`). `contacts/framework.py` is the
-PyObjC implementation,
-the one file that imports the framework; everything that decides anything (the permission states,
-the pin, the guard, whether a read is whole, which groups are the sidecar's) is in
-`contacts/live.py` and `contacts/group_book.py`, over this protocol, where a fake proves it.
+PyObjC implementation, the one file that imports the framework; everything that decides anything
+(the permission states, the pin, the guard, whether a read is whole, which groups are the
+sidecar's) is in `contacts/live.py` and `contacts/group_book.py`, over this protocol, where a fake
+proves it.
 """
 
 import re

@@ -7,6 +7,7 @@ and no name leaves the terminal. Every name, address and number is fictional.
 
 import io
 import json
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -262,10 +263,7 @@ def test_a_group_that_could_not_be_made_does_not_stop_the_others_and_a_rerun_mak
     broken = scene.run(typed="y\n")
 
     assert broken.status == 1 and broken.err == f"glovebox: {Refusal.GROUP_WRITE.value}\n"
-    assert broken.out.endswith(
-        "removed 0 groups, created 1 group\n"
-        "0 groups could not be removed and stays, 1 group not made\n"
-    )
+    assert broken.out.endswith("removed 0 groups, created 1 group\n1 group not made\n")
     assert ERROR_TEXT not in broken.err + broken.out and len(scene.names()) == 1
     scene.framework.stop_failing()
 
@@ -311,7 +309,8 @@ def test_a_group_that_will_not_go_is_kept_its_name_is_not_made_twice_and_the_res
     assert "repair" not in broken.err and "next run" not in broken.err
     assert broken.out.endswith(
         "removed 1 group, created 0 groups\n"
-        "1 group could not be removed and stays, 1 group not made, framework error codes 134092\n"
+        "1 group could not be removed (kept as it is), 1 group not made, "
+        "framework error codes 134092\n"
     )
     # The group of the merged cards stays as it was, the other was removed, nothing was made
     # under the name that the kept group holds, and the cards are the three that were left.
@@ -323,6 +322,67 @@ def test_a_group_that_will_not_go_is_kept_its_name_is_not_made_twice_and_the_res
 
     assert repaired.status == 0 and scene.names() == ["Glovebox: duplicates 1"]
     assert scene.members("Glovebox: duplicates 1") == sorted(scene.mine.ids[:2])
+
+
+def test_a_group_emptied_whose_deletion_then_fails_stays_empty_and_is_said_to_stay(
+    scene: Scene,
+) -> None:
+    scene.run(typed="y\n")
+    scene.mine.merge(scene.mine.ids[0], scene.mine.ids[1], MERGED)
+    # The deletion of the merged group is refused (the fake's own refusal), the group is emptied,
+    # and the deletion that is asked again fails too.
+    scene.framework.fail_next("remove_group", 2)
+
+    broken = scene.run(typed="y\n")
+
+    assert broken.status == 1
+    assert "1 group could not be removed (kept as it is), 1 group not made" in broken.out
+    assert (
+        scene.names() == ["Glovebox: duplicates 1"]
+        and scene.members("Glovebox: duplicates 1") == []
+    )
+    assert len(scene.mine.cards) == 3
+
+
+def test_a_confirmed_run_that_fails_prints_counts_and_numbers_and_no_name_off_the_terminal(
+    tmp_path: Path,
+) -> None:
+    cards = [
+        Card(given_name=text, family_name=text, nickname=text, numbers=(BOB,))
+        for text in list(CORPUS.values())[:2]
+    ]
+    scene = Scene(tmp_path, *cards)
+    scene.framework.fail_next("add_group", 1)
+
+    broken = scene.run(typed="y\n")
+
+    assert broken.status == 1
+    fragments = corpus_fragments()
+    assert not [f for f in fragments if f in broken.err.lower()]
+    last = broken.out.splitlines()[-2:]
+    assert last[0].endswith("removed 0 groups, created 0 groups") and last[1] == "1 group not made"
+
+
+@pytest.mark.parametrize("temporary", ["", "relative/dir"])
+def test_an_empty_or_relative_temporary_directory_is_the_systems_own_choice(
+    scene: Scene, temporary: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(scene.locks))  # what `gettempdir()` then names
+
+    result = scene.world.cli(
+        ["contacts", "duplicates", "--config", str(scene.config)],
+        stdin=Terminal("y\n"),
+        out=Terminal(),
+        framework=factory_of(scene.framework),
+        environment={"TMPDIR": temporary},
+    )
+
+    assert result.status == 0 and scene.names() == [
+        "Glovebox: duplicates 1",
+        "Glovebox: duplicates 2",
+    ]
+    assert list(scene.locks.glob("glovebox-duplicates-*.lock"))
+    assert not list(Path(temporary or ".").glob("glovebox-duplicates-*.lock"))
 
 
 def test_a_rerun_after_a_manual_merge_leaves_one_group_and_every_card_and_unrelated_group(

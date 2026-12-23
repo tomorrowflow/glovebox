@@ -76,8 +76,9 @@ def duplicates(
         return 1
     removing, creating = chosen
     # The check and the write are one step under the lock of the container: two runs that both
-    # confirmed cannot both pass the check before either has written. The one that comes second
-    # is refused, or, if it waited for the first, finds its plan stale.
+    # confirmed cannot both pass the check before either has written. The one that finds the lock
+    # held is refused (it never waits); one that starts after the other has finished finds its
+    # plan stale.
     with book.exclusive():
         if _plan(book, gate_db, code, cleanup) != first:
             raise AccessError(STALE)
@@ -88,12 +89,14 @@ def duplicates(
     )
     if done.complete:
         return 0
-    codes = f", framework error codes {', '.join(map(str, done.codes))}" if done.codes else ""
-    print(
-        f"{_count(done.kept, 'group')} could not be removed and stays, "
-        f"{_count(done.unmade, 'group')} not made{codes}",
-        file=out,
-    )
+    left = []
+    if done.kept:
+        left.append(f"{_count(done.kept, 'group')} could not be removed (kept as it is)")
+    if done.unmade:
+        left.append(f"{_count(done.unmade, 'group')} not made")
+    if done.codes:
+        left.append(f"framework error codes {', '.join(map(str, done.codes))}")
+    print(", ".join(left), file=out)
     raise BookRefused(Refusal.GROUP_WRITE)
 
 

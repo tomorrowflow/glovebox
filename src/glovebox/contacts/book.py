@@ -76,8 +76,11 @@ class Refusal(Enum):
     ENUMERATION = "the cards could not be read to the end"
     GROUP_WRITE = (
         "some groups could not be removed or made: what was done stays and no card was changed; "
-        "run again to try the rest, and delete a group that will not go in Contacts by hand "
-        "(removing a group removes no card)"
+        "delete a group that will not go in Contacts by hand (removing a group removes no card), "
+        "then run again"
+    )
+    GROUPS_UNREACHABLE = (
+        "the container could not be reached before the groups were changed: nothing was written"
     )
     GROUPS_LOCK = (
         "the lock that lets one `contacts duplicates` run at a time change the groups cannot be "

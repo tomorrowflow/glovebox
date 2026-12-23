@@ -133,7 +133,7 @@ One line of ASCII: the words `added by Glovebox`, one space, and the date of the
 
 ### What the sidecar may write to Contacts
 
-Exactly four things, each through one save request that names the pinned container: add a card (below), add a group it names itself (`Glovebox`, `Glovebox: duplicates N`), add a card to such a group, and delete a group named `Glovebox: duplicates N`. It never changes a card, never deletes a card, never merges or links, and never deletes the group `Glovebox` or a group the operator made.
+Exactly four things, each through one save request that names the pinned container: add a card (below), add a group it names itself (`Glovebox`, `Glovebox: duplicates N`), add a card to such a group, and delete a group named `Glovebox: duplicates N` (GLB-3.08: where Contacts refuses that deletion, as it did on the mini after cards of the group were merged by hand, error 134092, the cards are first taken out of that group in one more request, which changes no card, and the deletion is asked again). It never changes a card, never deletes a card, never merges or links, and never deletes the group `Glovebox` or a group the operator made.
 
 ## Label and identity mapping
 

@@ -617,7 +617,8 @@ def _contacts_duplicates(
     labels, and `--cleanup` opens none. The lock that lets one run at a time change the groups of
     a container is a file in the temporary directory (`TMPDIR`, as the system names it)."""
     config: ContactsConfig = load_contacts_config(args.config)
-    book = GroupBook(config, framework, Path(env["TMPDIR"]) if "TMPDIR" in env else None)
+    temporary = Path(env.get("TMPDIR", ""))  # empty or relative: the system's own choice
+    book = GroupBook(config, framework, temporary if temporary.is_absolute() else None)
     if config.gate_db is None and not args.cleanup:
         raise AccessError("the config file needs `gate_db`, the path of the gate's database")
     return contacts_duplicates(

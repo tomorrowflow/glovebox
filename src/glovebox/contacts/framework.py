@@ -8,13 +8,13 @@ starts). It holds no decision: it turns framework objects into the plain `Card` 
 `ContainerRecord` of the `Framework` protocol (`framework_api.py`), and every rule above that is
 `live.py`'s, proved over a fake.
 
-It writes two things only (GLB-3.08), each in one save request made for one container: a group of
-a reserved name `Glovebox: duplicates N` with members, added to the container it names
-(`add_group`), and the deletion of a group of such a name (`remove_group`, which looks the group up
-in the container first and refuses any other name). A third request, `empty_group`, takes the
-cards out of such a group, so that a deletion the framework refused can be asked again; it
-changes no card. It names no call that changes or deletes a card, merges or links, or deletes a
-container; `tests/test_contacts_framework.py` fails if this file does.
+It writes three kinds of request and no more (GLB-3.08), each one save request made for one
+container: a group of a reserved name `Glovebox: duplicates N` with members, added to the container
+it names (`add_group`); the deletion of a group of such a name (`remove_group`, which looks the
+group up in the container first and refuses any other name); and `empty_group`, which takes the
+cards out of such a group so that a deletion the framework refused can be asked again, and changes
+no card. It names no call that changes or deletes a card, merges or links, or deletes a container;
+`tests/test_contacts_framework.py` fails if this file does.
 
 Every fetch names its keys, and the framework refuses access to a key that was not fetched, so
 what is read is bound by construction: the given, family and organization names, the nickname, the
