@@ -103,6 +103,10 @@ class Scene:
         [group] = [g for g in self.mine.named if g.name == name]
         return sorted(group.members)
 
+    def groups(self) -> dict[str, list[str]]:
+        """Every group of the test container with its members."""
+        return {g.name: sorted(g.members) for g in self.mine.named}
+
 
 @pytest.fixture
 def scene(tmp_path: Path) -> Scene:
@@ -204,13 +208,13 @@ def test_a_rerun_with_no_merge_removes_the_earlier_groups_and_makes_the_same_one
     scene: Scene,
 ) -> None:
     scene.run(typed="y\n")
-    first = {g.name: sorted(g.members) for g in scene.mine.named}
+    first = scene.groups()
 
     result = scene.run(typed="y\n")
 
     assert f"remove 2 earlier groups and create 2 in {TEST_CONTAINER}? [y/N/p]" in result.out
     assert result.out.endswith("removed 2 groups, created 2 groups\n")
-    assert {g.name: sorted(g.members) for g in scene.mine.named} == first
+    assert scene.groups() == first
     assert len(scene.mine.named) == 2
 
 
@@ -394,7 +398,7 @@ def test_a_stuck_group_that_stays_stuck_is_met_again_by_every_rerun_and_nothing_
 ) -> None:
     scene = stuck_scene(tmp_path)
     scene.run(typed="y\n")
-    after_first = {g.name: sorted(g.members) for g in scene.mine.named}
+    after_first = scene.groups()
 
     second = scene.run(typed="y\n")
     third = scene.run(typed="y\n")
@@ -404,7 +408,7 @@ def test_a_stuck_group_that_stays_stuck_is_met_again_by_every_rerun_and_nothing_
     assert f"remove 3 earlier groups and create 2 in {TEST_CONTAINER}? [y/N/p]" in third.out
     assert second.status == third.status == 1
     assert second.out.splitlines()[-3:] == third.out.splitlines()[-3:]
-    assert {g.name: sorted(g.members) for g in scene.mine.named} == after_first
+    assert scene.groups() == after_first
     assert len(scene.mine.cards) == 5
 
 
@@ -450,14 +454,14 @@ def test_the_confirmed_cleanup_removes_what_it_can_says_what_stays_and_makes_no_
 
 def test_a_run_that_is_declined_changes_nothing_while_a_group_is_stuck(tmp_path: Path) -> None:
     scene = stuck_scene(tmp_path)
-    before = {g.name: sorted(g.members) for g in scene.mine.named}
+    before = scene.groups()
     writes = len(scene.framework.write_calls())
 
     for typed, flags in (("n\n", ()), ("\n", ()), ("n\n", ("--cleanup",)), ("p\nn\nn\nn\n", ())):
         result = scene.run(*flags, typed=typed)
 
         assert result.status == 1 and result.out.endswith(f"{NOTHING_CONFIRMED}\n")
-        assert {g.name: sorted(g.members) for g in scene.mine.named} == before
+        assert scene.groups() == before
     assert len(scene.framework.write_calls()) == writes
 
 
@@ -465,7 +469,7 @@ def test_piped_output_with_a_stuck_group_is_counts_and_writes_and_removes_nothin
     tmp_path: Path,
 ) -> None:
     scene = stuck_scene(tmp_path)
-    before = {g.name: sorted(g.members) for g in scene.mine.named}
+    before = scene.groups()
     writes = len(scene.framework.write_calls())
 
     plan = scene.run(terminal=False, typed="y\ny\n")
@@ -474,7 +478,7 @@ def test_piped_output_with_a_stuck_group_is_counts_and_writes_and_removes_nothin
     assert plan.status == cleanup.status == 0
     assert plan.out == "sets: 2\ncards in sets: 4\nearlier groups: 3\n"
     assert cleanup.out == "earlier groups: 3\n"
-    assert {g.name: sorted(g.members) for g in scene.mine.named} == before
+    assert scene.groups() == before
     assert len(scene.framework.write_calls()) == writes
 
 

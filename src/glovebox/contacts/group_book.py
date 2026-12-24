@@ -70,18 +70,30 @@ class GroupRead:
 
 
 @dataclass(frozen=True)
+class Renumbered:
+    """A group made under another number than its set's, because a kept group holds that name."""
+
+    set_number: int
+    group_number: int
+
+    @property
+    def group_name(self) -> str:
+        return duplicates_group_name(self.group_number)
+
+
+@dataclass(frozen=True)
 class Replaced:
     """What a `replace` did, in counts. `kept` are the groups the framework would not remove,
     `unmade` the groups whose save failed, `codes` the numbers of the framework's errors, which
     say nothing of a card, and `renumbered` the groups that were made under another number than
-    their set's, as (the set's number, the group's number)."""
+    their set's."""
 
     removed: int
     created: int
     kept: int
     unmade: int
     codes: tuple[int, ...]
-    renumbered: tuple[tuple[int, int], ...] = ()
+    renumbered: tuple[Renumbered, ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -189,7 +201,7 @@ class GroupBook:
             else:
                 kept.append(group)
                 codes.update(_numbers(failure))
-        renumbered: list[tuple[int, int]] = []
+        renumbered: list[Renumbered] = []
         for new, number in _allocate(create, {group.name for group in kept}):
             try:
                 framework.add_group(pinned, duplicates_group_name(number), new.members)
@@ -199,7 +211,7 @@ class GroupBook:
             else:
                 created += 1
                 if number != new.number:
-                    renumbered.append((new.number, number))
+                    renumbered.append(Renumbered(new.number, number))
         return Replaced(
             removed, created, len(kept), unmade, tuple(sorted(codes)), tuple(renumbered)
         )
@@ -211,17 +223,17 @@ def _allocate(create: Sequence[NewGroup], held: set[str]) -> list[tuple[NewGroup
     the next number above its own that is not held, not another set's own and not given out
     before, so that no name is used twice. A number given to a group whose save then fails is
     not used again in the run."""
-    numbers = {new.number: new.number for new in create if new.name not in held}
-    taken = held | {duplicates_group_name(number) for number in numbers}
+    made_under = {new.number: new.number for new in create if new.name not in held}
+    taken = held | {duplicates_group_name(number) for number in made_under}
     for new in create:
-        if new.number in numbers:
+        if new.number in made_under:
             continue
         number = new.number + 1
         while duplicates_group_name(number) in taken:
             number += 1
-        numbers[new.number] = number
+        made_under[new.number] = number
         taken.add(duplicates_group_name(number))
-    return [(new, numbers[new.number]) for new in create]
+    return [(new, made_under[new.number]) for new in create]
 
 
 def _numbers(failure: FrameworkFailed) -> list[int]:

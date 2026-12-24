@@ -32,7 +32,7 @@ from glovebox.contacts.duplicates import (
     lines_of,
     member_name,
 )
-from glovebox.contacts.framework_api import GroupRecord, duplicates_group_name
+from glovebox.contacts.framework_api import GroupRecord
 from glovebox.contacts.group_book import GroupBook
 from glovebox.label_import import shown
 from glovebox.readonly import authorizer, read_only
@@ -90,8 +90,8 @@ def duplicates(
         f"removed {_count(done.removed, 'group')}, created {_count(done.created, 'group')}",
         file=out,
     )
-    for planned, made in done.renumbered:
-        print(f"set {planned} made as {duplicates_group_name(made)}", file=out)
+    for each in done.renumbered:
+        print(f"set {each.set_number} made as {each.group_name}", file=out)
     if done.complete:
         return 0
     left = []

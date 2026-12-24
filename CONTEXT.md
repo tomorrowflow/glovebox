@@ -73,7 +73,7 @@ Cards of the address book that `glovebox contacts duplicates` takes to be one pe
 _Avoid_: Duplicate contact, merge candidate (the command never merges)
 
 **Reserved group**:
-A group named `Glovebox: duplicates N` (a number) in the pinned container. The name belongs to `glovebox contacts duplicates` whoever made the group: a confirmed run removes every one and makes those of the sets it finds now, and `--cleanup` removes them and makes none. The only groups the sidecar ever removes, and removing one removes no card.
+A group named `Glovebox: duplicates N` (a number) in the pinned container. The name belongs to `glovebox contacts duplicates` whoever made the group: a confirmed run removes every one and makes those of the sets it finds now, and `--cleanup` removes them and makes none. A **kept group** is one that Contacts would not let the run remove: it is never changed, and a set whose number it holds is made under the next free number. The only groups the sidecar ever removes, and removing one removes no card.
 _Avoid_: Temporary group, duplicates folder
 
 **Sidecar**:
