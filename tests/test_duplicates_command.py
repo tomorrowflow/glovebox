@@ -1046,6 +1046,22 @@ def test_the_guide_says_what_the_command_writes() -> None:
     assert "--cleanup" in section and "reserved" in section and "never merges" in section
 
 
+def test_the_documents_state_the_number_rule_and_the_note_comparison() -> None:
+    guide = (DOCS / "contact-labels.md").read_text().split("### Duplicates", 1)[1]
+    spec = (DOCS / "prd" / "contacts-source-of-truth.md").read_text()
+    runs = (DOCS / "environments.md").read_text().split("## Grouping duplicates", 1)[1]
+
+    assert "next free number" in guide.split("\n## ", 1)[0]
+    rule = spec.split("The plan-number rule (GLB-3.12)", 1)[1].split("\n- **", 1)[0]
+    assert "next free number" in rule and "no two groups carry one name" in rule
+    comparison = spec.split("### A group that Contacts will not delete", 1)[1].split("\n## ", 1)[0]
+    assert "The error code alone is not proof" in comparison and "134092" in comparison
+    assert "Safe recovery" in comparison and "Never a note's content" in comparison
+    notes = runs.split("**The note comparison (GLB-3.12).**", 1)[1].split("\n**B. ", 1)[0]
+    assert "no note, name, number or identifier goes in a report" in notes
+    assert "`--cleanup` answered `y`" in notes or "`--cleanup`, answered `y`" in notes
+
+
 def test_every_operator_run_that_can_write_starts_with_a_mode_0600_backup_of_the_gate() -> None:
     runs = (DOCS / "environments.md").read_text().split("## Grouping duplicates", 1)[1]
     runs = runs.split("\n## ", 1)[0]
