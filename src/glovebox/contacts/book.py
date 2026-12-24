@@ -74,6 +74,22 @@ class Refusal(Enum):
         "the gate database of a config marked test cannot be read: name a scratch database"
     )
     ENUMERATION = "the cards could not be read to the end"
+    GROUP_WRITE = (
+        "some groups could not be removed or made: what was done stays and no card was changed; "
+        "delete a group that will not go in Contacts by hand (removing a group removes no card), "
+        "then run again"
+    )
+    GROUPS_UNREACHABLE = (
+        "the container could not be reached before the groups were changed: nothing was written"
+    )
+    GROUPS_LOCK = (
+        "the lock that lets one `contacts duplicates` run at a time change the groups cannot be "
+        "made: nothing was written"
+    )
+    GROUPS_BUSY = (
+        "another `contacts duplicates` run is changing the groups of this container: "
+        "wait for it, then run again"
+    )
 
 
 class BookRefused(Exception):

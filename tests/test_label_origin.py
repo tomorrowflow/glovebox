@@ -188,13 +188,22 @@ def test_the_read_path_names_neither_origin_nor_ties() -> None:
     database read-only do not. The operator's reconciliation (`contacts/plan.py` and
     `contacts/reconcile.py`, GLB-3.04, which the gate never imports) is one of the writers, and
     so is the operator's `label suggest` (`suggest/command.py`, GLB-3.06: the counts of the
-    reconciliation and the ties it writes)."""
+    reconciliation and the ties it writes), and `contacts duplicates`
+    (`contacts/duplicates_command.py`, GLB-3.08) reads the ties."""
     names = re.compile(r"contact_labels\.origin|contact_ties|\breconciliation\b|\borigin\b.*label")
-    writers = {"db.py", "access.py", "cli.py", "plan.py", "reconcile.py", "command.py"}
+    operator_side = {
+        "db.py",
+        "access.py",
+        "cli.py",
+        "plan.py",
+        "reconcile.py",
+        "command.py",
+        "duplicates_command.py",
+    }
     found = {
         path.name: sorted(set(names.findall(text)))
         for path in SRC.rglob("*.py")
-        if path.name not in writers and (text := path.read_text())
+        if path.name not in operator_side and (text := path.read_text())
     }
 
     assert {name: hits for name, hits in found.items() if hits} == {}
