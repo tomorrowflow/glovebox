@@ -478,11 +478,12 @@ def test_piped_output_with_a_stuck_group_is_counts_and_writes_and_removes_nothin
     assert len(scene.framework.write_calls()) == writes
 
 
-def test_the_size_limit_and_the_container_still_hold_when_a_number_moves(tmp_path: Path) -> None:
+def test_a_group_made_under_another_number_is_still_a_reserved_name_of_the_pinned_container(
+    tmp_path: Path,
+) -> None:
     scene = stuck_scene(tmp_path)
     scene.run(typed="y\n")
 
-    # Only reserved names were touched, in the pinned container, and nothing else was written.
     assert all(RESERVED_GROUP.fullmatch(name) for name in scene.names())
     assert scene.names(scene.cloud) == [] and len(scene.cloud.cards) == 1
     assert all(call.endswith(f":{MINE}") for call in scene.framework.write_calls())
