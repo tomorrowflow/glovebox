@@ -1,6 +1,6 @@
 # Spec: Contacts.app as the source of truth for contact labels (GLB-3.00)
 
-**Status: decided by the operator on 2026-12-21 (answers Q1 to Q10, as recorded on the ticket); specified here; nothing is built.** Every command, option, table and file this document names is planned unless it is said to be shipped. What the code does today is in "What is shipped today" and in the [contact-labels guide](../contact-labels.md), which stays the description of shipped behaviour until the tickets at the end change it. Vocabulary follows `CONTEXT.md`. The code was read at `2e3dea2`. No session of this ticket read the operator's Contacts, and none of its tickets' automated proofs may.
+**Status: decided by the operator on 2026-12-21 (answers Q1 to Q10, as recorded on the ticket); specified here; nothing is built. Open questions 1 and 2 were closed by the operator on 2026-12-22, on the report of the probe of ticket 1.** Every command, option, table and file this document names is planned unless it is said to be shipped. What the code does today is in "What is shipped today" and in the [contact-labels guide](../contact-labels.md), which stays the description of shipped behaviour until the tickets at the end change it. Vocabulary follows `CONTEXT.md`. The code was read at `2e3dea2`. No session of this ticket read the operator's Contacts, and none of its tickets' automated proofs may.
 
 ## The problem
 
@@ -29,8 +29,8 @@ Read at `2e3dea2`, so that the planned behaviour below is never mistaken for it.
 
 The numbers are the operator's questions; the wording is the ticket's.
 
-- **Q1, Q2. Contacts is authoritative.** The operator edits, merges and links cards in Contacts, and the gate's contact labels are derived from the cards at the next read, subject to Q6. A newly confirmed person who is on no card becomes a new card in a group "Glovebox" of the operator's iCloud account, so that it syncs to the iPhone. The Mac mini has one account, about 1,573 cards and two groups (operator's report).
-- **Q3, Q4. A small helper on the Mac mini uses Apple's Contacts framework** and reads all cards live. It recognises its own creations by a fixed, dated note. A new card holds the confirmed name, phone numbers, mail addresses and that marker, and nothing else: LIDs and Signal service IDs stay in the gate, and no message and nothing a sender wrote goes onto a card except a name the operator explicitly confirmed (ADR 0001).
+- **Q1, Q2. Contacts is authoritative.** The operator edits, merges and links cards in Contacts, and the gate's contact labels are derived from the cards at the next read, subject to Q6. A newly confirmed person who is on no card becomes a new card in a group "Glovebox" of the operator's iCloud account, so that it syncs to the iPhone. The Mac mini has one account, about 1,573 cards and two groups (operator's report; the probe of 2026-12-22 counted 1,575 cards and 1 group in the CardDAV container, beside a local one: ticket 1).
+- **Q3, Q4. A small helper on the Mac mini uses Apple's Contacts framework** and reads all cards live. It recognises its own creations by a fixed, dated marker: a date field with a custom label, because the probe showed that the note cannot be written ("The marker, and what the probe found"). A new card holds the confirmed name, phone numbers, mail addresses and that marker, and nothing else: LIDs and Signal service IDs stay in the gate, and no message and nothing a sender wrote goes onto a card except a name the operator explicitly confirmed (ADR 0001).
 - **Q5. `glovebox contacts duplicates`** groups cards that share a normalised phone number, a canonical mail address or a messenger identity, shows names and reasons on the terminal only, and puts each set into a temporary Contacts group "Glovebox: duplicates 1" to n. The operator merges with "Merge Selected Cards" in Contacts, and the sidecar removes its emptied groups afterwards. No automated merge or link (the ticket records that the framework has no API for either), and no card is ever deleted.
 - **Q6. A reconciliation plan, and nothing without confirmation.** Missing identities and renames are shown as counts, with names on a terminal only. Only the operator's confirmation permits a change to the gate.
 - **Q7, Q9, Q10. The vCard workflow is removed**, and the operator deletes the current export after the cutover. Every `label suggest`, `label import` and `contacts duplicates` reads Contacts live, on demand only: no CardDAV, no service, no scheduled sync. Optionally, the time of the last read is shown in `classification stats` or the label commands. A label is the first and the last name as Contacts shows them, the company only if both are empty; a nickname is for `--find` only.
@@ -69,9 +69,9 @@ To be added to `CONTEXT.md` with the first ticket that ships the behaviour, not 
 
 The research recorded on the ticket (2026-12-21) found no open-source duplicate merger for Contacts. Contactor, contacts-cli, node-mac-contacts and apple-contacts-mcp wrap the framework without duplicate handling; khard with vdirsyncer adds CardDAV sync with iCloud, with reported duplicate problems, and CardDAV is excluded by Q9. None of them offers what the sidecar needs together: a write confined to one named container, a fetch limited to named keys, and groups. Handing a third-party tool the whole address book with write access is also a wider trust than a hundred lines of our own. AppleScript against Contacts.app was considered too: it needs the Automation permission, starts the app and has no container control. So the helper is ours, and small.
 
-### Language and packaging: PyObjC, recommended
+### Language and packaging: PyObjC, adopted
 
-| | Swift command-line binary | PyObjC module (recommended) |
+| | Swift command-line binary | PyObjC module (adopted) |
 |---|---|---|
 | Toolchain | A second language; `swift build` on the mini (Xcode command line tools); a binary to install and keep in step with the checkout | The project's Python; three pinned wheels (`pyobjc-core`, `pyobjc-framework-Cocoa`, `pyobjc-framework-Contacts`) as an optional extra, macOS only |
 | Checked on the factory nodes and in CI (Linux) | Nothing: it cannot be compiled or run there | Lint and type check of the adapter; everything above it runs against a fake |
@@ -79,40 +79,41 @@ The research recorded on the ticket (2026-12-21) found no open-source duplicate 
 | Permission prompt | Attributed to Terminal when started from it | The same |
 | Restricted entitlements | Not available to an ad hoc binary | Not available either |
 
-**Recommended: PyObjC**, as `src/glovebox/contacts/`, with the framework imported in exactly one file (`contacts/framework.py`), lazily, behind a small interface (`Book`: read the cards, list the containers and groups, add cards, add a group, add members, delete a group). ADR 0005 asks for the smallest stack; the adapter cannot be tested on Linux in either language, so the rule is to keep it too thin to hold a decision: it turns framework objects into plain records and executes save requests it is handed, and every rule of this spec lives above it, where the fake `Book` proves it. The interface has **no way to change or delete a card**, and a test fails if `framework.py` names `updateContact` or `deleteContact`.
+**Adopted: PyObjC** (open question 2, closed by the operator on 2026-12-22 after the probe), as `src/glovebox/contacts/`, with the framework imported in exactly one file (`contacts/framework.py`), lazily, behind a small interface (`Book`: read the cards, list the containers and groups, add cards, add a group, add members, delete a group). ADR 0005 asks for the smallest stack; the adapter cannot be tested on Linux in either language, so the rule is to keep it too thin to hold a decision: it turns framework objects into plain records and executes save requests it is handed, and every rule of this spec lives above it, where the fake `Book` proves it. The interface has **no way to change or delete a card**, and a test fails if `framework.py` names `updateContact` or `deleteContact`.
 
-What would change the recommendation: if the probe (ticket 1) finds that a Python started from Terminal cannot get the permission, or that a needed capability requires a signed bundle, a Swift helper with a signature becomes the option, and the interface above stays as the seam.
+The probe (ticket 1) gave the operator no reason against it. What would still change it: a later ticket that finds a needed capability requiring a signed bundle. A Swift helper with a signature then becomes the option, and the interface above stays as the seam.
 
 **Installation.** `.venv/bin/pip install -c constraints.txt -e ".[contacts]"` in the operator's checkout on the mini. Elsewhere the extra installs nothing, and a command that needs the book fails with one fixed line. The gate's modules never import `glovebox.contacts.framework`; a test over the import graph of `glovebox.server` proves it.
 
 ### Permission, and recovery
 
 - **The prompt.** The first command that reads the book asks macOS for access. Started from Terminal.app, the request is attributed to Terminal, and macOS asks once whether Terminal may access the contacts. The grant is to Terminal, so every command started there can then read Contacts; the operator may switch it off again after a run (System Settings, Privacy & Security, Contacts).
-- **Not over SSH.** A session with no window cannot show the prompt. The commands are run in Terminal.app on the mini (screen sharing counts).
+- **Not over SSH.** A session with no window cannot show the prompt: the probe found access going from not determined to denied over SSH, with no dialog. The commands are run in Terminal.app on the mini (screen sharing counts).
 - **Recovery.** Denied or switched off: enable Terminal under System Settings, Privacy & Security, Contacts. To be asked again: `tccutil reset AddressBook com.apple.Terminal`. The command names this in its fixed failure text.
 - **Any status but full access fails closed.** Not determined after the request, denied, restricted, or a limited selection where the system offers one: the command prints one fixed line, reads no card, proposes nothing and exits 1. A part of the book is never reconciled.
 
-That a Python started from Terminal is attributed to Terminal, and which statuses this macOS reports, are from knowledge of macOS and are checked by ticket 1 before anything depends on them.
+The operator's report of the probe (ticket 1, macOS 27, 2026-12-22) adds: in Terminal the status started as not determined, the first dialog went unanswered for 60 seconds and timed out, and a second attempt after a reset was granted.
 
 ### What is read
 
 Every card, live, at the start of each command; nothing is cached or written to disk. The fetch names its keys, and the framework refuses access to a key that was not fetched, so the bound is by construction: the given name, the family name, the organization name, the nickname, the phone numbers, the mail addresses, and the field that holds the marker. Never a photo, a postal address, a birthday, a URL, a social profile, an instant-message address, a related name, a phonetic name, a prefix, a middle name or a suffix.
 
-The marker's field is the one place where more text than needed is fetched: a note holds whatever the operator, or the author of a shared card, wrote there. The adapter looks for the marker line and hands on a date or nothing; the rest of the note never leaves that function and is never printed, logged, compared or kept.
+The marker's field is the one place where more than a name or an address is fetched: the card's labeled dates, which hold whatever the operator, or the author of a shared card, entered there. The adapter looks for the label `added by Glovebox` and hands on its date or nothing; the other dates never leave that function and are never printed, logged, compared or kept. The note is never fetched.
 
-### The marker, and a documented obstacle
+### The marker, and what the probe found
 
-The decision is a fixed, dated note. Its exact form:
+The operator decided on 2026-12-21 that the marker is a fixed, dated note, `added by Glovebox 2026-12-21`. The probe (GLB-3.01, run by the operator on the mini in a test container, reported on 2026-12-22) found that the note cannot be written, and the operator adopted the fallback below (open question 1, closed). The marker is a date field of the card:
 
-```
-added by Glovebox 2026-12-21
-```
+- the label is exactly `added by Glovebox`;
+- the value is the date of the run, as a calendar date in UTC.
 
-One line of ASCII: the words `added by Glovebox`, one space, and the date of the run as a calendar date in UTC (`YYYY-MM-DD`). A card carries the marker when a line of its note is exactly that form with a real date; text above or below it (the operator's own notes, the notes of a card it was merged with) does not matter. On a card the sidecar creates, the note is that line and nothing else. The sidecar never changes the note of a card that exists.
+A card carries the marker when one of its labeled dates has that label and a real date as its value; its other dates, whatever their labels (the dates of a card it was merged with included), do not matter. On a card the sidecar creates, that date is its only labeled date. The sidecar never changes the dates of a card that exists.
 
-**Verified against Apple's documentation (2026-12-21, `developer.apple.com/documentation/contacts`, pages "Accessing the contact store" and `CNContact.note`): reading or writing the note needs the entitlement `com.apple.developer.contacts.notes` on macOS 13 or later, and that entitlement requires Apple's permission.** An ad hoc command-line helper, in Swift or Python, cannot carry it. What macOS does to a process without it (refuse the fetch, hand back an empty note, or allow it) was not established here, since no session touched a Mac. So the marker as decided may not be buildable, and ticket 1 settles it on the mini, in a test container, before any other ticket depends on it.
+**What the probe found.** The note write was refused with error code 134092, and the note read was not tried. A labeled date was written and read back with its label and its value intact, and it survived the operator's merge of two cards into one (the table in ticket 1).
 
-**Fallback, proposed for the operator's yes (open question 1).** If the note cannot be read and written, the marker becomes a date field of the card with the custom label `added by Glovebox` and the date as its value: the same words and the same date, a field the framework reads without that entitlement, visible in Contacts as a labeled date. The other ways were weighed and are not recommended: applying to Apple for the entitlement needs a paid developer membership, a signed bundle and Apple's approval; reading notes through AppleScript brings Contacts.app and the Automation permission into every run.
+**Verified against Apple's documentation (2026-12-21, `developer.apple.com/documentation/contacts`, pages "Accessing the contact store" and `CNContact.note`): reading or writing the note needs the entitlement `com.apple.developer.contacts.notes` on macOS 13 or later, and that entitlement requires Apple's permission.** An ad hoc command-line helper, in Swift or Python, cannot carry it. What a read of the note does without the entitlement was not tried, so the sidecar never fetches the note.
+
+**The fallback, adopted by the operator on 2026-12-22 (open question 1, closed).** The note cannot be written, so the marker is a date field of the card with the custom label `added by Glovebox` and the date as its value: the same words and the same date, in a field the probe wrote and read back without that entitlement, visible in Contacts as a labeled date. The other ways were weighed and are not adopted: applying to Apple for the entitlement needs a paid developer membership, a signed bundle and Apple's approval; reading notes through AppleScript brings Contacts.app and the Automation permission into every run.
 
 **The marker is no authority.** A third party can write the same words into a card they share. It is used for three things only: not to create a person twice after an interrupted run, to find a card whose label write failed, and to count what the sidecar added. A marked card that has no label is not adopted by its marker: it is listed in a section of its own and asked about one line at a time, never in a bulk answer ("The reconciliation plan").
 
@@ -325,10 +326,12 @@ Each follows from the decisions but was not decided word for word, and each can 
 
 ## Open questions for the operator
 
-1. **If the probe finds that the note cannot be read or written without Apple's entitlement, is the marker a date field labeled `added by Glovebox`?** Recommended: yes. It keeps the words and the date, needs nothing from Apple, and the note is used if the probe says it works.
-2. **PyObjC and not a Swift binary?** Recommended: yes, for the reasons in "Language and packaging", unless the probe finds a reason against.
+None is open. The operator closed both on 2026-12-22, on the report of the probe (ticket 1):
 
-Neither blocks tickets 1 to 3. Ticket 1 answers what both depend on.
+1. **Is the marker a date field labeled `added by Glovebox`?** Closed: yes. The note write was refused (error code 134092) and the read was not tried. A labeled date was written and read back with label and value intact, and it survived a manual merge of two cards into one ("The marker, and what the probe found").
+2. **PyObjC and not a Swift binary?** Closed: PyObjC, for the reasons in "Language and packaging". The probe found no reason against it.
+
+What the probe left untested: whether a save that fails part-way leaves nothing behind. Both failure cases it tried succeeded, so atomicity is untested, not proven.
 
 ## Tickets
 
@@ -340,25 +343,26 @@ In order. IDs are proposals. Every automated proof runs on the factory nodes wit
 - **Builds:** `scripts/contacts_probe.py`, the `contacts` extra and the test-container guard (which ticket 5 reuses). The probe runs only against a container the operator names and that passes the guard, names that container in every save, and prints fixed words, yes or no, and counts.
 - **Answers:** whether the prompt appears for a Python started from Terminal, and what happens over SSH; the statuses this macOS reports; the containers, their types, which is the default, whether a local one can be used beside iCloud; whether a note can be written and read back, and if not, how it fails; whether a labeled date can; whether one save request with cards and memberships is all or nothing when one part fails; whether deleting a group leaves its cards; how linked cards are read, and how a card is mapped to its container; and, after the operator merges two fictional cards by hand, whether the marker survives.
 - **Proof:** unit tests of what the probe prints, over a fake; lint and type check.
-- **Acceptance:** `Operator-run:` on the mini, in the test container, with the fictional cast; the answers are entered in this spec's ticket section as a table of yes, no and counts. Open questions 1 and 2 are then closed by the operator. No write to iCloud in this ticket at all.
+- **Acceptance:** `Operator-run:` on the mini, in the test container, with the fictional cast; the answers are entered in this spec's ticket section as a table of yes, no and counts. Open questions 1 and 2 are then closed by the operator (closed on 2026-12-22, see "Open questions for the operator"). No write to iCloud in this ticket at all.
 
-**Built (GLB-3.01).** `scripts/contacts_probe.py`, over `src/glovebox/contacts/probe_commands.py`, `probe.py` and `probe_model.py` (the commands, the steps and what is printed, tested over a fake), `probe_framework.py` (the PyObjC backend, the only file that imports the framework, lazily; it is not `contacts/framework.py`, which ticket 5 builds), the guard `src/glovebox/contacts/guard.py` and the `contacts` extra. The run is in `docs/environments.md`, "The Contacts probe". The probe's lines, and the answer each gives, for the operator to fill in after the run:
+**Built (GLB-3.01).** `scripts/contacts_probe.py`, over `src/glovebox/contacts/probe_commands.py`, `probe.py` and `probe_model.py` (the commands, the steps and what is printed, tested over a fake), `probe_framework.py` (the PyObjC backend, the only file that imports the framework, lazily; it is not `contacts/framework.py`, which ticket 5 builds), the guard `src/glovebox/contacts/guard.py` and the `contacts` extra. The run is in `docs/environments.md`, "The Contacts probe". The probe's lines, and the answer each gives, as the operator reported the run on the mini on 2026-12-22 (numbers and words only, no identifier, name or raw output):
 
 | Question | Probe line or lines | Answer |
 |---|---|---|
-| Does the prompt appear for a Python started from Terminal? | `status_before: not_determined`, `access_request_returned`, `status_after`, and the operator's sight of the dialog | not yet run |
-| What happens over SSH? | `session: ssh`, `access_request_returned`, `access_granted`, `status_after` | not yet run |
-| Statuses this macOS reports | `status_before`, `status_after` | not yet run |
-| Containers, types, the default, a local one beside iCloud | `containers`, `container_N_type`, `container_N_cards`, `container_N_groups`, `container_N_default`, `container_local_present`, `test_container_type`, `other_containers`, and that `run` passed the guard and saved in it (`guard`, `note_write` or `date_write`) | not yet run |
-| Can a note be written and read back; if not, how does it fail? | `note_write`, `note_write_failure`, `note_write_error_code`, `note_read`, `note_read_failure`, `note_card_found_without_note_key` | not yet run |
-| Can a labeled date? | `date_write`, `date_read`, `date_label_kept`, `date_value_kept` | not yet run |
-| Which marker is usable (open question 1) | `marker_form`: `note`, `date_field` or `none` | not yet run |
-| Is one save with cards and memberships all or nothing when a part fails? | `atomic_unsaved_group_*`, `atomic_unsaved_card_*`: `save_failed`, `cards_left`, `groups_left`, `all_or_nothing` (`untested` if the part did not fail) | not yet run |
-| Does one save with cards and memberships work, and how many members? | `membership_save`, `members_after_save` | not yet run |
-| Does deleting a group leave its cards? | `group_delete`, `group_removed`, `cards_lost_by_group_delete`, `delete_group_keeps_cards` | not yet run |
-| How are linked cards read; how is a card mapped to its container? | `cards_raw`, `cards_unified`, `unified_equals_raw`, `container_of_card_found`, `container_of_card_is_the_test_container`, `container_of_unified_card_found`, `container_of_unified_card_is_the_test_container`, `reading_failure`, `merge_result` (`one_record`, `linked`, `not_merged`), `merge_cards_raw`, `merge_cards_unified`, `merge_unified_container_count` | not yet run |
-| After a merge by hand, does the marker survive? | `merge_marker_survives_note`, `merge_marker_survives_date`, `merge_note_markers`, `merge_date_markers`, `merge_note_read` | not yet run |
-| Is PyObjC enough (open question 2)? | the run itself: every line above came from a Python started from Terminal | not yet run |
+| Does the prompt appear for a Python started from Terminal? | `status_before: not_determined`, `access_request_returned`, `status_after`, and the operator's sight of the dialog | Yes, on macOS 27. The status started as not determined. The first dialog went unanswered for 60 seconds and timed out; the second attempt, after a reset, was granted: full access (authorized) |
+| What happens over SSH? | `session: ssh`, `access_request_returned`, `access_granted`, `status_after` | The framework was available, but access went from not determined to denied with no dialog (authorization denied, error 100) |
+| Statuses this macOS reports | `status_before`, `status_after` | Not determined before the request, in both sessions. After it: authorized in Terminal (second attempt) and denied over SSH |
+| Containers, types, the default, a local one beside iCloud | `containers`, `container_N_type`, `container_N_cards`, `container_N_groups`, `container_N_default`, `container_local_present`, `test_container_type`, `other_containers`, and that `run` passed the guard and saved in it (`guard`, `note_write` or `date_write`) | The guard passed and the probe saved in the test container. The cleanup of what the run made was exact: the container held 1 card and 0 groups before and after. The mini has two containers: one CardDAV, which is the default (1,575 cards and 1 group), and one local, which is not the default (1 card and 0 groups). The local one is usable alongside the CardDAV one |
+| Can a note be written and read back; if not, how does it fail? | `note_write`, `note_write_failure`, `note_write_error_code`, `note_read`, `note_read_failure`, `note_card_found_without_note_key` | No. The write was refused with error code 134092; the read was not tried, so what a read does without the entitlement is not established |
+| Can a labeled date? | `date_write`, `date_read`, `date_label_kept`, `date_value_kept` | Yes. It was written and read back with its label and its value intact |
+| Which marker is usable (open question 1) | `marker_form`: `note`, `date_field` or `none` | `date_field` |
+| Is one save with cards and memberships all or nothing when a part fails? | `atomic_unsaved_group_*`, `atomic_unsaved_card_*`: `save_failed`, `cards_left`, `groups_left`, `all_or_nothing` (`untested` if the part did not fail) | Untested, not proven. Both failure cases the probe tries succeeded, so no part failed and nothing is known about what a failed save leaves behind |
+| Does one save with cards and memberships work, and how many members? | `membership_save`, `members_after_save` | Yes. The group held 2 members after the save |
+| Does deleting a group leave its cards? | `group_delete`, `group_removed`, `cards_lost_by_group_delete`, `delete_group_keeps_cards` | Yes. Deleting the group lost 0 cards |
+| How are linked cards read; how is a card mapped to its container? | `cards_raw`, `cards_unified`, `unified_equals_raw`, `container_of_card_found`, `container_of_card_is_the_test_container`, `container_of_unified_card_found`, `container_of_unified_card_is_the_test_container`, `reading_failure` | `cards_raw` and `cards_unified` count the whole test container, read after the probe's saves and before its group delete and cleanup: 8 raw and 8 unified, so the two counts were equal. The raw mapping lines cover only the two cards of the group save, and the unified ones cover the unified cards of the two fictional people the probe saved cards for. All of them mapped to the test container |
+| After a merge by hand, how many records does the merged person have, and in how many containers? | `merge_result` (`one_record`, `linked`, `not_merged`), `merge_cards_raw`, `merge_cards_unified`, `merge_unified_container_count` | `merge_cards_raw` and `merge_cards_unified` count only the cards of the merged fictional person, not the container's totals. After the operator merged that person's two cards by hand there was 1 raw and 1 unified record (`one_record`), and the unified record was in 1 container |
+| After a merge by hand, does the marker survive? | `merge_marker_survives_note`, `merge_marker_survives_date`, `merge_note_markers`, `merge_date_markers`, `merge_note_read` | On the merged person's one record, 1 date marker survived the operator's merge of two cards into one, and 0 note markers did |
+| Is PyObjC enough (open question 2)? | the run itself: every line above came from PyObjC in a Python, started from Terminal (the SSH lines from an SSH session) | Yes. The operator adopted PyObjC |
 
 ### 2. GLB-3.02 The `Book` seam, the card record and the label of a card
 
