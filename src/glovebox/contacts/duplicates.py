@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from glovebox.contacts.card import card_name
-from glovebox.contacts.framework_api import GroupRecord, duplicates_group_name
+from glovebox.contacts.framework_api import GroupRecord
 from glovebox.contacts.group_book import GroupRead, NewGroup
 from glovebox.contacts.identities import card_identities
 from glovebox.contacts.plan import join_key, needs_region
@@ -73,9 +73,7 @@ class DuplicateSet:
 
     @property
     def group(self) -> NewGroup:
-        return NewGroup(
-            duplicates_group_name(self.number), tuple(member.identifier for member in self.here)
-        )
+        return NewGroup(self.number, tuple(member.identifier for member in self.here))
 
 
 @dataclass(frozen=True)
