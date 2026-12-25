@@ -8,7 +8,10 @@ such a group is the sidecar's whoever made it) and then makes the groups of the 
 so that the state afterwards depends on the cards and the answers alone: a set the operator merged
 is gone with its group, and a set not yet merged gets its group again. A group that cannot be
 removed or made does not stop the others: the counts and the framework's error numbers are
-printed, and no repair by a rerun is promised. `--cleanup` removes the groups and makes none.
+printed, and no repair by a rerun is promised. A group that will not go stays as it is and keeps
+its name; a set whose number it holds is made under the next free number and the run says so
+(`set 1 made as Glovebox: duplicates 3`), so that one stuck group keeps no other set from its
+group. `--cleanup` removes the groups and makes none.
 Removing a group removes no card, and nothing here changes, deletes, merges or links one. After the
 last answer the book is read again and the plan computed again, under the lock of the container
 (`GroupBook.exclusive`) that the writes are made under; if the plan differs from the one shown, or
@@ -87,6 +90,8 @@ def duplicates(
         f"removed {_count(done.removed, 'group')}, created {_count(done.created, 'group')}",
         file=out,
     )
+    for each in done.renumbered:
+        print(f"set {each.set_number} made as {each.group_name}", file=out)
     if done.complete:
         return 0
     left = []

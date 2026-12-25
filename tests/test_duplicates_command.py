@@ -22,7 +22,7 @@ from glovebox.contacts.duplicates_command import (
     NOTHING_TO_CHANGE,
     STALE,
 )
-from glovebox.contacts.framework_api import GroupRecord, StoredCard
+from glovebox.contacts.framework_api import RESERVED_GROUP, GroupRecord, StoredCard
 from tests.fake_framework import ERROR_TEXT, FakeContainer, FakeFramework, FakeGroup, factory_of
 from tests.hostile import CORPUS, corpus_fragments
 from tests.reconcile_world import (
@@ -102,6 +102,10 @@ class Scene:
     def members(self, name: str) -> list[str]:
         [group] = [g for g in self.mine.named if g.name == name]
         return sorted(group.members)
+
+    def groups(self) -> dict[str, list[str]]:
+        """Every group of the test container with its members."""
+        return {g.name: sorted(g.members) for g in self.mine.named}
 
 
 @pytest.fixture
@@ -204,13 +208,13 @@ def test_a_rerun_with_no_merge_removes_the_earlier_groups_and_makes_the_same_one
     scene: Scene,
 ) -> None:
     scene.run(typed="y\n")
-    first = {g.name: sorted(g.members) for g in scene.mine.named}
+    first = scene.groups()
 
     result = scene.run(typed="y\n")
 
     assert f"remove 2 earlier groups and create 2 in {TEST_CONTAINER}? [y/N/p]" in result.out
     assert result.out.endswith("removed 2 groups, created 2 groups\n")
-    assert {g.name: sorted(g.members) for g in scene.mine.named} == first
+    assert scene.groups() == first
     assert len(scene.mine.named) == 2
 
 
@@ -293,28 +297,33 @@ def test_a_deletion_that_fails_once_is_asked_again_after_the_group_is_emptied(
     assert len(scene.mine.cards) == 4
 
 
-def test_a_group_that_will_not_go_is_kept_its_name_is_not_made_twice_and_the_rest_is_done(
+def test_a_group_that_will_not_go_is_kept_and_the_other_set_is_made_under_a_free_number(
     scene: Scene,
 ) -> None:
     """The refusal of the framework that the operator met (run A6, error 134092), when even
-    emptying the group does not help: the other groups are removed, no card is touched, the run
-    says what stays and the error number, and does not promise that a rerun repairs it."""
+    emptying the group does not help: the other group is removed, the set that is left is made
+    under the next free number instead of the name the kept group holds, no card is touched, the
+    run says what stays, the number it got and the error number, and does not promise that a rerun
+    repairs the kept group."""
     scene.run(typed="y\n")
     scene.mine.merge(scene.mine.ids[0], scene.mine.ids[1], MERGED)
     scene.framework.fails = {"empty_group"}
+    stuck = scene.members("Glovebox: duplicates 1")
 
     broken = scene.run(typed="y\n")
 
     assert broken.status == 1 and broken.err == f"glovebox: {Refusal.GROUP_WRITE.value}\n"
     assert "repair" not in broken.err and "next run" not in broken.err
     assert broken.out.endswith(
-        "removed 1 group, created 0 groups\n"
-        "1 group could not be removed (kept as it is), 1 group not made, "
-        "framework error codes 134092\n"
+        "removed 1 group, created 1 group\n"
+        "set 1 made as Glovebox: duplicates 2\n"
+        "1 group could not be removed (kept as it is), framework error codes 134092\n"
     )
-    # The group of the merged cards stays as it was, the other was removed, nothing was made
-    # under the name that the kept group holds, and the cards are the three that were left.
-    assert scene.names() == ["Glovebox: duplicates 1"]
+    # The group of the merged cards stays as it was; the set that is left (the first of this
+    # plan) has its own group under the next free number; the cards are the three that were left.
+    assert scene.names() == ["Glovebox: duplicates 1", "Glovebox: duplicates 2"]
+    assert scene.members("Glovebox: duplicates 1") == stuck
+    assert scene.members("Glovebox: duplicates 2") == sorted(scene.mine.ids[:2])
     assert len(scene.mine.cards) == 3
     scene.framework.fails = set()
 
@@ -322,6 +331,166 @@ def test_a_group_that_will_not_go_is_kept_its_name_is_not_made_twice_and_the_res
 
     assert repaired.status == 0 and scene.names() == ["Glovebox: duplicates 1"]
     assert scene.members("Glovebox: duplicates 1") == sorted(scene.mine.ids[:2])
+
+
+THIRD_ONE = person("Gina", "Third", numbers=("+49 155 50301",))
+THIRD_TWO = person("Gerda", "Third", numbers=("+4915550301",))
+
+
+def stuck_scene(tmp_path: Path, pairs: int = 3, merged: int = 1) -> Scene:
+    """A test container of `pairs` fictional pairs, each in a group, with the first `merged` pairs
+    merged by hand and their groups refused for good (the emptying step fails)."""
+    cards = [ROBERT, BOBBY, ELLA_ONE, ELLA_TWO, THIRD_ONE, THIRD_TWO][: pairs * 2]
+    scene = Scene(tmp_path, *cards)
+    scene.run(typed="y\n")
+    for pair in range(merged):
+        scene.mine.merge(
+            scene.mine.ids[0],
+            scene.mine.ids[1],
+            person("Merged", f"Pair{pair}", numbers=(f"+49 155 5040{pair}",)),
+        )
+    scene.framework.fails = {"empty_group"}
+    return scene
+
+
+def test_a_set_keeps_its_own_number_where_it_is_free_and_only_the_collision_moves(
+    tmp_path: Path,
+) -> None:
+    scene = stuck_scene(tmp_path)  # groups 1, 2, 3; the first pair merged: 1 is stuck
+    stuck = scene.members("Glovebox: duplicates 1")
+    # The plan is now: set 1 (the second pair), set 2 (the third pair).
+    second, third = scene.mine.ids[0:2], scene.mine.ids[2:4]
+
+    result = scene.run(typed="y\n")
+
+    assert result.status == 1
+    assert result.out.endswith(
+        "removed 2 groups, created 2 groups\n"
+        "set 1 made as Glovebox: duplicates 3\n"
+        "1 group could not be removed (kept as it is), framework error codes 134092\n"
+    )
+    # Set 2 keeps its number, set 1 takes the next one that no kept or new group holds.
+    assert scene.names() == [f"Glovebox: duplicates {n}" for n in (1, 2, 3)]
+    assert scene.members("Glovebox: duplicates 1") == stuck
+    assert scene.members("Glovebox: duplicates 2") == sorted(third)
+    assert scene.members("Glovebox: duplicates 3") == sorted(second)
+
+
+def test_the_numbers_skip_every_kept_group_and_every_group_made_in_the_run(
+    tmp_path: Path,
+) -> None:
+    scene = stuck_scene(tmp_path, merged=2)  # groups 1 and 2 stuck, one set left: planned 1
+    left = scene.mine.ids[:2]
+
+    result = scene.run(typed="y\n")
+
+    assert result.out.endswith(
+        "removed 1 group, created 1 group\n"
+        "set 1 made as Glovebox: duplicates 3\n"
+        "2 groups could not be removed (kept as it is), framework error codes 134092\n"
+    )
+    assert scene.names() == [f"Glovebox: duplicates {n}" for n in (1, 2, 3)]
+    assert scene.members("Glovebox: duplicates 3") == sorted(left)
+
+
+def test_a_stuck_group_that_stays_stuck_is_met_again_by_every_rerun_and_nothing_piles_up(
+    tmp_path: Path,
+) -> None:
+    scene = stuck_scene(tmp_path)
+    scene.run(typed="y\n")
+    after_first = scene.groups()
+
+    second = scene.run(typed="y\n")
+    third = scene.run(typed="y\n")
+
+    # The kept group is asked for again each time and still refused; the others are removed and
+    # made again under the same numbers, so that the container does not grow.
+    assert f"remove 3 earlier groups and create 2 in {TEST_CONTAINER}? [y/N/p]" in third.out
+    assert second.status == third.status == 1
+    assert second.out.splitlines()[-3:] == third.out.splitlines()[-3:]
+    assert scene.groups() == after_first
+    assert len(scene.mine.cards) == 5
+
+
+def test_a_save_that_fails_for_one_set_is_counted_and_the_next_set_is_still_made(
+    tmp_path: Path,
+) -> None:
+    scene = stuck_scene(tmp_path)
+    scene.framework.fail_next("add_group", 1)
+
+    result = scene.run(typed="y\n")
+
+    # Two sets, the first of them (planned number 1, held by the kept group) failed to save: it
+    # is the one that is not made, and the other is made under its own number.
+    assert result.status == 1
+    assert result.out.endswith(
+        "removed 2 groups, created 1 group\n"
+        "1 group could not be removed (kept as it is), 1 group not made, "
+        "framework error codes 134092\n"
+    )
+    assert scene.names() == ["Glovebox: duplicates 1", "Glovebox: duplicates 2"]
+    assert len(scene.mine.cards) == 5
+
+
+def test_the_confirmed_cleanup_removes_what_it_can_says_what_stays_and_makes_no_group(
+    tmp_path: Path,
+) -> None:
+    scene = stuck_scene(tmp_path)
+    stuck = scene.members("Glovebox: duplicates 1")
+    cards = list(scene.mine.ids)
+
+    result = scene.run("--cleanup", typed="y\n")
+
+    assert result.status == 1 and result.err == f"glovebox: {Refusal.GROUP_WRITE.value}\n"
+    assert "remove 3 groups? [y/N]" in result.out
+    assert result.out.endswith(
+        "removed 2 groups, created 0 groups\n"
+        "1 group could not be removed (kept as it is), framework error codes 134092\n"
+    )
+    assert scene.names() == ["Glovebox: duplicates 1"] and scene.members(scene.names()[0]) == stuck
+    assert list(scene.mine.ids) == cards and len(scene.mine.cards) == 5
+    assert "add_group" not in " ".join(scene.framework.write_calls()[3:])
+
+
+def test_a_run_that_is_declined_changes_nothing_while_a_group_is_stuck(tmp_path: Path) -> None:
+    scene = stuck_scene(tmp_path)
+    before = scene.groups()
+    writes = len(scene.framework.write_calls())
+
+    for typed, flags in (("n\n", ()), ("\n", ()), ("n\n", ("--cleanup",)), ("p\nn\nn\nn\n", ())):
+        result = scene.run(*flags, typed=typed)
+
+        assert result.status == 1 and result.out.endswith(f"{NOTHING_CONFIRMED}\n")
+        assert scene.groups() == before
+    assert len(scene.framework.write_calls()) == writes
+
+
+def test_piped_output_with_a_stuck_group_is_counts_and_writes_and_removes_nothing(
+    tmp_path: Path,
+) -> None:
+    scene = stuck_scene(tmp_path)
+    before = scene.groups()
+    writes = len(scene.framework.write_calls())
+
+    plan = scene.run(terminal=False, typed="y\ny\n")
+    cleanup = scene.run("--cleanup", terminal=False, typed="y\n")
+
+    assert plan.status == cleanup.status == 0
+    assert plan.out == "sets: 2\ncards in sets: 4\nearlier groups: 3\n"
+    assert cleanup.out == "earlier groups: 3\n"
+    assert scene.groups() == before
+    assert len(scene.framework.write_calls()) == writes
+
+
+def test_a_group_made_under_another_number_is_still_a_reserved_name_of_the_pinned_container(
+    tmp_path: Path,
+) -> None:
+    scene = stuck_scene(tmp_path)
+    scene.run(typed="y\n")
+
+    assert all(RESERVED_GROUP.fullmatch(name) for name in scene.names())
+    assert scene.names(scene.cloud) == [] and len(scene.cloud.cards) == 1
+    assert all(call.endswith(f":{MINE}") for call in scene.framework.write_calls())
 
 
 def test_a_group_emptied_whose_deletion_then_fails_stays_empty_and_is_said_to_stay(
@@ -336,11 +505,10 @@ def test_a_group_emptied_whose_deletion_then_fails_stays_empty_and_is_said_to_st
     broken = scene.run(typed="y\n")
 
     assert broken.status == 1
-    assert "1 group could not be removed (kept as it is), 1 group not made" in broken.out
-    assert (
-        scene.names() == ["Glovebox: duplicates 1"]
-        and scene.members("Glovebox: duplicates 1") == []
-    )
+    assert "1 group could not be removed (kept as it is)" in broken.out
+    assert "not made" not in broken.out and "set 1 made as Glovebox: duplicates 2" in broken.out
+    assert scene.names() == ["Glovebox: duplicates 1", "Glovebox: duplicates 2"]
+    assert scene.members("Glovebox: duplicates 1") == []
     assert len(scene.mine.cards) == 3
 
 
@@ -881,6 +1049,22 @@ def test_the_guide_says_what_the_command_writes() -> None:
 
     assert "contacts duplicates" in section and "Glovebox: duplicates N" in section
     assert "--cleanup" in section and "reserved" in section and "never merges" in section
+
+
+def test_the_documents_state_the_number_rule_and_the_note_comparison() -> None:
+    guide = (DOCS / "contact-labels.md").read_text().split("### Duplicates", 1)[1]
+    spec = (DOCS / "prd" / "contacts-source-of-truth.md").read_text()
+    runs = (DOCS / "environments.md").read_text().split("## Grouping duplicates", 1)[1]
+
+    assert "next free number" in guide.split("\n## ", 1)[0]
+    rule = spec.split("The plan-number rule (GLB-3.12)", 1)[1].split("\n- **", 1)[0]
+    assert "next free number" in rule and "no two groups carry one name" in rule
+    comparison = spec.split("### A group that Contacts will not delete", 1)[1].split("\n## ", 1)[0]
+    assert "The error code alone is not proof" in comparison and "134092" in comparison
+    assert "Safe recovery" in comparison and "Never a note's content" in comparison
+    notes = runs.split("**The note comparison (GLB-3.12).**", 1)[1].split("\n**B. ", 1)[0]
+    assert "no note, name, number or identifier goes in a report" in notes
+    assert "`--cleanup` answered `y`" in notes or "`--cleanup`, answered `y`" in notes
 
 
 def test_every_operator_run_that_can_write_starts_with_a_mode_0600_backup_of_the_gate() -> None:

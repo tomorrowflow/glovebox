@@ -31,6 +31,7 @@ from glovebox.contacts.framework_api import (
     FrameworkFailed,
     GroupRecord,
     StoredCard,
+    duplicates_group_name,
 )
 from glovebox.contacts.live import (
     FrameworkFactory,
@@ -45,8 +46,15 @@ from glovebox.contacts.live import (
 
 @dataclass(frozen=True)
 class NewGroup:
-    name: str
+    """A group to make for the set `number` of the plan. It is named for that number unless a
+    group that stays holds the name (`GroupBook.replace` then takes the next free one)."""
+
+    number: int
     members: tuple[str, ...]  # identifiers of cards of the pinned container
+
+    @property
+    def name(self) -> str:
+        return duplicates_group_name(self.number)
 
 
 @dataclass(frozen=True)
@@ -62,16 +70,30 @@ class GroupRead:
 
 
 @dataclass(frozen=True)
+class Renumbered:
+    """A group made under another number than its set's, because a kept group holds that name."""
+
+    set_number: int
+    group_number: int
+
+    @property
+    def group_name(self) -> str:
+        return duplicates_group_name(self.group_number)
+
+
+@dataclass(frozen=True)
 class Replaced:
     """What a `replace` did, in counts. `kept` are the groups the framework would not remove,
-    `unmade` the groups that were not made (a save that failed, or a name that a kept group still
-    holds), and `codes` the numbers of the framework's errors, which say nothing of a card."""
+    `unmade` the groups whose save failed, `codes` the numbers of the framework's errors, which
+    say nothing of a card, and `renumbered` the groups that were made under another number than
+    their set's."""
 
     removed: int
     created: int
     kept: int
     unmade: int
     codes: tuple[int, ...]
+    renumbered: tuple[Renumbered, ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -156,9 +178,11 @@ class GroupBook:
         done stays, and the counts say what is not. A removal the framework refuses is asked
         again once after the group is emptied, which takes its cards out of it and changes none
         (the framework refused to delete a group in which the operator had merged cards, with a
-        Core Data error); a group that still will not go is kept, and a set whose group name a
-        kept group holds is not made again, since two groups would carry one name. A group whose
-        name is not a reserved one is never removed."""
+        Core Data error); a group that still will not go is kept as it is. No two groups carry
+        one name: a set keeps the number of its plan unless a kept group holds that name, and
+        is then made under the next free number (`_allocate`), so that a group that is stuck
+        does not keep the others from being made. A group whose name is not a reserved one is
+        never removed."""
         framework = connect(self._factory, self._config.marker)
         try:
             open_access(framework)
@@ -177,19 +201,39 @@ class GroupBook:
             else:
                 kept.append(group)
                 codes.update(_numbers(failure))
-        taken = {group.name for group in kept}
-        for new in create:
-            if new.name in taken:
-                unmade += 1
-                continue
+        renumbered: list[Renumbered] = []
+        for new, number in _allocate(create, {group.name for group in kept}):
             try:
-                framework.add_group(pinned, new.name, new.members)
+                framework.add_group(pinned, duplicates_group_name(number), new.members)
             except FrameworkFailed as failed:
                 unmade += 1
                 codes.update(_numbers(failed))
             else:
                 created += 1
-        return Replaced(removed, created, len(kept), unmade, tuple(sorted(codes)))
+                if number != new.number:
+                    renumbered.append(Renumbered(new.number, number))
+        return Replaced(
+            removed, created, len(kept), unmade, tuple(sorted(codes)), tuple(renumbered)
+        )
+
+
+def _allocate(create: Sequence[NewGroup], held: set[str]) -> list[tuple[NewGroup, int]]:
+    """The number each group is made under, in the order of `create`. A set whose name is not
+    one of `held` (the names of the groups that stay) keeps its number; each of the others takes
+    the next number above its own that is not held, not another set's own and not given out
+    before, so that no name is used twice. A number given to a group whose save then fails is
+    not used again in the run."""
+    made_under = {new.number: new.number for new in create if new.name not in held}
+    taken = held | {duplicates_group_name(number) for number in made_under}
+    for new in create:
+        if new.number in made_under:
+            continue
+        number = new.number + 1
+        while duplicates_group_name(number) in taken:
+            number += 1
+        made_under[new.number] = number
+        taken.add(duplicates_group_name(number))
+    return [(new, made_under[new.number]) for new in create]
 
 
 def _numbers(failure: FrameworkFailed) -> list[int]:
