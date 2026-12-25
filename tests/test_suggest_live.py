@@ -1,10 +1,10 @@
-"""`glovebox label suggest --contacts`: the people from the live book, the reconciliation's counts
-first, and the ties a store gives written with a confirmed person (GLB-3.06).
+"""`glovebox label suggest`: the people from the live book, the reconciliation's counts first, and
+the ties a store gives written with a confirmed person (GLB-3.06).
 
-The existing suggest tests run through the live book as they do through a vCard
-(`tests/suggest_world.py`, `book_source`); these are the tests of what is new. The book is the
-`FakeBook` of the fictional cast, which has no call that writes, and the stores are the synthetic
-`chat.db`, `wacli.db` and `session.db` of `tests/suggest_fixtures.py`. Nothing touches Contacts.
+The other suggest tests run over the same fake book (`tests/suggest_world.py`); these are the
+tests of the live book's own parts. The book is the `FakeBook` of the fictional cast, which has
+no call that writes, and the stores are the synthetic `chat.db`, `wacli.db` and `session.db` of
+`tests/suggest_fixtures.py`. Nothing touches Contacts.
 """
 
 import io
@@ -17,15 +17,14 @@ import pytest
 
 from glovebox import cli
 from glovebox.access import GATE_ORIGIN, Access
-from glovebox.contacts.book import YES_REFUSED, Refusal
+from glovebox.contacts.book import FILE_REFUSED, YES_REFUSED, Refusal
 from glovebox.contacts.card import Card
 from glovebox.suggest import command
-from glovebox.suggest.events import SuggestError
 from tests.conftest import clean_environment
 from tests.fake_book import FakeBook
 from tests.fake_framework import FakeContainer, FakeFramework, factory_of
 from tests.reconcile_world import World as ReconcileWorld
-from tests.suggest_fixtures import NOW_AT, Session, address_book, card, converse
+from tests.suggest_fixtures import NOW_AT, Session, converse
 from tests.suggest_world import Terminal, World, make_world
 
 BOB = "+4915550101"
@@ -56,15 +55,13 @@ def link(world: World, lid: str, number: str) -> None:
 
 
 def run(world: World, book: FakeBook, *, typed: str = "", terminal: bool = True) -> tuple[int, str]:
-    """`label suggest --contacts` over `book`, on a terminal or not."""
+    """`label suggest` over `book`, on a terminal or not."""
     out = Terminal() if terminal else io.StringIO()
     stdin = Terminal(typed) if terminal else io.StringIO(typed)
     status = command.run(
-        None,
         world.config,
         top=command.DEFAULT_TOP,
         region=None,
-        yes=False,
         now=NOW_AT,
         out=out,
         stdin=stdin,
@@ -133,7 +130,7 @@ def test_the_counts_of_the_reconciliation_come_first_and_name_no_one(world: Worl
     ]
     assert "for people on a card (1 cards, 1 identities; 0 more follow their card):" in counts
     assert "Robert" not in counts and "Bob Sample" not in counts and BOB not in counts
-    assert f"`glovebox label import --contacts --config {world.config}`" in output
+    assert f"`glovebox label import --config {world.config}`" in output
     assert book.reads == 1
 
 
@@ -169,36 +166,24 @@ def test_nothing_is_said_of_an_address_book_file_to_delete(world: World) -> None
 # -- --yes, a file and a refused book
 
 
-def test_yes_is_refused_before_the_book_is_read(world: World) -> None:
+def test_the_command_line_refuses_yes_and_a_file_before_anything_is_read(world: World) -> None:
     book = FakeBook(BOB_CARD)
+    before = gate_state(world.db)
 
-    with pytest.raises(SuggestError, match="--yes is not accepted with --contacts"):
-        command.run(
-            None,
-            world.config,
-            top=100,
-            region=None,
-            yes=True,
-            now=NOW_AT,
-            out=io.StringIO(),
-            stdin=io.StringIO(),
-            live=book,
-        )
-
-    assert book.reads == 0
-
-
-def test_the_command_line_refuses_yes_a_file_and_no_people(world: World) -> None:
-    book = FakeBook(BOB_CARD)
-
-    yes = run_cli(world, "--contacts", "--yes", book=book)
-    both = run_cli(world, "--contacts", "x.vcf", book=book)
-    neither = run_cli(world, book=book)
+    yes = run_cli(world, "--yes", book=book)
+    named = run_cli(world, "contacts-export.txt", book=book)
+    both = run_cli(world, "--yes", "contacts-export.txt", book=book)
 
     assert yes == (1, "", f"glovebox: {YES_REFUSED}\n")
-    assert both == (1, "", "glovebox: give a file or --contacts, not both\n")
-    assert neither == (1, "", "glovebox: give the .vcf file, or --contacts\n")
+    assert named == (1, "", f"glovebox: {FILE_REFUSED}\n")
+    assert both == yes  # the same fixed lines as before, `--yes` first
     assert book.reads == 0
+    assert gate_state(world.db) == before
+
+
+def test_the_flag_that_chose_the_live_book_is_gone(world: World) -> None:
+    with pytest.raises(SystemExit):
+        run_cli(world, "--contacts", book=FakeBook(BOB_CARD))
 
 
 def test_a_book_that_is_not_the_whole_book_proposes_nothing_and_says_why(world: World) -> None:
@@ -206,7 +191,7 @@ def test_a_book_that_is_not_the_whole_book_proposes_nothing_and_says_why(world: 
     book = FakeBook(BOB_CARD, refuses=Refusal.PERMISSION_DENIED)
     before = gate_state(world.db)
 
-    status, out, err = run_cli(world, "--contacts", book=book)
+    status, out, err = run_cli(world, book=book)
 
     assert (status, out) == (1, "")
     assert err == f"glovebox: {Refusal.PERMISSION_DENIED.value}\n"
@@ -214,7 +199,7 @@ def test_a_book_that_is_not_the_whole_book_proposes_nothing_and_says_why(world: 
 
 
 def test_without_a_pin_nothing_is_read(world: World) -> None:
-    status, out, err = run_cli(world, "--contacts")
+    status, out, err = run_cli(world)
 
     assert (status, out) == (1, "")
     assert err == f"glovebox: {Refusal.NO_PIN.value}\n"
@@ -231,7 +216,7 @@ def test_a_test_config_over_the_service_database_is_refused_before_anything_is_r
     constructed: list[str] = []
     before = world.db.read_bytes()
 
-    status, out, err = run_cli(world, "--contacts", framework=framework, constructed=constructed)
+    status, out, err = run_cli(world, framework=framework, constructed=constructed)
 
     assert (status, out) == (1, "")
     assert err == f"glovebox: {Refusal.TEST_GATE_LIVE.value}\n"
@@ -248,7 +233,7 @@ def test_the_region_of_the_config_is_the_default_of_the_run(world: World) -> Non
         )
     )
 
-    status, out, err = run_cli(world, "--contacts", framework=framework)
+    status, out, err = run_cli(world, framework=framework)
 
     assert (status, err) == (0, "")
     assert "region DE" in out
@@ -483,28 +468,6 @@ def test_the_end_of_the_input_at_the_bulk_question_asks_no_label_and_no_tie_ques
     assert gate_state(world.db) == before
 
 
-def test_a_vcard_run_goes_on_to_its_label_questions_after_the_end_of_the_input_as_it_did(
-    world: World,
-) -> None:
-    for number in ("+4915550104", "+4915550105"):
-        converse(world.messages, number, sent=[0, 1, 2], received=[3])
-    out = Terminal()
-
-    command.run(
-        address_book(world.tmp_path, card("Dora Quinn", numbers=("+4915550104",))),
-        world.config,
-        top=100,
-        region=None,
-        yes=False,
-        now=NOW_AT,
-        out=out,
-        stdin=Terminal(""),
-    )
-
-    assert "write 1 label(s) for 1 contact(s)? [y/N] " in out.getvalue()
-    assert "u1 +4915550105: label?" in out.getvalue()
-
-
 def test_a_newly_given_tie_is_listed_on_a_pipe_and_never_written_there(world: World) -> None:
     lid_chat(world)
     link(world, LID, "4915550101")
@@ -573,11 +536,9 @@ def test_a_label_that_lands_while_the_questions_are_asked_is_kept_and_so_is_its_
 
     out = Terminal()
     status = command.run(
-        None,
         world.config,
         top=100,
         region=None,
-        yes=False,
         now=NOW_AT,
         out=out,
         stdin=Meanwhile("y\n"),
@@ -592,8 +553,8 @@ def test_a_label_that_lands_while_the_questions_are_asked_is_kept_and_so_is_its_
     assert access.contact_ties() == []
 
 
-# -- the safeguards of GLB-2.04 hold over the live book (the others run through the book in the
-# modules that `book_source` parametrizes: typed-only mail senders, provider names discarded)
+# -- the safeguards of GLB-2.04 hold over the live book (the others are in the modules that run
+# over the same fake book: typed-only mail senders, provider names discarded)
 
 
 def test_a_name_a_messenger_holds_is_offered_by_its_key_on_a_terminal_and_never_on_a_pipe(

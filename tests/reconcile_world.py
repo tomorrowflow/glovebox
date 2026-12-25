@@ -1,4 +1,4 @@
-"""A world for the tests of `glovebox label import --contacts` (GLB-3.04): a gate database, a
+"""A world for the tests of `glovebox label import` (GLB-3.04): a gate database, a
 `FakeBook` of the fictional cast, and the command run in this process over streams that are a
 terminal or not. Nothing here touches Contacts; every name, address and number is fictional.
 """
@@ -70,12 +70,12 @@ class World:
         stdin: io.StringIO | None = None,
         out_is_terminal: bool | None = None,
     ) -> Result:
-        """`label import --contacts` over `book`, typing `typed`, on a terminal or not (`stdin`
+        """`label import` over `book`, typing `typed`, on a terminal or not (`stdin`
         and `out_is_terminal` choose one stream apart)."""
         out_terminal = terminal if out_is_terminal is None else out_is_terminal
         out = Terminal() if out_terminal else io.StringIO()
         return self.cli(
-            ["label", "import", "--contacts", *args],
+            ["label", "import", *args],
             book=book,
             stdin=stdin or (Terminal(typed) if terminal else io.StringIO(typed)),
             out=out,
@@ -119,7 +119,7 @@ class World:
         marker: str = "date_field",
         terminal: bool = True,
     ) -> Result:
-        """`label import --contacts --config` over `book`, on a terminal or not, with `writer` to
+        """`label import --config` over `book`, on a terminal or not, with `writer` to
         make the cards of the confirmed `new card` lines: the config names the writer's
         container."""
         config = self.db.parent / "sidecar.json"
@@ -130,7 +130,7 @@ class World:
         config.write_text(json.dumps(document), encoding="utf-8")
         config.chmod(0o600)
         return self.cli(
-            ["label", "import", "--contacts", "--config", str(config), *args],
+            ["label", "import", "--config", str(config), *args],
             book=book,
             stdin=Terminal(typed) if terminal else io.StringIO(typed),
             out=Terminal() if terminal else io.StringIO(),

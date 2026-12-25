@@ -7,22 +7,25 @@ the day N days before the pinned clock (`tests.conftest.NOW`). All names, IDs an
 fictional.
 """
 
+import io
 import os
 import pty
 import sqlite3
-import subprocess
-import sys
 from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from glovebox import cli
 from glovebox.access import Access, LabelTie
+from glovebox.contacts.card import Card
 from glovebox.suggest.events import SuggestError
 from tests.conftest import clean_environment, operator
+from tests.fake_book import FakeBook
 from tests.signal_desktop_fixtures import CANNED_SIGNAL, canned_signal, millis
 from tests.suggest_fixtures import (
+    NOW_AT,
     Messages,
     Session,
     Wacli,
@@ -30,19 +33,15 @@ from tests.suggest_fixtures import (
     converse,
     sidecar_config,
 )
-from tests.suggest_world import (  # noqa: F401
+from tests.suggest_world import (
     ELLA,
     Terminal,
     World,
-    book_source,
     make_world,
     own_plan,
     section,
     suggest,
 )
-
-# Every test of this module runs through the vCard and through the live book (GLB-3.06).
-pytestmark = pytest.mark.usefixtures("book_source")
 
 BOB = "+4915550101"
 BOB_JID = "4915550101@s.whatsapp.net"
@@ -83,7 +82,7 @@ def test_a_number_on_no_card_is_listed_with_its_days_and_the_rule_it_misses(
         "     1 contact days, last 2026-01-05, received: no, score 0.99"
         "   not eligible: 1 of 3 contact days, nothing received",
     ]
-    assert "no question is asked: one is asked on a terminal, and not with --yes\n" in output
+    assert "no question is asked: one is asked on a terminal only\n" in output
     assert "unmatched messenger IDs: 4" in output  # all of them, a contact day or not
 
 
@@ -185,7 +184,7 @@ def test_a_signal_chat_that_hides_its_number_is_listed_under_its_service_id(
     assert "unmatched messenger IDs: 1" in output
 
 
-def test_the_other_ids_of_a_chat_are_labeled_with_a_person_from_a_card_even_under_yes(
+def test_the_other_ids_of_a_chat_are_labeled_with_a_person_from_a_card_off_a_terminal(
     world: World,
 ) -> None:
     converse(world.messages, BOB, sent=[0, 1, 2], received=[3])
@@ -195,7 +194,7 @@ def test_the_other_ids_of_a_chat_are_labeled_with_a_person_from_a_card_even_unde
     world.wacli.message(BOB_JID, age=6, sent=True, sender="4915550888@s.whatsapp.net")
     contacts = world.contacts(card("Bob Sample", numbers=(BOB,)))
 
-    status, output = suggest(world, contacts, yes=True)
+    status, output = suggest(world, contacts, typed="y\n")
 
     assert status == 0
     row = next(line.split("\t") for line in output.splitlines() if line.startswith("1\t"))
@@ -233,7 +232,7 @@ def test_a_sender_id_that_spells_the_number_of_another_card_is_not_added_to_a_pe
         card("Bob Sample", numbers=(BOB,)), card("Dan Dunn", numbers=("+4915550777",))
     )
 
-    status, _ = suggest(world, contacts, yes=True)
+    status, _ = suggest(world, contacts, typed="y\n")
 
     assert status == 0
     assert world.labels() == [f"{BOB}\tBob Sample", f"{BOB_JID}\tBob Sample"]
@@ -249,7 +248,7 @@ def test_an_id_that_two_chats_record_is_the_other_id_of_neither(world: World) ->
     world.wacli.message(BOB_JID, age=4, sent=False, sender="4915550101:12@s.whatsapp.net")
     contacts = world.contacts(card("Bob Sample", numbers=(BOB,)))
 
-    status, output = suggest(world, contacts, yes=True)
+    status, output = suggest(world, contacts, typed="y\n")
 
     assert status == 0
     assert sorted(line.split("\t")[0] for line in world.labels()) == [
@@ -270,7 +269,7 @@ def test_both_keys_of_a_signal_conversation_are_labeled_with_the_person_on_the_c
         world.tmp_path, world.db, {"kind": CANNED_SIGNAL[0], **CANNED_SIGNAL[1]}
     )
 
-    status, _ = suggest(world, world.contacts(card("Bob Sample", numbers=(BOB,))), yes=True)
+    status, _ = suggest(world, world.contacts(card("Bob Sample", numbers=(BOB,))), typed="y\n")
 
     assert status == 0
     assert world.labels() == [f"{BOB}\tBob Sample", f"{SERVICE_ID}\tBob Sample"]
@@ -285,7 +284,7 @@ def test_a_lid_that_the_map_joins_to_a_card_is_the_persons_and_gets_the_persons_
     world.wacli.message(LID, age=3, sent=False)
     contacts = world.contacts(card("Bob Sample", numbers=(BOB,)))
 
-    status, output = suggest(world, contacts, yes=True)
+    status, output = suggest(world, contacts, typed="y\n")
 
     assert status == 0
     assert "unmatched messenger IDs: 0" in output
@@ -296,7 +295,7 @@ def test_a_lid_that_the_map_joins_to_a_card_is_the_persons_and_gets_the_persons_
     (world.tmp_path / "session.db").unlink()
     operator(world.db, "label", "remove", "--contact", BOB)
     operator(world.db, "label", "remove", "--contact", LID)
-    status, output = suggest(world, contacts, yes=True)
+    status, output = suggest(world, contacts, typed="y\n")
     assert world.labels() == []
     assert f"whatsapp {LID} (number hidden (LID))" in output
 
@@ -309,7 +308,7 @@ def test_a_lid_in_the_phone_column_of_the_map_is_never_a_card_s_number(world: Wo
     world.wacli.message(LID, age=3, sent=False)
     contacts = world.contacts(card("Bob Sample", numbers=(BOB,)))
 
-    status, output = suggest(world, contacts, yes=True)
+    status, output = suggest(world, contacts, typed="y\n")
 
     assert status == 0
     assert world.labels() == []
@@ -318,7 +317,7 @@ def test_a_lid_in_the_phone_column_of_the_map_is_never_a_card_s_number(world: Wo
     # The same row with the valid spelling of the number joins the chat to the card.
     with sqlite3.connect(session.path) as database:
         database.execute("update whatsmeow_lid_map set pn = '4915550101@s.whatsapp.net'")
-    suggest(world, contacts, yes=True)
+    suggest(world, contacts, typed="y\n")
     assert world.labels() == [f"{BOB}\tBob Sample", f"{LID}\tBob Sample"]
 
 
@@ -343,7 +342,7 @@ def test_a_lid_that_two_stores_tie_to_two_cards_belongs_to_neither(
         card("Alice Ahn", numbers=(BOB,)), card("Bea Berg", numbers=("+4915550102",))
     )
 
-    status, output = suggest(world, contacts, yes=True)
+    status, output = suggest(world, contacts, typed="y\n")
 
     assert status == 0
     assert world.labels() == []  # neither card was given the chat's days or its LID
@@ -381,7 +380,7 @@ def test_a_sender_id_takes_no_number_from_a_chat_whose_own_number_another_store_
         card("Alice Ahn", numbers=(BOB,)), card("Bea Berg", numbers=("+4915550102",))
     )
 
-    status, output = suggest(world, contacts, yes=True)
+    status, output = suggest(world, contacts, typed="y\n")
 
     assert status == 0
     assert world.labels() == []  # neither card inherited the alias's events or its ID
@@ -416,7 +415,7 @@ def test_a_lid_that_one_store_ties_to_two_numbers_is_not_joined_by_another_store
         card("Alice Ahn", numbers=(BOB,)), card("Bea Berg", numbers=("+4915550102",))
     )
 
-    status, output = suggest(world, contacts, yes=True)
+    status, output = suggest(world, contacts, typed="y\n")
 
     assert status == 0
     assert world.labels() == []  # neither card was given the chat's days or its LID
@@ -530,28 +529,29 @@ def test_find_chooses_by_number_or_by_the_name_of_a_card_before_the_cut(world: W
         suggest(world, contacts, find="  ")
 
 
-def test_find_changes_nothing_that_the_bulk_answer_and_yes_write(world: World) -> None:
+def test_find_changes_nothing_that_the_bulk_answer_writes(world: World) -> None:
     converse(world.messages, ELLA, sent=[0, 1, 2], received=[3])
     three_numbers(world)
     contacts = world.contacts()
 
-    status, _ = suggest(world, contacts, find="0102", yes=True)
+    status, _ = suggest(world, contacts, find="0102", typed="y\n")
 
     assert status == 0
     assert world.labels() == [f"{ELLA}\tElla Aaltonen"]
 
 
-def test_nothing_is_asked_off_a_terminal_and_nothing_is_asked_under_yes(world: World) -> None:
+def test_no_line_is_asked_off_a_terminal_and_the_bulk_answer_writes_only_the_people(
+    world: World,
+) -> None:
     three_numbers(world)
     converse(world.messages, ELLA, sent=[0, 1, 2], received=[3])
     contacts = world.contacts()
 
-    piped, piped_output = suggest(world, contacts, typed="y\nBob\nBob\nBob\n")
-    under_yes, yes_output = suggest(world, contacts, terminal=True, yes=True, typed="Bob\n")
+    piped, output = suggest(world, contacts, typed="y\nBob\nBob\nBob\n")
 
-    assert (piped, under_yes) == (0, 0)  # the bulk "y" wrote Ella and nothing else
-    assert "label?" not in piped_output + yes_output
-    assert "no question is asked" in piped_output and "no question is asked" in yes_output
+    assert piped == 0  # the bulk "y" wrote Ella and nothing else
+    assert "label?" not in output
+    assert "no question is asked: one is asked on a terminal only\n" in output
     assert world.labels() == [f"{ELLA}\tElla Aaltonen"]
 
 
@@ -727,29 +727,31 @@ def test_the_real_command_asks_on_a_terminal_and_writes_what_the_operator_typed(
         world.wacli.message(LID, age=age, sent=True)
     contacts = world.contacts()
     master, slave = pty.openpty()
-    argv = [
-        sys.executable,
-        "-m",
-        "glovebox",
-        "label",
-        "suggest",
-        str(contacts),
-        "--config",
-        str(world.config),
-    ]
-    environment = clean_environment(world.db)
-    with subprocess.Popen(
-        argv, stdin=slave, stdout=slave, stderr=subprocess.PIPE, env=environment, text=True
-    ) as child:
-        os.close(slave)
-        os.write(master, b"Tobias Test\n")
-        output = _until_closed(master)
-        status = child.wait(timeout=60)
+    # The label, and "no" to the question whether to add a card for the person just confirmed.
+    os.write(master, b"Tobias Test\nn\n")
+    err = io.StringIO()
+    # The command line runs in this process (the book is a fake one), on the real terminal that
+    # a pseudo-terminal is: both streams are its slave side, whose `isatty` is true.
+    with (
+        open(os.dup(slave), "w", encoding="utf-8") as out,
+        open(slave, encoding="utf-8") as stdin,
+    ):
+        status = cli.run(
+            ["label", "suggest", "--config", str(world.config)],
+            clean_environment(world.db),
+            out,
+            err,
+            stdin,
+            book=contacts,
+            now=NOW_AT,
+        )
+    output = _until_closed(master)
     os.close(master)
 
-    assert status == 0, child.stderr
+    assert status == 0, err.getvalue()
     assert f"u1 {LID}: label? [type a label / Enter = skip / q = stop asking] " in output
     assert "wrote 1 label(s)" in output
+    assert "add 1 card for the people confirmed on no card" in output
     assert world.labels() == [f"{LID}\tTobias Test"]
 
 
@@ -787,7 +789,7 @@ DAVE = "+4915550103"
 DAVE_JID = "4915550103@s.whatsapp.net"
 
 
-def seven_people(world: World) -> Path:
+def seven_people(world: World) -> FakeBook:
     """An address book of seven people the operator wrote to, and its cards: two who are eligible
     (`Ann`, who is the one that fits `--top 1`, and `Bea`), three who are not (`Cy`: nothing came
     back, `Di`: two days, `Gus`: one day and nothing back), one who only wrote to the operator
@@ -806,7 +808,7 @@ def seven_people(world: World) -> Path:
     )
 
 
-def two_daves(world: World, *others: list[str]) -> Path:
+def two_daves(world: World, *others: Card) -> FakeBook:
     """Two cards that share a number, which the operator wrote to on three days (iMessage and
     WhatsApp) and which wrote back, and the WhatsApp ID of the number, which the store holds."""
     converse(world.messages, DAVE, sent=[0, 1], received=[3])
@@ -834,18 +836,13 @@ def test_a_person_below_the_cut_or_not_eligible_is_listed_with_the_reason(world:
     assert "Ed Eng" not in output  # wrote to the operator, who never wrote back
     assert "Flo Fox" not in "\n".join(section(output, SECTION))  # nothing left to label
     assert output.index(SECTION) < output.index("not on a card")
-    assert "no question is asked: one is asked on a terminal, and not with --yes\n" in output
+    assert "no question is asked: one is asked on a terminal only\n" in output
 
 
-@pytest.mark.parametrize(("terminal", "yes"), [(False, False), (True, True)])
-def test_the_bulk_answer_and_yes_write_the_list_within_top_and_nobody_else(
-    world: World, terminal: bool, yes: bool
-) -> None:
+def test_the_bulk_answer_writes_the_list_within_top_and_nobody_else(world: World) -> None:
     contacts = seven_people(world)
 
-    status, output = suggest(
-        world, contacts, top=1, terminal=terminal, yes=yes, typed="y\n" + "Bob\n" * 6
-    )
+    status, output = suggest(world, contacts, top=1, typed="y\n" + "Bob\n" * 6)
 
     assert status == 0
     assert "label?" not in output
@@ -912,7 +909,7 @@ def test_find_chooses_the_people_by_name_or_number_and_writes_nothing_more(world
     _, by_digits = suggest(world, contacts, top=1, find="+49 155 5010 4")
     _, by_region = suggest(world, contacts, top=1, find="01555 0104", region="DE")
     _, nobody = suggest(world, contacts, top=1, find="nobody")
-    status, _ = suggest(world, contacts, top=1, find="Gray", yes=True)
+    status, _ = suggest(world, contacts, top=1, find="Gray", typed="y\n")
 
     assert section(by_name, SECTION)[0:2] == [
         'on a card, not proposed, matching "cole" (1 shown of 1):',
@@ -966,11 +963,11 @@ def test_a_shared_number_can_be_named_by_typing_and_is_never_written_in_bulk(
 ) -> None:
     contacts = two_daves(world)
 
-    piped, _ = suggest(world, contacts, typed="a\nDavid\n")
-    under_yes, _ = suggest(world, contacts, terminal=True, yes=True, typed="a\n")
+    piped, _ = suggest(world, contacts, typed="y\na\nDavid\n")
+    assert world.labels() == []  # the bulk answer wrote nothing for a number of two cards
     asked, _ = suggest(world, contacts, terminal=True, typed="=a\n")
 
-    assert (piped, under_yes, asked) == (0, 0, 0)
+    assert (piped, asked) == (0, 0)
     assert world.labels() == [f"{DAVE}\ta", f"{DAVE_JID}\ta"]
 
 

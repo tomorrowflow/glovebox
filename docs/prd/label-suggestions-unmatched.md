@@ -2,7 +2,7 @@
 
 **Status: proposed 2026-12-18, for the operator to decide the open questions at the end. Nothing here is built.** Vocabulary follows `CONTEXT.md`. The operator's decisions of 2026-12-18 are fixed and marked as such; everything else is a proposed default that the operator can change. The code was read at `59b9f77`.
 
-**Note of 2026-12-21 (GLB-3.00).** The operator decided that Contacts becomes the source of contact labels ([spec](contacts-source-of-truth.md), planned, not built). Once its tickets ship, two rules of this spec no longer hold: the people are read from the live address book and not from a vCard, and a confirmed reconciliation may rename and remove a label, where this spec says "labels are only added". The sections of the plan, the ranking, and the safeguards for held names and mail senders stay. Until then this spec and the guide describe what the code does.
+**Status note of 2026-12-25 (GLB-3.10).** The operator decided on 2026-12-21 that Contacts becomes the source of contact labels ([spec](contacts-source-of-truth.md)), and it shipped. Two rules of this spec are therefore **historical**: the people are read from Contacts and not from a vCard file, and a confirmed reconciliation (`label import`) may rename and remove a label, where this spec says "labels are only added" (`label suggest` itself still only adds). Every mention below of a vCard, of a file, of `--yes` and of an address book export is historical in that sense: it describes the state of GLB-2.x, before the file workflow was removed. The sections of the plan, the ranking, and the safeguards for held names and mail senders stay as written, and `docs/contact-labels.md` is the guide to what the code does now.
 
 ## The problem
 

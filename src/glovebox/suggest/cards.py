@@ -1,4 +1,4 @@
-"""The cards of the people `label suggest --contacts` confirms on no card (GLB-3.07,
+"""The cards of the people `label suggest` confirms on no card (GLB-3.07,
 `docs/prd/contacts-source-of-truth.md`, "New cards").
 
 A person the operator labeled at a line of "not on a card" is a candidate: the identities a source
@@ -47,7 +47,7 @@ class Offer:
 
 @dataclass(frozen=True)
 class CardPlan:
-    """What a `--contacts` run needs to make cards: the maker, the candidates of the plan by their
+    """What a run needs to make cards: the maker, the candidates of the plan by their
     identities (a line's identities are what its label is written under), the container in fixed
     words for the question, the run's date (UTC), the region's country code, and `unchanged`,
     which reads the book and the labels again and says whether the plan the run began with still

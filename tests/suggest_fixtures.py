@@ -1,4 +1,5 @@
-"""Synthetic inputs of `glovebox label suggest`: a vCard, a Messages database and a wacli store.
+"""Synthetic inputs of `glovebox label suggest`: a fake address book, a Messages database and a
+wacli store.
 
 Everything is fictional. The databases hold a sentinel in every column that carries message
 content, and in the name columns no reader takes, so that a test can prove no reader ever takes
@@ -6,14 +7,22 @@ one. The name columns a reader takes hold no name unless a test gives one. The m
 columns of the real databases are the ones named in `CONTENT_COLUMNS`.
 """
 
+import io
 import json
+import os
 import sqlite3
+import tempfile
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
+from glovebox import cli
 from glovebox.chatdb import APPLE_EPOCH
-from tests.conftest import NOW
+from glovebox.contacts.card import Card
+from tests.conftest import NOW, clean_environment
+from tests.fake_book import FakeBook
 
 SENTINEL = "SENTINEL-MESSAGE-TEXT-7f3a"
 NOW_AT = datetime.fromisoformat(NOW)
@@ -225,21 +234,45 @@ def snapshot(folder: Path) -> dict[str, tuple[bytes, int]]:
     }
 
 
-def card(name: str, *, emails: tuple[str, ...] = (), numbers: tuple[str, ...] = ()) -> list[str]:
-    return [
-        "BEGIN:VCARD",
-        "VERSION:3.0",
-        f"FN:{name}",
-        *[f"EMAIL;type=INTERNET:{email}" for email in emails],
-        *[f"TEL;type=CELL:{number}" for number in numbers],
-        "END:VCARD",
-    ]
+def card(name: str, *, emails: tuple[str, ...] = (), numbers: tuple[str, ...] = ()) -> Card:
+    """A card whose whole name is `name` (the given name, as a book that holds one formatted name
+    hands it over: the label is the name as it stands)."""
+    return Card(given_name=name, emails=emails, numbers=numbers)
 
 
-def address_book(tmp_path: Path, *cards: list[str]) -> Path:
-    path = tmp_path / "contacts.vcf"
-    path.write_text("\r\n".join(line for one in cards for line in one) + "\r\n", encoding="utf-8")
-    return path
+def address_book(*cards: Card) -> FakeBook:
+    """The address book of a test: a fake book of `cards`, read as the live book is."""
+    return FakeBook(*cards)
+
+
+@dataclass(frozen=True)
+class Run:
+    """What the command line printed and answered, as `subprocess.CompletedProcess` has it."""
+
+    stdout: str
+    stderr: str
+    returncode: int
+
+
+def suggest_cli(
+    db: Path, book: FakeBook, config: Path, *args: str, stdin: str = "", **env: str
+) -> Run:
+    """`glovebox label suggest --config CONFIG ARGS` through `cli.run` in this process, over the
+    fake `book`, with `stdin` typed (not a terminal) and the clock pinned. `env` is set for the
+    libraries the sources use (the process environment) and given to the command as well; the
+    temporary folder is looked up again, so that a `TMPDIR` among them is the one used."""
+    out, err = io.StringIO(), io.StringIO()
+    with patch.dict(os.environ, env), patch.object(tempfile, "tempdir", None):
+        status = cli.run(
+            ["label", "suggest", "--config", str(config), *args],
+            clean_environment(db, **env),
+            out,
+            err,
+            io.StringIO(stdin),
+            book=book,
+            now=NOW_AT,
+        )
+    return Run(out.getvalue(), err.getvalue(), status)
 
 
 def sidecar_config(

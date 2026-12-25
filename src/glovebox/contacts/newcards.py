@@ -2,8 +2,8 @@
 `docs/prd/contacts-source-of-truth.md`, "New cards" and "Stale plans and the writes").
 
 A card is made only for a person the operator confirmed on a terminal, either in the plan's
-`new card` question of `label import --contacts` or in the card question of `label suggest
---contacts`, and holds only what was confirmed: the label split at its first space into given and
+`new card` question of `label import` or in the card question of `label suggest`, and holds
+only what was confirmed: the label split at its first space into given and
 family name (read again with `card_label`, it is the same label), the E.164 numbers and canonical
 addresses of that person, and the mark `added by Glovebox`. No LID, no service ID, no message and
 nothing else.

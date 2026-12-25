@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from glovebox.access import Access, LabelsChanged
-from glovebox.contacts.book import Refusal
+from glovebox.contacts.book import FILE_REFUSED, Refusal
 from glovebox.contacts.card import Card
 from glovebox.contacts.reconcile import reconcile
 from tests.fake_book import FakeBook
@@ -76,7 +76,7 @@ def test_without_a_book_or_a_config_the_command_has_no_pin_and_fails_with_one_fi
 ) -> None:
     world.label(BOB, "Bob Sample")
 
-    result = world.cli(["label", "import", "--contacts"])
+    result = world.cli(["label", "import"])
 
     assert result.status == 1 and result.out == ""
     assert result.err == f"glovebox: {Refusal.NO_PIN.value}\n"
@@ -91,17 +91,22 @@ def test_yes_is_refused_before_anything_is_read(world: World) -> None:
 
     assert result.status == 1 and result.out == ""
     assert result.err == (
-        "glovebox: --yes is not accepted with --contacts: every change is confirmed on a terminal\n"
+        "glovebox: --yes is not accepted: every change is confirmed on a terminal\n"
     )
     assert book.reads == 0 and world.labels() == {BOB: ("Bob Sample", "gate")}
 
 
-def test_a_file_and_the_flags_of_the_reconciliation_do_not_mix(world: World) -> None:
+def test_a_file_is_refused_with_one_fixed_line_and_nothing_is_read(world: World) -> None:
     book = FakeBook()
-    assert "not both" in world.cli(["label", "import", "--contacts", "x.vcf"], book=book).err
-    assert "--contacts" in world.cli(["label", "import"], book=book).err
-    assert "for --contacts" in world.cli(["label", "import", "x.vcf", "--fewer-cards"]).err
+    refused = f"glovebox: {FILE_REFUSED}\n"
+    assert world.cli(["label", "import", "export.txt"], book=book).err == refused
+    assert world.cli(["label", "import", "export.txt", "--fewer-cards"], book=book).err == refused
     assert book.reads == 0
+
+
+def test_the_flag_that_chose_the_live_book_is_gone(world: World) -> None:
+    with pytest.raises(SystemExit):
+        world.cli(["label", "import", "--contacts"], book=FakeBook())
 
 
 def test_a_short_read_confirmed_for_something_else_does_not_lower_the_baseline(
@@ -513,8 +518,9 @@ def test_the_guide_has_a_section_for_the_new_workflow_that_says_what_it_writes_t
 ):
     guide = (REPO / "docs" / "contact-labels.md").read_text()
 
-    section = guide.split("## Contacts (new)", 1)[1].split("\n## ", 1)[0]
+    section = guide.split("## Contacts: where the labels come from", 1)[1].split("\n## ", 1)[0]
     assert "reader has no call that writes" in section
     assert "only** a confirmed new card" in section and "New cards in Contacts" in section
     assert "contacts check" in section
-    assert "label import --contacts" in section and "--yes" in section
+    assert "label import" in section and "--yes" in section
+    assert "--contacts" not in guide

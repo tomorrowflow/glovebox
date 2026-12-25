@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from glovebox.contacts.card import Card
 from glovebox.suggest import command
 from tests.conftest import operator
 from tests.suggest_fixtures import (
@@ -30,12 +31,7 @@ from tests.suggest_fixtures import (
     sidecar_config,
 )
 from tests.suggest_imap import BODY_SENTINEL, Folder, Message, imap_serving, message
-from tests.suggest_world import (  # noqa: F401 (the fixture `book_source`)
-    Terminal,
-    book_source,
-    run_over_book,
-    section,
-)
+from tests.suggest_world import Terminal, run_over_book, section
 from tests.test_suggest_mail import SENT, gate_db, imap_login, imap_source
 from tests.test_suggest_o365 import (  # noqa: F401 (the fixtures `microsoft` needs)
     graph_queries,
@@ -46,9 +42,6 @@ from tests.test_suggest_o365 import (  # noqa: F401 (the fixtures `microsoft` ne
     sign_in,
     trusted_certificate,
 )
-
-# Every test of this module runs through the vCard and through the live book (GLB-3.06).
-pytestmark = pytest.mark.usefixtures("book_source")
 
 ELLA = "ella@example.test"
 PAT = "pat@sender.test"
@@ -145,23 +138,21 @@ class Mailbox:
 
     def run(
         self,
-        *cards: list[str],
+        *cards: Card,
         typed: str = "",
         terminal: bool = False,
-        yes: bool = False,
         more: int = command.DEFAULT_MORE,
         find: str | None = None,
         include_bulk: bool = False,
     ) -> tuple[int, str]:
         """The command over this mail, with an address book of `cards` (Ella's, if none), on a
         terminal or not: its status and what it printed."""
-        contacts = address_book(self.tmp_path, *(cards or (card("Ella Aaltonen", emails=(ELLA,)),)))
+        contacts = address_book(*(cards or (card("Ella Aaltonen", emails=(ELLA,)),)))
         out = Terminal() if terminal else io.StringIO()
         stdin = Terminal(typed) if terminal else io.StringIO(typed)
         status = run_over_book(
             contacts,
             self.config(),
-            yes=yes,
             out=out,
             stdin=stdin,
             more=more,
@@ -383,15 +374,17 @@ def test_a_sender_is_named_one_line_at_a_time_and_never_in_bulk(mailbox: Mailbox
     assert mailbox.labels() == [f"{ELLA}\tElla Aaltonen", f"{PAT}\tPat Doe"]
 
 
-def test_a_sender_is_asked_about_on_a_terminal_only_and_never_under_yes(mailbox: Mailbox) -> None:
+def test_a_sender_is_asked_about_on_a_terminal_only_and_never_in_the_bulk_answer(
+    mailbox: Mailbox,
+) -> None:
     mailbox.exchange(PAT, wrote=(1, 2, 3), heard=(4,))
 
     status, piped = mailbox.run(typed="Pat Doe\n")
-    _, yes = mailbox.run(terminal=True, yes=True, typed="Pat Doe\n")
+    _, bulk = mailbox.run(typed="y\n")
 
     assert status == 0
-    assert "no question is asked: one is asked on a terminal, and not with --yes" in piped
-    assert "no question is asked" in yes
+    assert "no question is asked: one is asked on a terminal only" in piped
+    assert "no question is asked: one is asked on a terminal only" in bulk
     assert not any(PAT in line for line in mailbox.labels())
 
 
@@ -409,7 +402,7 @@ def test_a_label_the_operator_gave_meanwhile_is_not_overwritten(mailbox: Mailbox
 
     out = Terminal()
     status = run_over_book(
-        address_book(mailbox.tmp_path, card("Ella Aaltonen", emails=(ELLA,))),
+        address_book(card("Ella Aaltonen", emails=(ELLA,))),
         mailbox.config(),
         out=out,
         stdin=Meanwhile("Pat Doe\n"),

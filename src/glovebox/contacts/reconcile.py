@@ -1,4 +1,4 @@
-"""`glovebox label import --contacts`: read the book and the gate's labels, show the plan, ask,
+"""`glovebox label import`: read the book and the gate's labels, show the plan, ask,
 and write what the operator confirmed (GLB-3.04, `docs/prd/contacts-source-of-truth.md`).
 
 Only a terminal is asked: elsewhere the plan is its counts and nothing is asked or written, and
@@ -117,7 +117,7 @@ def plan_of(
     access: Access, read: BookRead, region: str | None, code: str | None, fewer_cards: bool
 ) -> Plan:
     """The plan for one read of the book and the labels, ties and last reconciliation the gate
-    holds now. Nothing is written: `label suggest --contacts` prints its counts first."""
+    holds now. Nothing is written: `label suggest` prints its counts first."""
     stored = {
         identity: (label, origin) for identity, label, origin in access.contact_label_origins()
     }

@@ -1,4 +1,4 @@
-"""New cards from `glovebox label suggest --contacts` (GLB-3.07): a person the operator confirms
+"""New cards from `glovebox label suggest` (GLB-3.07): a person the operator confirms
 on no card, who has a number or an address, can be given a card in Contacts before the labels are
 written.
 
@@ -94,11 +94,9 @@ def run(
     )
     out = Terminal()
     status = command.run(
-        None,
         world.config,
         top=command.DEFAULT_TOP,
         region=None,
-        yes=False,
         now=NOW_AT,
         out=out,
         stdin=stdin or Terminal(typed),
@@ -301,11 +299,9 @@ def test_no_question_is_asked_and_nothing_is_made_where_the_streams_are_not_a_te
     config = ContactsConfig(world.db, PIN, False, None, "date_field")
 
     status = command.run(
-        None,
         world.config,
         top=command.DEFAULT_TOP,
         region=None,
-        yes=False,
         now=NOW_AT,
         out=io.StringIO(),
         stdin=io.StringIO("Cara Stone\nBob Sample\ny\n"),
@@ -410,7 +406,7 @@ def test_the_command_line_makes_the_cards_in_the_container_the_configs_contacts_
     out = Terminal()
 
     status = cli.run(
-        ["label", "suggest", "--contacts", "--config", str(world.config)],
+        ["label", "suggest", "--config", str(world.config)],
         clean_environment(world.db),
         out,
         io.StringIO(),

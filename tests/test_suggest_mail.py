@@ -6,18 +6,22 @@ command it is sent; the command line is driven as the operator drives it. All na
 addresses are fictional, and the clock is the pinned `tests.conftest.NOW`.
 """
 
-import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests.conftest import operator
+from tests.fake_book import FakeBook
 from tests.imap_standin import self_signed_certificate
 from tests.suggest_fixtures import (
     Messages,
+    Run,
     address_book,
     at_age,
     card,
     converse,
     sidecar_config,
+    suggest_cli,
 )
 from tests.suggest_imap import (
     BODY_SENTINEL,
@@ -36,13 +40,12 @@ ANNA = "anna@example.test"
 SENT = "\\Sent"
 
 
-def suggest(
-    db: Path, contacts: Path, config: Path, *args: str, **env: str
-) -> subprocess.CompletedProcess[str]:
-    return operator(db, "label", "suggest", str(contacts), "--config", str(config), *args, **env)
+def suggest(db: Path, contacts: FakeBook, config: Path, *args: str, **env: str) -> Run:
+    """The command line over the fake book, the bulk question answered yes."""
+    return suggest_cli(db, contacts, config, *args, stdin="y\n", **env)
 
 
-def plan_rows(result: subprocess.CompletedProcess[str]) -> list[list[str]]:
+def plan_rows(result: Run) -> list[list[str]]:
     return [line.split("\t") for line in result.stdout.splitlines() if line[:1].isdigit()]
 
 
@@ -78,11 +81,11 @@ def test_sent_is_found_by_special_use_and_the_replies_come_from_the_inbox(tmp_pa
         special_use=SENT,
     )
     inbox = Folder("INBOX", [message(1, at_age(3), sender=f"Ella Aaltonen <{ELLA}>")])
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     with imap_serving([Folder("Drafts", special_use="\\Drafts"), sent, inbox]) as fake:
         config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
 
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
 
     assert result.returncode == 0, result.stderr
     assert [(row[1], row[3], row[4]) for row in plan_rows(result)] == [
@@ -99,10 +102,10 @@ def sent_folder_found(tmp_path: Path, fake: FakeImap, *, expected: str) -> None:
     """Runs the sidecar against `fake`, whose Sent folder holds the mail of Ella's replies, and
     checks that the folder it read is `expected`."""
     db = gate_db(tmp_path)
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
 
-    result = suggest(db, contacts, config, "--yes")
+    result = suggest(db, contacts, config)
 
     assert result.returncode == 0, result.stderr
     assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
@@ -183,12 +186,12 @@ def test_a_server_that_refuses_capability_is_read_as_one_without_special_use(
 
 def test_a_plain_list_that_flags_no_sent_folder_fails_the_source(tmp_path: Path) -> None:
     db = gate_db(tmp_path)
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     with imap_serving([Folder("INBOX"), Folder("Sent Items", flags="\\HasNoChildren")]) as fake:
         fake.capabilities = "IMAP4rev1"
         config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
 
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
 
     assert "the server names no Sent folder: set `sent_folder` in the config" in result.stdout
     assert fake.examined == []
@@ -202,12 +205,12 @@ def test_a_configured_sent_folder_replaces_the_special_use_lookup(tmp_path: Path
         [message(uid, at_age(age), to=[ELLA]) for uid, age in enumerate((0, 1, 2), start=1)],
     )
     inbox = Folder("INBOX", [message(1, at_age(3), sender=ELLA)])
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     with imap_serving([marked, named, inbox]) as fake:
         source = imap_source(fake, imap_login(tmp_path), sent_folder="Archive/Mine")
         config = sidecar_config(tmp_path, db, source)
 
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
 
     assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
     assert fake.examined == ["Archive/Mine", "INBOX"]
@@ -218,7 +221,7 @@ def test_a_server_with_no_sent_folder_fails_alone_and_the_plan_names_it(tmp_path
     db = gate_db(tmp_path)
     messages = Messages(tmp_path / "chat.db")
     converse(messages, ELLA, sent=[0, 1, 2], received=[3])
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     with imap_serving([Folder("INBOX"), Folder("Archive")]) as fake:
         config = sidecar_config(
             tmp_path,
@@ -227,7 +230,7 @@ def test_a_server_with_no_sent_folder_fails_alone_and_the_plan_names_it(tmp_path
             imap_source(fake, imap_login(tmp_path)),
         )
 
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
 
     assert result.returncode == 0, result.stderr
     assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
@@ -244,7 +247,7 @@ def test_a_source_entry_that_cannot_be_used_stops_the_run_before_anything_is_rea
     tmp_path: Path,
 ) -> None:
     db = gate_db(tmp_path)
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     login = str(imap_login(tmp_path))
     good: dict[str, object] = {
         "kind": "imap",
@@ -265,7 +268,7 @@ def test_a_source_entry_that_cannot_be_used_stops_the_run_before_anything_is_rea
 
     for entry in bad_entries:
         config = sidecar_config(tmp_path, db, entry)
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
         assert (result.returncode, result.stdout) == (1, ""), entry
 
 
@@ -283,11 +286,11 @@ def test_a_message_to_more_than_five_people_gives_no_event(tmp_path: Path) -> No
         special_use=SENT,
     )
     inbox = Folder("INBOX", [message(1, at_age(5), sender=ELLA)])
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     with imap_serving([sent, inbox]) as fake:
         config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
 
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
 
     assert plan_rows(result) == []  # two contact days: the two big mails are no contact
     assert "nothing to write" in result.stdout
@@ -303,28 +306,26 @@ def test_a_person_who_never_wrote_back_is_not_proposed_however_often_they_were_w
         special_use=SENT,
     )
     inbox = Folder("INBOX", [message(1, at_age(5), sender=f"Tom Berg <{TOM}>")])
-    contacts = address_book(
-        tmp_path, card("Ella Aaltonen", emails=(ELLA,)), card("Tom Berg", emails=(TOM,))
-    )
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)), card("Tom Berg", emails=(TOM,)))
     with imap_serving([sent, inbox]) as fake:
         config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
 
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
 
     assert [row[1] for row in plan_rows(result)] == ["Tom Berg"]
 
 
 def test_only_header_fields_and_dates_are_fetched_and_no_body_is_ever_taken_in(
-    tmp_path: Path,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db = gate_db(tmp_path)
     sent = Folder("Sent", [message(1, at_age(0), to=[ELLA])], special_use=SENT)
     inbox = Folder("INBOX", [message(1, at_age(3), sender=ELLA)])
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     with imap_serving([sent, inbox]) as fake:
         config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
 
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
 
     allowed = {"LOGIN", "CAPABILITY", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"}
     assert set(fake.commands) <= allowed
@@ -334,11 +335,11 @@ def test_only_header_fields_and_dates_are_fetched_and_no_body_is_ever_taken_in(
         "BODY.PEEK[HEADER.FIELDS (To Cc)]",
         "INTERNALDATE",
     ]
-    assert BODY_SENTINEL not in result.stdout + result.stderr
+    assert BODY_SENTINEL not in result.stdout + result.stderr + capsys.readouterr().err
 
 
 def test_the_server_is_read_in_batches_of_a_thousand_and_progress_is_shown_per_folder(
-    tmp_path: Path,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db = gate_db(tmp_path)
     strangers = [
@@ -347,20 +348,22 @@ def test_the_server_is_read_in_batches_of_a_thousand_and_progress_is_shown_per_f
     mine = [message(2300 + age, at_age(age), to=[ELLA]) for age in (1, 2, 3)]
     sent = Folder("Sent", [*strangers, *mine], special_use=SENT)
     inbox = Folder("INBOX", [message(1, at_age(5), sender=ELLA)])
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     with imap_serving([sent, inbox]) as fake:
         config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
 
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
 
     assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
     assert fake.fetches == [("Sent", 1000), ("Sent", 1000), ("Sent", 303), ("INBOX", 1)]
-    assert [line for line in result.stderr.splitlines() if "Sent folder" in line] == [
+    # The source prints its progress on the process's own stderr, not on the stream of the command.
+    progress = capsys.readouterr().err.splitlines()
+    assert [line for line in progress if "Sent folder" in line] == [
         "imap mailbox.org, Sent folder: 1000 of 2303 messages",
         "imap mailbox.org, Sent folder: 2000 of 2303 messages",
         "imap mailbox.org, Sent folder: 2303 of 2303 messages",
     ]
-    assert "imap mailbox.org, INBOX: 1 of 1 messages" in result.stderr.splitlines()
+    assert "imap mailbox.org, INBOX: 1 of 1 messages" in progress
 
 
 def test_the_events_of_every_address_are_kept_and_dated_by_the_server(tmp_path: Path) -> None:
@@ -382,11 +385,11 @@ def test_the_events_of_every_address_are_kept_and_dated_by_the_server(tmp_path: 
             message(2, at_age(4), sender="newsletter@example.test"),
         ],
     )
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     with imap_serving([sent, inbox]) as fake:
         config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
 
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
 
     assert any(
         line.startswith("source 1 (imap mailbox.org): 6 events dated 2026-01-06 to 2026-01-10,")
@@ -404,12 +407,12 @@ def test_a_server_that_answers_the_date_after_the_header_block_is_read_all_the_s
         special_use=SENT,
     )
     inbox = Folder("INBOX", [message(1, at_age(5), sender=ELLA), message(2, at_age(6), sender=TOM)])
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     with imap_serving([sent, inbox]) as fake:
         fake.date_last = True
         config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
 
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
 
     assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
     assert "5 events dated 2026-01-04 to 2026-01-09," in result.stdout
@@ -423,12 +426,12 @@ def test_an_imaps_source_is_read_over_tls_with_the_same_commands(tmp_path: Path)
         special_use=SENT,
     )
     inbox = Folder("INBOX", [message(1, at_age(5), sender=ELLA)])
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     certificate, key = self_signed_certificate(tmp_path)
     with imap_serving([sent, inbox], (certificate, key)) as fake:
         config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
 
-        result = suggest(db, contacts, config, "--yes", SSL_CERT_FILE=str(certificate))
+        result = suggest(db, contacts, config, SSL_CERT_FILE=str(certificate))
 
     assert fake.url.startswith("imaps://")
     assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
@@ -444,7 +447,7 @@ def test_a_signal_desktop_source_that_cannot_be_read_fails_alone_like_any_other(
     db = gate_db(tmp_path)
     messages = Messages(tmp_path / "chat.db")
     converse(messages, ELLA, sent=[0, 1, 2], received=[3])
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     config = sidecar_config(
         tmp_path,
         db,
@@ -452,7 +455,7 @@ def test_a_signal_desktop_source_that_cannot_be_read_fails_alone_like_any_other(
         {"kind": "imessage", "path": str(messages.path)},
     )
 
-    result = suggest(db, contacts, config, "--yes")
+    result = suggest(db, contacts, config)
 
     assert result.returncode == 0, result.stderr
     assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
@@ -464,28 +467,26 @@ def test_with_every_source_failing_nothing_is_written_and_the_run_says_so(
     tmp_path: Path,
 ) -> None:
     db = gate_db(tmp_path)
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     with imap_serving([Folder("INBOX")]) as fake:
         config = sidecar_config(tmp_path, db, imap_source(fake, imap_login(tmp_path)))
 
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
 
     assert result.returncode == 1
     assert "source 1 (imap mailbox.org): FAILED, " in result.stdout
     assert "no source could be read: nothing written" in result.stdout
-    assert (
-        result.stdout.splitlines()[-1] == f"to delete the address book you exported: rm {contacts}"
-    )
+    assert "rm " not in result.stdout
     assert operator(db, "label", "list").stdout == ""
 
 
 def test_a_refused_login_fails_that_source_only_and_the_password_is_never_shown(
-    tmp_path: Path,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db = gate_db(tmp_path)
     messages = Messages(tmp_path / "chat.db")
     converse(messages, ELLA, sent=[0, 1, 2], received=[3])
-    contacts = address_book(tmp_path, card("Ella Aaltonen", emails=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", emails=(ELLA,)))
     wrong = tmp_path / "wrong.credentials"
     wrong.write_text(f"{USER}\nnot-the-password-4711\n", encoding="utf-8")
     wrong.chmod(0o600)
@@ -497,12 +498,13 @@ def test_a_refused_login_fails_that_source_only_and_the_password_is_never_shown(
             {"kind": "imessage", "path": str(messages.path)},
         )
 
-        result = suggest(db, contacts, config, "--yes")
+        result = suggest(db, contacts, config)
 
     assert result.returncode == 0, result.stderr
     assert [row[1] for row in plan_rows(result)] == ["Ella Aaltonen"]
     failed = [line for line in result.stdout.splitlines() if line.startswith("source 1 ")]
     assert failed == ["source 1 (imap mailbox.org): FAILED, the server refused the login"]
     assert fake.commands == ["LOGIN", "LOGOUT"]
-    assert "not-the-password-4711" not in result.stdout + result.stderr
-    assert PASSWORD not in result.stdout + result.stderr
+    shown = result.stdout + result.stderr + capsys.readouterr().err
+    assert "not-the-password-4711" not in shown
+    assert PASSWORD not in shown

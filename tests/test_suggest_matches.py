@@ -14,23 +14,11 @@ from pathlib import Path
 import pytest
 
 from glovebox.access import Access
-from glovebox.label_import import write_label_identities
 from glovebox.suggest import label_matches
 from glovebox.suggest.events import SuggestError
 from tests.conftest import operator
 from tests.suggest_fixtures import card, converse
-from tests.suggest_world import (  # noqa: F401
-    ELLA,
-    ITEM_SENTINEL,
-    Terminal,
-    World,
-    book_source,
-    make_world,
-    suggest,
-)
-
-# Every test of this module runs through the vCard and through the live book (GLB-3.06).
-pytestmark = pytest.mark.usefixtures("book_source")
+from tests.suggest_world import ELLA, ITEM_SENTINEL, Terminal, World, make_world, suggest
 
 BOB = "+4915550101"
 BOB_JID = "4915550101@s.whatsapp.net"
@@ -95,7 +83,7 @@ def test_a_person_with_several_identities_counts_the_items_of_each_once(world: W
     world.store_items(BOB, 3)
     world.store_items("ella@elsewhere.test", 7)  # her name, another address: never hers
 
-    status, output = suggest(world, contacts, yes=True)
+    status, output = suggest(world, contacts, typed="y\n")
 
     assert status == 0
     assert counted(output)[0] == "  Ella Aaltonen: 5 items under 2 of 2 identities"
@@ -106,8 +94,14 @@ def test_an_identity_confirmed_twice_is_written_and_counted_once_for_the_label_s
 ) -> None:
     world.store_items(BOB, 3)
     world.store_items(ELLA, 2)
-    confirmed = [("Bob Sample", (BOB, BOB)), ("Bob Berg", (BOB, ELLA)), ("Ella Aaltonen", (ELLA,))]
-    inserted = write_label_identities(Access(world.db), confirmed, insert_only=True)
+    confirmed = [
+        (BOB, "Bob Sample"),
+        (BOB, "Bob Sample"),
+        (BOB, "Bob Berg"),
+        (ELLA, "Bob Berg"),
+        (ELLA, "Ella Aaltonen"),
+    ]
+    inserted = Access(world.db).write_contact_labels(confirmed, insert_only=True)
 
     matches = label_matches.read_matches(world.db, inserted)
 
@@ -200,7 +194,7 @@ def test_the_labels_that_were_there_before_are_one_total_and_never_part_of_the_n
     world.store_items("old@example.test", 4)
     world.store_items(ELLA, 1)
 
-    status, output = suggest(world, world.contacts(), yes=True)
+    status, output = suggest(world, world.contacts(), typed="y\n")
 
     assert status == 0
     assert counted(output) == [
@@ -225,11 +219,11 @@ def test_an_identity_that_kept_its_earlier_label_is_an_earlier_label_not_a_new_o
     ]
 
 
-def test_the_counts_are_printed_off_a_terminal_and_under_yes_too(world: World) -> None:
+def test_the_counts_are_printed_off_a_terminal_too(world: World) -> None:
     ella_and_bob(world)
     world.store_items(ELLA, 2)
 
-    status, output = suggest(world, world.contacts(), yes=True, terminal=True)
+    status, output = suggest(world, world.contacts(), typed="y\n")
 
     assert status == 0
     assert counted(output)[0] == "  Ella Aaltonen: 2 items under 1 of 1 identity"
@@ -271,7 +265,7 @@ def test_a_count_that_cannot_be_read_leaves_the_write_and_its_status_alone(
 
     monkeypatch.setattr("glovebox.suggest.label_matches.read_matches", refuse)
 
-    status, output = suggest(world, world.contacts(), yes=True)
+    status, output = suggest(world, world.contacts(), typed="y\n")
 
     assert status == 0
     assert "wrote 1 label(s)" in output

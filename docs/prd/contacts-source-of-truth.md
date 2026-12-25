@@ -12,7 +12,9 @@ The guide tells the operator to export a selection of the address book as a vCar
 
 These are the operator's reports; nothing in the repository can check them.
 
-## What is shipped today
+**Status of 2026-12-25 (GLB-3.10): shipped.** All ten tickets are merged and the vCard workflow is removed. This document is now the record of the decision and of how it was built: **everything below that names a vCard file, `src/glovebox/vcard.py`, `label import FILE.vcf`, `--contacts` as a flag, `--yes` as an option, or says that something is "planned" or "not built", is historical**, as written on 2026-12-21 and in the tickets' own notes. The commands are `label import`, `label suggest` and `contacts duplicates`, each reading Contacts live, with no `--contacts` flag; a file argument and `--yes` are refused with one fixed line each. The [contact-labels guide](../contact-labels.md) is the description of what the code does.
+
+## What is shipped today (historical: the state at `2e3dea2`, before the tickets)
 
 Read at `2e3dea2`, so that the planned behaviour below is never mistaken for it.
 
