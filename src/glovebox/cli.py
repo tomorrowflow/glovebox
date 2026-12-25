@@ -547,10 +547,7 @@ def _reconcile_contact_labels(
     opened, so that nothing of it is touched. A config is also what lets a confirmed `new card`
     line make its card (GLB-3.07): it names the container, the test mark and the form of the mark
     `added by Glovebox`."""
-    if args.yes:
-        raise AccessError(YES_REFUSED)
-    if args.file is not None:
-        raise AccessError(FILE_REFUSED)
+    _refuse_yes_and_file(args)
     settings = Settings.from_env(env)
     config = None if args.config is None else load_contacts_config(args.config)
     if config is not None and config.gate_db is None:
@@ -570,6 +567,15 @@ def _reconcile_contact_labels(
         stdin=stdin,
         cards=None if config is None else CardMaker(config, book, writer or pyobjc_writer),
     )
+
+
+def _refuse_yes_and_file(args: argparse.Namespace) -> None:
+    """The commands that read Contacts take no `--yes` and no file: one fixed line each, before
+    anything is read."""
+    if args.yes:
+        raise AccessError(YES_REFUSED)
+    if args.file is not None:
+        raise AccessError(FILE_REFUSED)
 
 
 def _contacts_duplicates(
@@ -610,10 +616,7 @@ def _live_suggest_book(
     cards of people confirmed on no card (GLB-3.07). `--yes` and a file are refused before
     anything is read, and the reader is opened first, so that a test config over a live gate
     database is refused before the sources or that database are touched."""
-    if args.yes:
-        raise AccessError(YES_REFUSED)
-    if args.file is not None:
-        raise AccessError(FILE_REFUSED)
+    _refuse_yes_and_file(args)
     config = load_contacts_config(args.config)
     if book is None:
         book = open_live_book(config, framework)
