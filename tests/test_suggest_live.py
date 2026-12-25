@@ -17,6 +17,7 @@ import pytest
 
 from glovebox import cli
 from glovebox.access import GATE_ORIGIN, Access
+from glovebox.cli import CONFIG_REQUIRED
 from glovebox.contacts.book import FILE_REFUSED, YES_REFUSED, Refusal
 from glovebox.contacts.card import Card
 from glovebox.suggest import command
@@ -179,6 +180,50 @@ def test_the_command_line_refuses_yes_and_a_file_before_anything_is_read(world: 
     assert both == yes  # the same fixed lines as before, `--yes` first
     assert book.reads == 0
     assert gate_state(world.db) == before
+
+
+def run_cli_without_config(
+    world: World, *args: str, book: FakeBook | None = None
+) -> tuple[int, str, str]:
+    """`label suggest` typed with no `--config`: status, stdout and stderr."""
+    out, err = io.StringIO(), io.StringIO()
+    status = cli.run(
+        ["label", "suggest", *args],
+        clean_environment(world.db),
+        out,
+        err,
+        Terminal(""),
+        book=book,
+        now=NOW_AT,
+    )
+    return status, out.getvalue(), err.getvalue()
+
+
+def test_yes_and_a_file_are_refused_with_their_fixed_lines_even_without_a_config(
+    world: World,
+) -> None:
+    book = FakeBook(BOB_CARD)
+    before = gate_state(world.db)
+
+    yes = run_cli_without_config(world, "--yes", book=book)
+    named = run_cli_without_config(world, "contacts-export.txt", book=book)
+    both = run_cli_without_config(world, "--yes", "contacts-export.txt", book=book)
+
+    assert yes == (1, "", f"glovebox: {YES_REFUSED}\n")
+    assert named == (1, "", f"glovebox: {FILE_REFUSED}\n")
+    assert both == yes
+    assert book.reads == 0
+    assert gate_state(world.db) == before
+
+
+def test_a_plain_run_without_a_config_still_needs_one_and_reads_nothing(world: World) -> None:
+    book = FakeBook(BOB_CARD)
+
+    status, out, err = run_cli_without_config(world, book=book)
+
+    assert (status, out) == (1, "")
+    assert err == f"glovebox: {CONFIG_REQUIRED}\n"
+    assert book.reads == 0
 
 
 def test_the_flag_that_chose_the_live_book_is_gone(world: World) -> None:

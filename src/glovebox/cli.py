@@ -49,6 +49,7 @@ from glovebox.suggest.events import SuggestError
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+CONFIG_REQUIRED = "label suggest needs --config: the sidecar's config file (mode 0600)"
 FIXTURE_ACCOUNT = "fixture"
 FIXTURE_TOKEN_VAR = "GLOVEBOX_FIXTURE_TOKEN"
 FIXTURE_URL_VAR = "GLOVEBOX_STANDIN_MAILBOX_MAIL"
@@ -214,10 +215,9 @@ def build_parser() -> argparse.ArgumentParser:
     contact_suggest.add_argument(
         "--config",
         type=Path,
-        required=True,
         help=(
-            "the sidecar's config file (mode 0600): its `contacts` section pins the container "
-            "the people are read from"
+            "required: the sidecar's config file (mode 0600), whose `contacts` section pins the "
+            "container the people are read from (checked after `--yes` and a file are refused)"
         ),
     )
     contact_suggest.add_argument(
@@ -617,6 +617,8 @@ def _live_suggest_book(
     anything is read, and the reader is opened first, so that a test config over a live gate
     database is refused before the sources or that database are touched."""
     _refuse_yes_and_file(args)
+    if args.config is None:
+        raise AccessError(CONFIG_REQUIRED)
     config = load_contacts_config(args.config)
     if book is None:
         book = open_live_book(config, framework)
