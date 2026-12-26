@@ -224,12 +224,14 @@ The record, not the mark, is what decides. The sync labels a card only when the 
 
 **What is never written twice.** The sync keeps, in the gate's database, a keyed digest, a kind (`candidate` or `addition`) and a state for every number or address it wrote to Contacts (the table `contacts_written`; no name, no card, nothing served to an agent). A number it added to a card and you took off again, and a candidate you deleted, are not written again. The intent is recorded before the save, so a run that dies between the two leaves a record the next run settles: never a second card and never a card the record does not know. The record is also what shows that a nameless card is Glovebox's own after a restart, from what is on the card and in the record alone; a card or a group that only looks like it is not touched by the cleanup of the test container.
 
-**Where the counts are.** The run prints counts and fixed words, no name, number, address or identifier. The lines of the spec's proposed shape, with invented counts:
+**Where the counts are.** The run prints counts and fixed words, no name, number, address or identifier. The two lines this adds to the run's output, with invented counts:
 
 ```
 candidates: 1 confirmed, 0 declined, 3 waiting, 0 named with no valid label
-to Contacts: 1 number or address added, 1 candidate card, 0 duplicates groups
+to Contacts: 1 numbers added, 1 candidate cards, 0 duplicates groups
 ```
+
+A line `left alone: N numbers with another label, N cards not writable` follows when either count is not zero, and `a write to Contacts was stopped: ...` (a fixed phrase) when a write failed and the run stopped.
 
 `glovebox contacts status` shows the last run's counts, and `get_contacts_sync` serves the number of waiting candidates to an agent whose token names it (counts only). An empty `Glovebox: to confirm` and `0 waiting` mean that nothing is offered at the moment, not that something broke; a run that could not read the whole book, or lost the permission, says so in its state and writes no candidate.
 

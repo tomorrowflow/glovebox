@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glovebox — User Flow Report</title>
+<style>
+  :root{--ink:#111;--muted:#666;--line:#ddd;--accent:#0b5fff;--ok:#0a7d33;--warn:#b45309;--bad:#b91c1c;--bg:#fafafa;--card:#fff}
+  *{box-sizing:border-box;margin:0}
+  body{font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);padding:48px 24px;max-width:880px;margin:0 auto}
+  h1{font-size:28px;letter-spacing:-.02em}
+  h2{font-size:20px;margin:48px 0 8px;padding-top:24px;border-top:1px solid var(--line)}
+  h3{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:28px 0 12px}
+  .meta{color:var(--muted);font-size:14px;margin:6px 0 4px}
+  .skills{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 0}
+  .chip{font-size:13px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:var(--card)}
+  .flow{list-style:none;padding:0;margin:16px 0}
+  .flow>li{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;position:relative}
+  .flow>li+li{margin-top:34px}
+  .flow>li+li::before{content:"";position:absolute;top:-27px;left:32px;width:2px;height:20px;background:var(--accent)}
+  .flow>li+li::after{content:"";position:absolute;top:-12px;left:28px;border:5px solid transparent;border-top-color:var(--accent)}
+  .step-n{display:inline-block;font-size:12px;font-weight:700;color:var(--accent);border:1.5px solid var(--accent);border-radius:999px;padding:1px 9px;margin-right:8px;vertical-align:1px}
+  .step-t{font-weight:650}
+  .step-d{color:var(--muted);font-size:14px;margin-top:6px}
+  .cta{font-size:13px;margin-top:8px}
+  .cta b{color:var(--ok)}
+  .branch{font-size:13px;margin-top:8px;padding:8px 12px;background:#f4f6ff;border-left:3px solid var(--accent);border-radius:0 6px 6px 0}
+  table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+  th,td{text-align:left;padding:9px 12px;border:1px solid var(--line);vertical-align:top}
+  th{background:var(--bg);font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+  .pass{color:var(--ok);font-weight:650}.warn{color:var(--warn);font-weight:650}.fail{color:var(--bad);font-weight:650}
+  .overflow{overflow-x:auto}
+  footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+  @media print{body{background:#fff;padding:0}.flow>li{break-inside:avoid}}
+</style>
+</head>
+<body>
+
+<h1>Glovebox — User Flow Report</h1>
+<p class="meta">2026-12-27 · How a person the operator wrote with becomes a card the operator can name, and a label the gate serves</p>
+<div class="skills">
+  <span class="chip">flow-onboarding</span>
+  <span class="chip">flow-empty-states</span>
+</div>
+
+<h2>Summary</h2>
+<p>Last changed by GLB-4.04. The Contacts sync (<code>glovebox contacts sync</code>) can now write to Contacts, only when the operator sets <code>"sync": {"write_contacts": true}</code> in the sidecar config. It makes a nameless candidate card in the group <code>Glovebox: to confirm</code> for somebody the operator had a two-way exchange with, with the number and, where there is one, the name the sender chose, as a hint line. The operator types the name on the Mac or the phone and moves the card into <code>Glovebox</code>, and the next run labels it and removes the hint. The journey has no Glovebox screen: the surfaces are Contacts on the Mac and the phone, which Apple draws, and the run's counts line on a terminal. No screenshots exist, because no factory node can capture Contacts.app or a phone, so none is linked. Two choices carry the design: the operator's act is an ordinary edit in the app they already use, and nothing the sync cannot read back is ever assumed (what is in Contacts decides, never what a save answered).</p>
+
+<h2>Flow: Candidate confirmation in Contacts</h2>
+<p class="meta">Pattern source: flow-onboarding, flow-empty-states · Entry point: the operator, at the Mac mini or the Mac that syncs with the phone, has the Automation probe answered, the gate's backup taken and the Contacts archive made, and starts the sync by hand (once GLB-4.05 schedules it, every 15 minutes)</p>
+
+<h3>Steps</h3>
+<ol class="flow">
+  <li>
+    <span class="step-n">1</span><span class="step-t">Switch it on</span>
+    <p class="step-d">The operator adds <code>"sync": {"write_contacts": true}</code> to the sidecar's config (mode 0600) and starts <code>glovebox contacts sync</code>. The default is off and nothing is written to Contacts until this one choice is made. The run ends with counts and fixed words only, for example <code>candidates: 1 confirmed, 0 declined, 3 waiting, 0 named with no valid label</code> and <code>to Contacts: 1 numbers added, 1 candidate cards, 0 duplicates groups</code> (invented counts). The first run makes at most 3 candidate cards, and at most 20 wait at once.</p>
+    <p class="cta">Primary action: <b>start the sync</b> → the counts line says how many candidate cards were made</p>
+    <div class="branch">If nothing is eligible (nobody with a two-way exchange in the last 90 days who is on no card and has no label) → <code>0 waiting</code>, an empty <code>Glovebox: to confirm</code>, state <code>ok</code>. That is normal and nothing is wrong.</div>
+    <p class="cta">Screenshots: none. The surface is a terminal and the operator's own Contacts, which no factory node can capture.</p>
+  </li>
+  <li>
+    <span class="step-n">2</span><span class="step-t">A candidate card appears, on the Mac and on the phone</span>
+    <p class="step-d">In Contacts the group <code>Glovebox: to confirm</code> holds one card per candidate. A card has no name, so Contacts shows it by its number or address, and holds the mark <code>added by Glovebox</code> (the date of the run) and nothing else, plus a labeled line <code>name chosen by sender (Glovebox hint)</code> where the sender's own name passed the label rule. The hint says who the number probably is; it is never the name and never a label. It reaches the phone with the iCloud sync.</p>
+    <p class="cta">Primary action: <b>open the card</b> → read the number and the hint line</p>
+    <div class="branch">If the card has no hint line → the sender chose no name, or the name broke the rule (1 to 40 letters, digits, spaces and <code>-_.'</code>) and was not written at all, never trimmed. The card still works the same way.</div>
+  </li>
+  <li>
+    <span class="step-n">3</span><span class="step-t">Type the name</span>
+    <p class="step-d">On the card the operator types a given name, and a family name if they like, in the ordinary name fields of Contacts. It must be a valid label (1 to 40 letters, digits, spaces and <code>-_.'</code>). Typing the name into the hint line or the note does not count: the hint never counts as a name.</p>
+    <p class="cta">Primary action: <b>Done</b> (Contacts' own button) → the card has a name and is still in <code>Glovebox: to confirm</code></p>
+    <div class="branch">If the operator stops here → the card waits for as long as they like and is counted as <code>waiting</code> (it counts toward the 20). Nothing is labeled.</div>
+  </li>
+  <li>
+    <span class="step-n">4</span><span class="step-t">Move the card into <code>Glovebox</code></span>
+    <p class="step-d">The operator puts the named card into the group <code>Glovebox</code>. This second act is the confirmation: a card is labeled only when the gate's own record says the sync offered it, the card carries the mark and is in the pinned container, is a member of <code>Glovebox</code>, and its name is a valid label. A marked card in <code>Glovebox</code> that the record does not know is never labeled.</p>
+    <p class="cta">Primary action: <b>Add to group Glovebox</b> (in Contacts) → the card waits for the next run</p>
+    <div class="branch">If the name is no valid label (too long, a character outside the rule) → the card waits and the run counts it as <code>named with no valid label</code>; the name is never trimmed or rewritten. The operator edits the name in Contacts and the next run tries again.</div>
+    <div class="branch">If the name was typed on the phone a moment ago → the sync reads the Mac's copy of the book, so the card waits until iCloud has delivered the change; it is not an error.</div>
+  </li>
+  <li>
+    <span class="step-n">5</span><span class="step-t">The next run labels it and removes the hint</span>
+    <p class="step-d">In one transaction of the gate the card's numbers and addresses get the card's name as their label (origin <code>contacts</code>) and the record becomes <code>confirmed</code>. Then the sync takes the card out of <code>Glovebox: to confirm</code> and removes the related name that carries exactly the hint's label, and no other related name. The counts line says <code>1 confirmed</code>. An agent that reads an item from that sender is served the label as <code>sender_label</code>. The card is an ordinary card of the operator's from now on.</p>
+    <p class="cta">Primary action: <b>read the counts line</b> (or <code>glovebox contacts status</code>) → <code>1 confirmed</code>, state <code>ok</code></p>
+    <div class="branch">If the hint is still on the card after a run → the removal is untested on the real application until the operator's run; the operator reports it, and the fallback is that the hint is left and ignored for ever.</div>
+  </li>
+  <li>
+    <span class="step-n">6</span><span class="step-t">Alternative: delete the card</span>
+    <p class="step-d">If the operator does not want this person on a card, they delete the candidate card (or take the number off it). After two complete reads in a row, at least 10 minutes apart, both miss it, the record becomes <code>declined</code> and the sync never offers that number or address again. The hint is removed from any card that still holds it. The person can still be named later on the terminal with <code>label suggest</code> or <code>label add</code>.</p>
+    <p class="cta">Primary action: <b>Delete Contact</b> (Contacts' own) → <code>1 declined</code> two reads later, and no new card for that number</p>
+    <div class="branch">If the read was not the whole book at the time → nothing is declined; the card is simply gone from the group and the next complete reads decide.</div>
+  </li>
+  <li>
+    <span class="step-n">7</span><span class="step-t">Alternative: merge it into a card the operator already has</span>
+    <p class="step-d">If the number belongs to somebody the operator already has, they merge the candidate card into that card in Contacts. Merged into an adopted card, the number is labeled as a new identity of that card by the same run that reads Contacts, the record becomes <code>confirmed</code> and the hint is removed. Merged into a card that is not adopted, the card waits until the operator moves it into <code>Glovebox</code>. No name is ever compared to decide any of this.</p>
+    <p class="cta">Primary action: <b>Merge Selected Cards</b> (Contacts' own) → the number is labeled with that card's name</p>
+    <div class="branch">If the operator labels the number on the terminal first (<code>label add</code>, <code>label suggest</code>) → the record becomes <code>closed</code>, the hint is removed and the label is the terminal's.</div>
+  </li>
+</ol>
+
+<h3>Screen inventory</h3>
+<p class="meta">These are the surfaces of the journey. Only the config file and the terminal output belong to this repository; Contacts on the Mac and the phone is Apple's.</p>
+<div class="overflow"><table>
+  <tr><th>Screen</th><th>Purpose</th><th>Primary action</th><th>States (empty/loading/error)</th></tr>
+  <tr><td>Sidecar config (<code>sidecar.json</code>, mode 0600)</td><td>The one switch for writing to Contacts</td><td>Set <code>"sync": {"write_contacts": true}</code></td><td>Empty: the key is missing, which means false, and nothing is written to Contacts. Loading: not applicable. Error: an unknown key in <code>sync</code>, or a value that is not true or false, is refused with one fixed line before anything is read.</td></tr>
+  <tr><td>Terminal: <code>glovebox contacts sync</code> output</td><td>The run's counts and state, no name, number, address or identifier</td><td>Start the run (by hand now, by launchd from GLB-4.05)</td><td>Empty: <code>0 waiting</code>, <code>0 candidate cards</code>, state <code>ok</code>; an empty <code>Glovebox: to confirm</code> is normal. Loading: the run is not interactive and has no spinner; the state is the counts line when it ends, and <code>contacts status</code> afterwards. A run that outlasts 5 minutes ends itself as <code>blocked</code>; one that finds another command holding the lock says so and writes nothing. Error: <code>permission_lost</code> (any status but full access), <code>blocked</code> (the pin, the container, the framework or the gate's write failed), <code>incomplete_read</code> (the read was not the whole book: no candidate card is made and nothing is declined), <code>held</code> (removals or renames wait for the terminal).</td></tr>
+  <tr><td>Terminal: <code>glovebox contacts status</code></td><td>The last run's state and counts, and what is held and since when</td><td>Read it</td><td>Empty: state <code>never</code> before the first run. Error: the state words above, and <code>stopped</code> once a scheduled run is more than 45 minutes old (derived from the clock by whoever reads it).</td></tr>
+  <tr><td>Group <code>Glovebox: to confirm</code> (Contacts, Mac and phone)</td><td>Where candidate cards wait for a name</td><td>Open a card</td><td>Empty: no candidate is offered, normal. Loading: a card made on the Mac reaches the phone with iCloud's own timing, which Glovebox cannot see. Error: Contacts draws no error here; an empty group looks the same whether nothing is offered or the sync has failed, and the state is read from <code>contacts status</code>.</td></tr>
+  <tr><td>Candidate card (Contacts, Mac and phone)</td><td>The number, the mark, and the hint line where there is one; the operator types the name</td><td>Type the name, then move it into <code>Glovebox</code></td><td>Empty: a card with no name is the intended state, not a blank. No hint line when the sender's name failed the rule or none was chosen. Error: a name that is no valid label waits and is counted as <code>named with no valid label</code>, never rewritten.</td></tr>
+  <tr><td>Group <code>Glovebox</code> (Contacts)</td><td>The operator's confirmation; the sync only reads its members and never changes it</td><td>Put the named card in</td><td>Empty: nothing confirmed yet. Error: a marked card in it that the record does not know is never labeled; the operator adopts it on the terminal.</td></tr>
+  <tr><td>Terminal: <code>glovebox label list --origins</code></td><td>Where the confirmed label shows up</td><td>Read it</td><td>Empty: no labels yet. The label of a confirmed candidate has origin <code>contacts</code>.</td></tr>
+</table></div>
+
+<h3>Anti-pattern audit</h3>
+<p class="meta">Judged on this change only: a backend sync that prints counts, and cards in Contacts that this repository does not draw. Apple's Contacts UI, on the Mac and on the iPhone, is the platform (Human Interface Guidelines) and overrules the skills there; a row it overrules is N/A and says so. There is no account, signup, quiz, tour or checklist in this change, so most onboarding rows pass by absence. The journey is six steps and an alternative, not a wizard.</p>
+<div class="overflow"><table>
+  <tr><th>Check (from flow-onboarding)</th><th>Verdict</th><th>Note</th></tr>
+  <tr><td>3–5 swipeable feature-tour slides before use</td><td class="pass">PASS</td><td>No slides. The only teaching is the guide and the card's own hint line.</td></tr>
+  <tr><td>Long signup form (name, company, phone, role)</td><td class="pass">PASS</td><td>No signup. The one setting is a single key in a config file, off by default.</td></tr>
+  <tr><td>Modal tour with 6+ tooltips on first load</td><td class="pass">PASS</td><td>No tour and no modal; the operator's one prompt is a card in Contacts.</td></tr>
+  <tr><td>Quiz whose answers change nothing</td><td class="pass">PASS</td><td>No quiz. The one answer asked, the name typed on a card, becomes the label the gate serves.</td></tr>
+  <tr><td>Landing on an empty workspace</td><td class="pass">PASS</td><td>The first run seeds the group with real candidates, up to 3, from the operator's own two-way exchanges. When none is eligible the counts line says <code>0 waiting</code> and the guide says an empty group is normal. No sample card is ever written into a real iCloud account.</td></tr>
+  <tr><td>Permission dialogs on first launch</td><td class="pass">PASS</td><td>The macOS Automation dialog is the OS's, is asked only when the operator starts a run or the probe at the screen, and the probe (<code>docs/environments.md</code>) says what to expect. Nothing is asked before the operator switches the feature on.</td></tr>
+  <tr><td>Mandatory video or unskippable steps</td><td class="pass">PASS</td><td>Every step is optional. A candidate can wait for ever, and the switch is off by default.</td></tr>
+  <tr><td>Checklist with 10+ items</td><td class="pass">PASS</td><td>No checklist in the product flow. The operator's acceptance run in <code>docs/environments.md</code> has more than 10 numbered steps, but it is a one-time test of the ticket, not an onboarding flow.</td></tr>
+  <tr><td>Celebrating account creation as "done"</td><td class="pass">PASS</td><td>Nothing celebrates. <code>1 confirmed</code> is counted only after the label is in the gate and the card is read back.</td></tr>
+  <tr><td>Onboarding restarts on reinstall/second device</td><td class="pass">PASS</td><td>State is the gate's written record (a keyed digest and a state per identity) and the cards in Contacts, so a restart, a second device or the phone changes nothing. A backup put back forgets the record, which the runbook says.</td></tr>
+  <tr><td>"How did you hear about us?" as question 1</td><td class="pass">PASS</td><td>No survey.</td></tr>
+  <tr><td>Invite-teammates before the inviter used the product</td><td class="pass">PASS</td><td>No invitation of anyone.</td></tr>
+  <tr><td>Hints that reappear every session</td><td class="warn">WARN</td><td>The hint line itself appears once on one card and is removed when the candidate is confirmed, declined or closed. The one repeat is the conflict group <code>Glovebox: duplicates N</code>: if the operator deletes it while the conflict stands, the next run makes it again, because the group is the record (spec, "Conflicts"). Kept on purpose, and the guide says so; to leave two cards apart, leave their group where it is.</td></tr>
+  <tr><td>Full-screen confetti/celebration on trivial steps</td><td class="pass">PASS</td><td>None.</td></tr>
+  <tr><td>Quiz answers ignored by the product</td><td class="pass">PASS</td><td>No quiz.</td></tr>
+  <tr><td>Onboarding built as a separate mini-app</td><td class="pass">PASS</td><td>The operator's act happens in Contacts, the real app on the Mac and the phone, not in a Glovebox screen made for it.</td></tr>
+</table></div>
+
+<div class="overflow"><table>
+  <tr><th>Check (from flow-empty-states)</th><th>Verdict</th><th>Note</th></tr>
+  <tr><td>Same visual for true-empty and failed-fetch</td><td class="warn">WARN</td><td>The run's own output keeps them apart: <code>0 waiting</code> with state <code>ok</code> against <code>incomplete_read</code>, <code>permission_lost</code>, <code>blocked</code> or <code>stopped</code>. In Contacts an empty <code>Glovebox: to confirm</code> looks the same whether nothing is offered or the sync has failed, and this repository cannot draw there. Kept: Contacts is Apple's; <code>contacts status</code> is the check, and a notice that the sync stopped is GLB-4.05's.</td></tr>
+  <tr><td>Blank white screen while loading</td><td class="warn">WARN</td><td>The run is not interactive; its output is the counts lines of the spec, which define no progress line, and the first call after Contacts is not running can take a minute or more while it loads the book. A run that outlasts 5 minutes ends itself as <code>blocked</code>. Kept: a progress line would be output the spec does not define, and a scheduled run has no screen at all.</td></tr>
+  <tr><td>Spinner for a full content page</td><td class="pass">PASS</td><td>No spinner and no page.</td></tr>
+  <tr><td>Skeleton geometry ≠ final layout (content jumps)</td><td>N/A</td><td>No skeleton. How a card appears on the phone while iCloud delivers it is Apple's Contacts UI (platform, Human Interface Guidelines).</td></tr>
+  <tr><td>Indicator flashes on an 80ms load</td><td>N/A</td><td>No indicator is drawn by this repository; any sync indicator on the phone is Apple's (platform, Human Interface Guidelines).</td></tr>
+  <tr><td>Full-screen blocking spinner for one widget</td><td class="pass">PASS</td><td>None; the terminal run blocks nothing else.</td></tr>
+  <tr><td>"No data" with no action</td><td class="pass">PASS</td><td>The empty state is a counts line with a next step in the guide: an empty group is normal and nothing is due; to name a person now, use <code>label suggest</code> or <code>label add</code>.</td></tr>
+  <tr><td>First-use empty that only describes the feature</td><td class="pass">PASS</td><td>The guide leads with the one action that creates the first candidate: switch <code>write_contacts</code> on and run the sync.</td></tr>
+  <tr><td>Beginner onboarding copy on a filtered no-results view</td><td class="pass">PASS</td><td>No search or filter. A veteran sees the same neutral counts as a new user.</td></tr>
+  <tr><td>Optimistic update reverting silently</td><td class="pass">PASS</td><td>Nothing is optimistic. Contacts is written first and read back, and what is there decides, never what a save answered; a failure is a count and a fixed word, and the next run converges.</td></tr>
+  <tr><td>Optimistic UI on payments/destructive actions</td><td class="pass">PASS</td><td>The sync deletes no card and no number; the removal of the hint deletes only related names with exactly its label. A decline needs the operator's own delete and two complete reads at least 10 minutes apart, which is an undo window.</td></tr>
+  <tr><td>Infinite indeterminate spinner on long jobs</td><td class="pass">PASS</td><td>No spinner. A run is bounded to 5 minutes and ends itself as <code>blocked</code>; launchd starts no second run of a job still running.</td></tr>
+  <tr><td>Shimmer ignoring reduced-motion</td><td>N/A</td><td>No shimmer here; motion in Contacts is Apple's and follows the system setting (platform, Human Interface Guidelines).</td></tr>
+  <tr><td>Refresh that blanks existing content</td><td class="pass">PASS</td><td>A run that cannot read the whole book writes no candidate, declines nothing and removes nothing; cards and labels stay as they were.</td></tr>
+  <tr><td>Per-element desynchronized shimmer</td><td>N/A</td><td>No shimmer here; Apple's Contacts UI is the platform (Human Interface Guidelines).</td></tr>
+  <tr><td>One <code>items.length === 0</code> branch for all four states</td><td class="pass">PASS</td><td>The sync tells them apart: nothing eligible (<code>0 waiting</code>, <code>ok</code>), not read (<code>incomplete_read</code>, <code>permission_lost</code>, <code>blocked</code>), and the person's own delete (<code>declined</code>) from never offered, because the written record keeps what the operator took out.</td></tr>
+  <tr><td>Empty state hidden behind the fold on mobile</td><td>N/A</td><td>An empty group on the phone is drawn by Apple's Contacts; the platform (Human Interface Guidelines) decides where it sits.</td></tr>
+</table></div>
+
+<h2>Open questions &amp; parked items</h2>
+<ul>
+  <li>No screenshots exist, and none is linked: the surface is Contacts.app and the phone. The operator's run reports yes or no and counts only, never a name, a number or an identifier.</li>
+  <li>How the phone shows a card with no name (by its number, as a blank, hidden, or by another text) is the operator's first check on the first iCloud write. If it is hidden, the spec's fallback is the organization <code>Glovebox to confirm</code>, which is a decision for the operator.</li>
+  <li>That the hint is really removed by the real application, and that another related name of the card stays, is untested until the operator's run. If it is not safe, the hint is left and ignored for ever.</li>
+  <li>The Automation permission (control Contacts) of the scheduled process is probed by the operator before GLB-4.05 relies on it. If the agent cannot get it, a card with a note is left, counted and asked about on the terminal, never written some other way.</li>
+  <li>A notice that the sync has stopped, so that an empty group is never mistaken for a broken sync, comes with GLB-4.05 and the OpenClaw automation; until then the operator reads <code>contacts status</code>.</li>
+  <li>The iMessage link that would join a number and a mail address is not built, so the sync adds numbers and never a mail address; <code>docs/imessage.md</code> says how the operator reopens it.</li>
+</ul>
+
+<footer>Generated with <a href="https://github.com/jpoindexter/ux-flow-skills">ux-flow-skills</a> · patterns proven by shipped products, audited against each skill's anti-pattern list.</footer>
+
+</body>
+</html>
