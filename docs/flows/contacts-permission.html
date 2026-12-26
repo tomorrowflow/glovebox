@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glovebox — User Flow Report</title>
+<style>
+  :root{--ink:#111;--muted:#666;--line:#ddd;--accent:#0b5fff;--ok:#0a7d33;--warn:#b45309;--bad:#b91c1c;--bg:#fafafa;--card:#fff}
+  *{box-sizing:border-box;margin:0}
+  body{font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);padding:48px 24px;max-width:880px;margin:0 auto}
+  h1{font-size:28px;letter-spacing:-.02em}
+  h2{font-size:20px;margin:48px 0 8px;padding-top:24px;border-top:1px solid var(--line)}
+  h3{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:28px 0 12px}
+  .meta{color:var(--muted);font-size:14px;margin:6px 0 4px}
+  .skills{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 0}
+  .chip{font-size:13px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:var(--card)}
+  .flow{list-style:none;padding:0;margin:16px 0}
+  .flow>li{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;position:relative}
+  .flow>li+li{margin-top:34px}
+  .flow>li+li::before{content:"";position:absolute;top:-27px;left:32px;width:2px;height:20px;background:var(--accent)}
+  .flow>li+li::after{content:"";position:absolute;top:-12px;left:28px;border:5px solid transparent;border-top-color:var(--accent)}
+  .step-n{display:inline-block;font-size:12px;font-weight:700;color:var(--accent);border:1.5px solid var(--accent);border-radius:999px;padding:1px 9px;margin-right:8px;vertical-align:1px}
+  .step-t{font-weight:650}
+  .step-d{color:var(--muted);font-size:14px;margin-top:6px}
+  .cta{font-size:13px;margin-top:8px}
+  .cta b{color:var(--ok)}
+  .branch{font-size:13px;margin-top:8px;padding:8px 12px;background:#f4f6ff;border-left:3px solid var(--accent);border-radius:0 6px 6px 0}
+  table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+  th,td{text-align:left;padding:9px 12px;border:1px solid var(--line);vertical-align:top}
+  th{background:var(--bg);font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+  .pass{color:var(--ok);font-weight:650}.warn{color:var(--warn);font-weight:650}.fail{color:var(--bad);font-weight:650}
+  .overflow{overflow-x:auto}
+  footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+  @media print{body{background:#fff;padding:0}.flow>li{break-inside:avoid}}
+</style>
+</head>
+<body>
+
+<h1>Glovebox — User Flow Report</h1>
+<p class="meta">2026-12-26 · The operator's one-time check that a scheduled job keeps Contacts access on the Mac mini</p>
+<div class="skills">
+  <span class="chip">flow-permissions</span>
+</div>
+
+<h2>Summary</h2>
+<p>Last changed by GLB-4.01. The Contacts sync will run as a LaunchAgent that nobody is watching, so before it is built the operator tests the one thing that can break it: whether macOS gives a job started by launchd the same Contacts access Terminal has, and keeps it. The journey has no app screen. The operator is the user, the "screens" are the probe's command line, one macOS permission dialog and a mode-0600 file of fixed words, and the result (pass or fail) decides whether tickets 02 to 05 of the Contacts sync start.</p>
+
+<h2>Flow: Contacts permission of the LaunchAgent</h2>
+<p class="meta">Pattern source: flow-permissions · Entry point: the operator, logged in as <code>frogger</code> on the Mac mini, has merged GLB-4.01 and its test container exists</p>
+
+<h3>Steps</h3>
+<ol class="flow">
+  <li>
+    <span class="step-n">1</span><span class="step-t">Baseline in Terminal</span>
+    <p class="step-d">The operator runs <code>contacts_probe.py read</code> and notes <code>status_before</code>, <code>cards_total</code> and whether a dialog for Terminal appeared. Then <code>tccutil reset AddressBook</code> clears that grant so that the agent's request is the first one.</p>
+    <p class="cta">Primary action: <b>read</b> → the baseline counts and a clean permission state</p>
+    <div class="branch">If the status is <code>denied</code> or <code>restricted</code> → stop; the runbook says how to reset and what to report.</div>
+  </li>
+  <li>
+    <span class="step-n">2</span><span class="step-t">Install the agent</span>
+    <p class="step-d">The operator fills in <code>deploy/launchd/glovebox.contacts-probe.plist</code> (the checkout and the output file), copies it to <code>~/Library/LaunchAgents</code> and bootstraps it in the GUI session. It starts at once and every 15 minutes.</p>
+    <p class="cta">Primary action: <b>launchctl bootstrap</b> → the first start, with the operator at the screen</p>
+  </li>
+  <li>
+    <span class="step-n">3</span><span class="step-t">The macOS dialog, if any</span>
+    <p class="step-d">The agent asks only when the status is <code>not_determined</code>, and waits up to 5 minutes. macOS may show a dialog for the interpreter, for Terminal, for another program, or none. The operator reports which: <code>python</code>, <code>terminal</code>, <code>other</code> or <code>none</code>.</p>
+    <p class="cta">Primary action: <b>Allow</b> (the OS dialog's own button) → the agent reads the containers</p>
+    <div class="branch">If the operator denies, or nobody answers within the timeout → the block says <code>access: refused</code>, <code>status_after</code> says why, and the agent never asks again (it asks only from <code>not_determined</code>).</div>
+  </li>
+  <li>
+    <span class="step-n">4</span><span class="step-t">Read the block</span>
+    <p class="step-d">The agent appended one block to its mode-0600 file: <code>status_before</code>, <code>status_after</code>, <code>access</code>, the containers and their card counts, <code>cards_total</code>, <code>agent_finished</code>. The operator compares <code>cards_total</code> with Terminal's.</p>
+    <p class="cta">Primary action: <b>read the file</b> → one answer per cell of the table in the ticket</p>
+    <div class="branch">If the block has no <code>agent_finished: yes</code> → the run was killed or never returned; report it as a failed start.</div>
+  </li>
+  <li>
+    <span class="step-n">5</span><span class="step-t">The next start, 15 minutes later</span>
+    <p class="step-d">launchd starts the agent again. The status is already <code>authorized</code>, so no request is made and no dialog is expected. The operator confirms that none appeared.</p>
+    <p class="cta">Primary action: <b>wait, then read the second block</b> → the grant holds across starts</p>
+  </li>
+  <li>
+    <span class="step-n">6</span><span class="step-t">Does the grant survive what the mini does?</span>
+    <p class="step-d">The operator repeats the read after a logout and login, after a reboot with automatic login and nobody at the screen, with the screen locked, and after the virtualenv is rebuilt at another commit (the Full Disk Access grant is tied to the interpreter's real path and was lost when Homebrew moved it; this one may be too).</p>
+    <p class="cta">Primary action: <b>read the new block after each</b> → yes or no per event</p>
+  </li>
+  <li>
+    <span class="step-n">7</span><span class="step-t">Decide</span>
+    <p class="step-d">The operator enters the answers as fixed words, yes or no, and counts. The agent is removed (<code>launchctl bootout</code>, delete the plist and the file).</p>
+    <p class="cta">Primary action: <b>enter the table</b> → tickets 02 to 05 start, or the runtime is grilled again</p>
+    <div class="branch">If any cell of the permission part fails → tickets 02 to 05 do not start; the fallback is a signed helper app, which is grilled, not specified.</div>
+  </li>
+</ol>
+
+<h3>Screen inventory</h3>
+<div class="overflow"><table>
+  <tr><th>Screen</th><th>Purpose</th><th>Primary action</th><th>States (empty/loading/error)</th></tr>
+  <tr><td>Terminal: <code>read</code></td><td>Baseline status and card count</td><td>Run it</td><td>Empty: no containers listed is a count of 0. Loading: waits up to the timeout for the dialog. Error: one fixed line (<code>access: refused</code>, <code>framework_available: no</code>), exit 1.</td></tr>
+  <tr><td>macOS permission dialog</td><td>The OS's one-shot Contacts question for the program that asks</td><td>Allow</td><td>Not shown when the status is already decided. Unanswered: the request times out and the block says <code>access_request_returned: no</code>. Denied: <code>status_after: denied</code>, and the agent does not ask again.</td></tr>
+  <tr><td>Agent file (mode 0600)</td><td>The record of each start: fixed words, yes or no, counts</td><td>Read it</td><td>Empty: no start yet. Partial: a block without <code>agent_finished: yes</code> is a killed or hung start. Error: <code>access: refused</code> with the status that says why.</td></tr>
+  <tr><td>Answer table in the ticket</td><td>The operator's decision record</td><td>Fill in</td><td>Every cell reads <code>pending</code> until it is answered.</td></tr>
+</table></div>
+
+<h3>Anti-pattern audit</h3>
+<div class="overflow"><table>
+  <tr><th>Check (from flow-permissions)</th><th>Verdict</th><th>Note</th></tr>
+  <tr><td>OS permission dialog on first launch</td><td class="warn">WARN</td><td>The agent has <code>RunAtLoad</code>, so its first start asks at once. That is the question of the ticket (does macOS show a dialog for a launchd job), the operator starts it on purpose and is at the screen, and the dialog is never shown to anyone else.</td></tr>
+  <tr><td>Firing the OS dialog with no priming (push, location)</td><td class="warn">WARN</td><td>A headless job has no screen of its own to prime on. The priming is the runbook (<code>docs/environments.md</code>, step 3): what to expect, which program to report, and that Allow is the answer.</td></tr>
+  <tr><td>Soft-prompt refusal labeled "No" / "Don't allow"</td><td class="pass">PASS</td><td>There is no soft prompt of ours; the one dialog is the OS's.</td></tr>
+  <tr><td>Re-priming every session after "Not now"</td><td class="pass">PASS</td><td>The agent requests only from <code>not_determined</code>; a denied, restricted or unknown status is recorded and never re-asked (tested).</td></tr>
+  <tr><td>"Enable notifications to continue" wall</td><td class="pass">PASS</td><td>Nothing of the product is gated by this probe.</td></tr>
+  <tr><td>Promo pushes through the transactional channel</td><td class="pass">PASS</td><td>No notification is sent.</td></tr>
+  <tr><td>"We miss you 😢" content-free win-backs</td><td class="pass">PASS</td><td>No message is sent.</td></tr>
+  <tr><td>One master notification toggle</td><td class="pass">PASS</td><td>No notification categories.</td></tr>
+  <tr><td>Ignoring quiet hours / timezones</td><td class="pass">PASS</td><td>The agent sends nothing; its schedule is every 15 minutes and it is silent.</td></tr>
+  <tr><td>Denial → silently broken feature</td><td class="pass">PASS</td><td>A denial is a recorded block (<code>access: refused</code>, the status words, <code>agent_finished: yes</code>), exit 1, and the runbook names the reset (<code>tccutil reset AddressBook</code>) and the consequence (tickets 02 to 05 do not start).</td></tr>
+  <tr><td>Asking for contacts/location "for later use"</td><td class="pass">PASS</td><td>The request is made by the command that reads Contacts, at the moment it reads.</td></tr>
+  <tr><td>Requesting "Always" location upfront</td><td class="pass">PASS</td><td>Not location.</td></tr>
+  <tr><td>Badge that never clears</td><td class="pass">PASS</td><td>No badge.</td></tr>
+  <tr><td>Measuring dialog-grant rate as success</td><td class="pass">PASS</td><td>Success is a grant that is still there after the next start, a logout, a reboot, a locked screen and a rebuilt virtualenv, not the first Allow.</td></tr>
+  <tr><td>Same push to all timezones at HQ time</td><td class="pass">PASS</td><td>No push.</td></tr>
+  <tr><td>Stacking two OS dialogs back-to-back</td><td class="pass">PASS</td><td>One permission (Contacts), asked once; the write part of the probe runs later in Terminal and asks nothing.</td></tr>
+  <tr><td>Notification deep-links to the app home screen</td><td class="pass">PASS</td><td>No notification.</td></tr>
+  <tr><td>Preference changes applied client-side only</td><td class="pass">PASS</td><td>No preferences.</td></tr>
+</table></div>
+
+<h2>Open questions &amp; parked items</h2>
+<ul>
+  <li>Which program macOS attributes the grant to is not known until the operator runs step 3; the answer is <code>python</code>, <code>terminal</code>, <code>other</code> or <code>none</code>, and it decides whether the sync runs as a plain agent or as a signed helper app.</li>
+  <li>Reboot with automatic login depends on the mini's setup (FileVault must be off for automatic login); that is the operator's, and a failure there is reported as a failure of the permission part.</li>
+</ul>
+
+<footer>Generated with <a href="https://github.com/jpoindexter/ux-flow-skills">ux-flow-skills</a> · patterns proven by shipped products, audited against each skill's anti-pattern list.</footer>
+
+</body>
+</html>
