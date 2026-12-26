@@ -33,9 +33,6 @@ OK = "ok"
 NEVER = "never"
 STATES = (STOPPED, PERMISSION_LOST, BLOCKED, INCOMPLETE_READ, HELD, OK, NEVER)
 
-# The states a run writes itself: `stopped` is derived from the clock by whoever reads the
-# record, and `never` is the absence of one.
-WRITTEN_STATES = (PERMISSION_LOST, BLOCKED, INCOMPLETE_READ, HELD, OK)
 
 STOPPED_AFTER = timedelta(minutes=45)  # the last scheduled run is older than this
 SEEN_AFTER = timedelta(minutes=10)  # a second complete read at least this long after the first
@@ -74,12 +71,6 @@ class SyncRun:
     state: str
     complete: bool = False
     counts: Counts | None = None
-
-    def __post_init__(self) -> None:
-        if self.state not in WRITTEN_STATES:
-            raise ValueError("a run writes one of the states a run can end in")
-        if self.at.tzinfo is None:
-            raise ValueError("the time of a run has a time zone")
 
 
 @dataclass(frozen=True)
