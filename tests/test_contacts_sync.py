@@ -5,6 +5,8 @@ Everything runs over the `FakeBook` and the fictional cast; nothing touches Cont
 the command through `cli.run`, with the gate's database read back as the operator would see it.
 """
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -646,3 +648,20 @@ def test_the_status_counts_the_last_run(scene: Scene) -> None:
         "held for you: 0 removals, 0 renames",
         "removals applied in the last 24 hours: 0 of 5",
     ]
+
+
+def test_a_test_config_over_a_gate_with_a_live_account_is_refused_and_records_nothing(
+    scene: Scene,
+) -> None:
+    with closing(sqlite3.connect(scene.world.db)) as database, database:
+        database.execute(
+            "insert into accounts (handle, name, source_kind, source)"
+            " values ('abcdefgh', 'work', 'imap', 'imaps://mail.example.test')"
+        )
+    scene.write_config(test=True)
+
+    result = scene.world.cli(["contacts", "sync", "--config", str(scene.config)])
+
+    assert result.status == 1 and result.err == f"glovebox: {Refusal.TEST_GATE_LIVE.value}\n"
+    assert scene.world.access.sync_record() is None
+    assert not list(scene.world.db.parent.glob("glovebox-contacts-*.lock"))

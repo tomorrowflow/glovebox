@@ -335,6 +335,33 @@ By the operator's acceptance addendum of 2026-12-22 **the first step is a backup
 
 If a card was made that should not have been, delete it in Contacts by hand: Glovebox has no call that deletes one. If the gate's database has to go back, stop the gate and follow "Rolling back" in "Deploying a release that migrates the database", restoring the backup of step 1.
 
+## The Contacts sync: the operator's run (GLB-4.02)
+
+`glovebox contacts sync --config PATH` (`docs/contact-labels.md`, "The Contacts sync") applies what you changed in Contacts to the gate's labels with nobody asked, holds what is over a threshold or follows an incomplete read, and records its state; `glovebox contacts status` shows the state. It **writes nothing to Contacts**, and until GLB-4.05 you start it by hand in Terminal.app on the mini. It **writes to the gate's database**: label renames, new identities and removals, and the record of the run. So every step below starts with a mode-`0600` backup of the gate's database, as for the other writing commands, and the first run on the service's database is the one after the ticket is merged. The automated proofs run over a fake book on the factory nodes. Report counts and yes or no, never a name, a number or an identifier.
+
+**This release migrates the gate's database.** It adds four tables (`contacts_sync`, `contacts_baseline`, `contacts_missing`, `contacts_removals`) and changes no column of an older one; the first `glovebox` command of the release that opens the database (the sync, `contacts status`, any `label` or `token` command, the gate's start) creates them empty. Follow "Deploying a release that migrates the database": the backup comes first (`RELEASE=GLB-4.02`), and the rollback is the backup put back, in that order. An older release ignores the four tables, so a rollback loses only what the sync recorded and wrote. A token issued before names no `get_contacts_sync` operation and does not see the tool: issue a new one (`glovebox token issue ...`, which names every operation unless `--operation` is given) for the agent that is to read it. The migration is rehearsed on fictional data, with its backup and its rollback, by `tests/test_sync_migration.py`.
+
+**The lock.** The sync holds a lock for its whole run, a file `glovebox-contacts-<hash>.lock` **beside the gate's database** (it moved from `TMPDIR`; the file is empty and stays). `contacts duplicates`, the writes of `label import` and the card writers take it too, and a command that finds it held writes nothing and says `another command is changing this container or its labels`. Run one at a time.
+
+**A. In the test container, with a scratch gate** (after step 3 of "Suggesting from Contacts" has made `scratch/gate.db` and `scratch/sidecar.json` over the fictional cast, with the cast's numbers labeled by a `label import` answered `y`; **`unset GLOVEBOX_FIXED_NOW`**, since the sync's two reads are 10 minutes apart by the clock):
+
+1. **Back up the scratch gate, mode `0600`**, with `backup_gate` of "Adding cards to Contacts", step 1, and `GLOVEBOX_DB` set to the scratch database. Report mode `600`, `ok`, and equal counts.
+2. **A first run.** `.venv/bin/glovebox contacts sync --config ~/Documents/glovebox-sidecar/scratch/sidecar.json`, then `glovebox contacts status --config ~/Documents/glovebox-sidecar/scratch/sidecar.json`. Report the counts of each and the state (`ok` is expected, `incomplete_read` if the scratch gate's `last reconciled` saw more cards than the test container holds now). A second run: `0 renamed, 0 new, 0 follow their card, 0 removed` (yes or no).
+3. **A rename.** In Contacts rename one fictional card, run the sync: `1 renamed` and `label list --origins` shows the new name with origin `contacts` (yes or no). No question was asked (yes or no).
+4. **A number removed, in two runs.** Take one number off a fictional card, run the sync, wait 10 minutes, run it again. Report that the first run says `0 removed` and the label is still there, and that the second says `1 removed` and the label is gone (yes or no each). If you put the number back between the two runs the second says `0 removed` and the label stays.
+5. **Six cards deleted.** Delete 6 fictional cards, run the sync twice with 10 minutes between: the second run says `held for you: 6 removals`, state `held`, and **no label is gone** (yes or no each). `contacts status` shows `held for you: 6 removals, 0 renames, since MINUTE`. Then answer it on the terminal: `label import --config ...` shows `removals (6)`; answer `n` and run the sync again: it is still `held` (yes or no); answer `y`: the next sync says `state: ok`. Report the counts of each run and of `contacts status`.
+6. **Nothing was written to Contacts.** `contacts check --config ...` shows the same card count for the test container before and after step 2 and step 3 apart from the cards you changed by hand (yes or no), and the card count of the production container is unchanged (yes or no).
+
+**B. On the book and the service's database, at the merge.** Only after A is reported accepted. `set -a; . ~/.config/glovebox/gate.env; set +a`, then **`backup_gate`** and the migration backup above (the first run migrates the database). With `~/Documents/glovebox-sidecar/sidecar.json` (the service's `gate_db`, the iCloud container, no `"test"`, no `GLOVEBOX_FIXED_NOW`):
+
+1. `.venv/bin/glovebox contacts sync --config ~/Documents/glovebox-sidecar/sidecar.json`. Report its counts and its state. Removals need a second run 10 minutes later, so a first run removes none (yes or no).
+2. `.venv/bin/glovebox contacts sync --config ...` again straight away: **it reports no change**, `0 renamed, 0 new, 0 follow their card, 0 removed` (yes or no), and `contacts status` shows the state of the second run.
+3. `label list --origins` ends with the `last complete contacts sync` line (yes or no) and `last reconciled` is the one it showed before (yes or no).
+
+If a state is `held` or `incomplete_read`, nothing was lost: read `contacts status`, and answer the hold on the terminal with `label import --config ...`. If the labels are not what they were, stop the gate and restore the backup as in "Rolling back".
+
+**A sync taken out of the scheduler on purpose** (GLB-4.05 and later) reads `stopped` once its last scheduled run is 45 minutes old. `glovebox contacts status --unscheduled` forgets that run and nothing else.
+
 ## Production runbook
 
 The operator does this as `frogger` on the Mac mini. Tickets and agents never administer production: no ticket installs, configures or restarts it, and no agent issues tokens or reads its host. An agent may use production only through the gate, with a scoped, operator-issued agent token (today the `main` agent, see "Publishing production to the tailnet"); that token reads permitted fields of the accounts it is issued for and nothing else. Production secrets and upstream credentials exist only on the production host in files that the agents' users cannot read (ADR 0004).
@@ -383,7 +410,7 @@ The production host is the Mac mini, the same machine as test and a different us
 
 The gate's database is the only state production keeps (handles, accounts, agent tokens, operator labels), and a release can change its schema. **Opening the database with the new code is what migrates it**, and the gate is not the only thing that opens it: the first `account`, `token` or `label` command of the new release (`label list` included) migrates it, as does the first start of the gate. The way back is the backup below, never an edit of the migrated file.
 
-GLB-3.03 is the first such release. It adds a column `contact_labels.origin` (every existing label gets the origin `gate`) and two tables, `contact_ties` and `reconciliation`, which start empty. No label, handle, account or token changes, and the gate serves what it served. The same procedure holds for every later release that says it migrates.
+GLB-3.03 is the first such release. It adds a column `contact_labels.origin` (every existing label gets the origin `gate`) and two tables, `contact_ties` and `reconciliation`, which start empty. No label, handle, account or token changes, and the gate serves what it served. The same procedure holds for every later release that says it migrates. GLB-4.02 is the next: four tables of the Contacts sync, empty, and a new read operation `get_contacts_sync` that only a newly issued token names (`docs/environments.md`, "The Contacts sync: the operator's run"; the rehearsal is `tests/test_sync_migration.py`).
 
 **Before the first migration** (step 2 has stopped the gate and its absence is confirmed; do not check out the new commit or run any `glovebox` command of it yet). This applies once a production database exists; on a first deployment there is nothing to back up, and the database is made at the new release's first start. Take the backup once, on the first pass of step 2, and never on the repeat of step 2 in a rollback: by then the file is migrated and the backup must stay the one made before. As `frogger`, with the old release still in `~/glovebox`:
 
@@ -425,7 +452,7 @@ Then deploy as in steps 3 to 8. The first start of the new release migrates the 
 5. Bootstrap the gate again (step 6) and run `check` (step 8).
 6. When the old release is confirmed healthy, delete the migrated copy by hand (it holds the same secrets): `rm "$GLOVEBOX_DB.migrated"`.
 
-To rehearse the procedure, use the test tier and its fictional cast, never a copy of production (Data rule). The migration itself is proved by `tests/test_label_origin.py` on a database of the previous schema built from the fictional cast.
+To rehearse the procedure, use the test tier and its fictional cast, never a copy of production (Data rule). The migrations are proved by `tests/test_label_origin.py` and `tests/test_sync_migration.py` on a database of the previous schema built from the fictional cast.
 
 ### Publishing production to the tailnet
 
