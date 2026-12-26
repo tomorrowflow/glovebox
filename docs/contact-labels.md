@@ -2,6 +2,8 @@
 
 An operator label is the name an agent sees for a contact (`sender_label`) or an account (`account_label`); the rules and the reason they are permitted are in the addendum to [ADR 0001](adr/0001-guarantee-and-non-claims.md). You set them on the gate host, never through MCP.
 
+**Planned, not built (GLB-4.00, decided 2026-12-25):** the address book leads without a command. A sync started every 15 minutes applies renames and bounded removals from Contacts to the labels, adds a number or address that a store ties to a person to their marked card, and makes a card in a group `Glovebox: to confirm` for somebody you had a two-way exchange with, which you confirm by typing the name and moving the card into `Glovebox`. The spec is [`docs/prd/contacts-sync.md`](prd/contacts-sync.md). Nothing of it is built: today every change below is confirmed on your terminal, and no card that exists is ever changed.
+
 ```sh
 glovebox label add --contact ella@example.test --label "Ella"   # one contact, typed by hand
 glovebox label remove --contact ella@example.test
