@@ -8,17 +8,15 @@ again" from "never offered", and what lets a run that died between its two store
 next. The gate's read path reads none of it, and no tool serves it; like `sync_record` it is
 outside `glovebox.contacts`, because `Access` writes it.
 
-A state moves only along the table below, each move checked against the state the run read:
+A state moves only along these moves, each checked against the state the run read:
 
-| State       | Meaning                                              | Next                          |
-|-------------|------------------------------------------------------|-------------------------------|
-| `intended`  | recorded in a transaction of its own **before** the  | `waiting` or `added` (settled |
-|             | save to Contacts                                     | by the next read)             |
-| `waiting`   | a candidate card is there, and no label              | confirmed, closed, declined   |
-| `added`     | an addition is on its card and labeled               | `declined`                    |
-| `confirmed` | the operator named the candidate and it is labeled   | final                         |
-| `closed`    | the number or address got its label another way      | final                         |
-| `declined`  | two complete reads in a row found it on no card      | final: never written again    |
+- `intended`: recorded in a transaction of its own **before** the save to Contacts; the next read
+  settles it, as `waiting` (a candidate card) or `added` (an addition);
+- `waiting`: a candidate card is there, and no label; then `confirmed`, `closed` or `declined`;
+- `added`: an addition is on its card and labeled; then `declined`;
+- `confirmed`: the operator named the candidate and it is labeled; final;
+- `closed`: the number or address got its label another way; final;
+- `declined`: two complete reads in a row found it on no card; final, never written again.
 
 `intended` is never `declined`: nothing shows that the operator ever saw it.
 """
