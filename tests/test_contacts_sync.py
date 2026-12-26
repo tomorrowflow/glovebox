@@ -5,8 +5,10 @@ Everything runs over the `FakeBook` and the fictional cast; nothing touches Cont
 the command through `cli.run`, with the gate's database read back as the operator would see it.
 """
 
+import json
 import sqlite3
 from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -16,7 +18,7 @@ from glovebox.contacts.book import Refusal
 from glovebox.contacts.card import Card
 from glovebox.contacts.lock import container_lock
 from tests.fake_book import FakeBook
-from tests.fake_writer import FakeWriter
+from tests.fake_writer import PIN, FakeWriter
 from tests.hostile import CORPUS, corpus_fragments
 from tests.reconcile_world import (
     BOB,
@@ -25,14 +27,12 @@ from tests.reconcile_world import (
     CAROL,
     EARLIER,
     ELLA,
+    NOW,
     Terminal,
     fillers,
     person,
 )
-from tests.sync_world import PIN, Scene, at, cast, make_scene, numbered
-
-BOB_CARD = person("Robert", "Sample", numbers=(BOB,))
-ELLA_CARD = person("Ella", "Aaltonen", emails=(ELLA,))
+from tests.sync_world import BOB_CARD, ELLA_CARD, Scene, at, cast, make_scene, numbered
 
 
 @pytest.fixture
@@ -46,7 +46,7 @@ def removal_book(scene: Scene, count: int) -> tuple[FakeBook, list[str]]:
     return FakeBook(*cast()), gone
 
 
-def state_of(result_out: str) -> str:
+def state_line(result_out: str) -> str:
     [line] = [line for line in result_out.splitlines() if line.startswith("state: ")]
     return line.removeprefix("state: ")
 
@@ -62,7 +62,7 @@ def test_a_rename_is_applied_with_nobody_asked(scene: Scene) -> None:
     assert result.status == 0 and result.err == ""
     assert scene.world.labels() == {BOB: ("Robert Sample", "contacts")}
     assert "to the gate: 1 renamed, 0 new, 0 follow their card, 0 removed" in result.out
-    assert state_of(result.out) == "ok"
+    assert state_line(result.out) == "ok"
 
 
 def test_a_new_identity_of_an_adopted_card_is_labeled(scene: Scene) -> None:
@@ -101,7 +101,7 @@ def test_a_new_card_line_and_a_marked_card_with_no_label_are_never_applied(scene
         BOB: ("Robert Sample", "contacts"),
         CAROL: ("Carol Placeholder", "gate"),
     }
-    assert state_of(result.out) == "ok"
+    assert state_line(result.out) == "ok"
 
 
 def test_what_is_kept_as_stored_is_not_touched(scene: Scene) -> None:
@@ -136,9 +136,21 @@ def test_a_number_missed_by_one_read_keeps_its_label_and_loses_it_at_the_second(
     second = scene.sync(book, now=at(10))
 
     assert "0 removed" in first.out and "0 removed" in too_soon.out
-    assert state_of(first.out) == state_of(too_soon.out) == "ok"
+    assert state_line(first.out) == state_line(too_soon.out) == "ok"
     assert "1 removed" in second.out and scene.world.labels() == {}
     assert gone[0] not in scene.world.labels()
+
+
+def test_ten_minutes_apart_is_measured_to_the_second_not_to_the_minute(scene: Scene) -> None:
+    book, _ = removal_book(scene, 1)
+    first_miss = NOW + timedelta(seconds=59)  # stored as 09:30 if it were cut to a minute
+
+    scene.sync(book, now=first_miss)
+    nine_minutes_one_second = scene.sync(book, now=first_miss + timedelta(minutes=9, seconds=1))
+    ten_minutes = scene.sync(book, now=first_miss + timedelta(minutes=10))
+
+    assert "0 removed" in nine_minutes_one_second.out
+    assert "1 removed" in ten_minutes.out
 
 
 def test_a_number_that_is_back_between_two_reads_loses_nothing(scene: Scene) -> None:
@@ -180,13 +192,13 @@ def test_a_batch_of_six_removals_is_held_whole_and_five_are_applied(scene: Scene
 
     held = scene.sync(six, now=at(10))
 
-    assert "held for you: 6 removals, 0 renames" in held.out and state_of(held.out) == "held"
+    assert "held for you: 6 removals, 0 renames" in held.out and state_line(held.out) == "held"
     assert len(scene.world.labels()) == 6  # not even the first five
 
     scene.world.access.remove_contact_label(numbered(6)[5])
     applied = scene.sync(six, now=at(20))
 
-    assert "5 removed" in applied.out and state_of(applied.out) == "ok"
+    assert "5 removed" in applied.out and state_line(applied.out) == "ok"
     assert scene.world.labels() == {}
 
 
@@ -203,9 +215,9 @@ def test_five_applied_and_one_more_inside_24_hours_is_held_then_applied_after_th
     still = scene.sync(book, now=at(hours=23))
     after = scene.sync(book, now=at(10, hours=24))
 
-    assert "held for you: 1 removals" in held.out and state_of(held.out) == "held"
-    assert state_of(still.out) == "held"
-    assert "1 removed" in after.out and state_of(after.out) == "ok"
+    assert "held for you: 1 removals" in held.out and state_line(held.out) == "held"
+    assert state_line(still.out) == "held"
+    assert "1 removed" in after.out and state_line(after.out) == "ok"
     assert scene.world.labels() == {}
 
 
@@ -243,7 +255,7 @@ def test_every_incomplete_read_holds_all_removals(scene: Scene, why: str) -> Non
 
     result = scene.sync(book, now=at(10))
 
-    assert state_of(result.out) == "incomplete_read" and "incomplete" in result.out
+    assert state_line(result.out) == "incomplete_read" and "incomplete" in result.out
     assert "held for you: 1 removals" in result.out and "0 removed" in result.out
     assert len(scene.world.labels()) == 1
 
@@ -259,8 +271,8 @@ def test_a_shrinking_book_cannot_lower_the_baseline(scene: Scene) -> None:
     book.replace(*cast(), *fillers(83))
     shrunk_again = scene.sync(book, now=at(20))
 
-    assert state_of(whole.out) == "ok"
-    assert state_of(shrunk.out) == state_of(shrunk_again.out) == "incomplete_read"
+    assert state_line(whole.out) == "ok"
+    assert state_line(shrunk.out) == state_line(shrunk_again.out) == "incomplete_read"
     assert len(scene.world.labels()) == 1
     assert scene.rows("select containers, cards from contacts_baseline") == [(1, 92)]
 
@@ -270,16 +282,16 @@ def test_only_a_reconciliation_the_operator_confirms_lowers_the_baseline(scene: 
     scene.world.stamp(containers=1, cards=100)
     book.replace(*cast(), *fillers(83))  # 85 cards
 
-    assert state_of(scene.sync(book, now=at(0)).out) == "incomplete_read"
+    assert state_line(scene.sync(book, now=at(0)).out) == "incomplete_read"
     confirmed = scene.world.run(book, "--fewer-cards", typed="n\n")
     assert confirmed.status == 1  # asked, nothing confirmed: the baseline stays
-    assert state_of(scene.sync(book, now=at(10)).out) == "incomplete_read"
+    assert state_line(scene.sync(book, now=at(10)).out) == "incomplete_read"
 
     scene.world.label(BOB, "Bob Old", "contacts")  # a line the operator confirms
     assert scene.world.run(book, "--fewer-cards", typed="y\n").status == 0
 
     assert scene.rows("select containers, cards from contacts_baseline") == []
-    assert state_of(scene.sync(book, now=at(20)).out) == "ok"
+    assert state_line(scene.sync(book, now=at(20)).out) == "ok"
 
 
 # --- renames -------------------------------------------------------------------------------------
@@ -301,14 +313,14 @@ def test_ten_renames_are_applied_and_eleven_are_held(scene: Scene) -> None:
         scene.world.label(identity, "Old Name", "contacts")
 
     held = scene.sync(book)
-    assert "held for you: 0 removals, 11 renames" in held.out and state_of(held.out) == "held"
+    assert "held for you: 0 removals, 11 renames" in held.out and state_line(held.out) == "held"
     assert {label for label, _ in scene.world.labels().values()} == {"Old Name"}
 
     scene.world.access.remove_contact_label(identities[10])
     book.replace(*book.cards()[:10])
     applied = scene.sync(book)
 
-    assert "10 renamed" in applied.out and state_of(applied.out) == "ok"
+    assert "10 renamed" in applied.out and state_line(applied.out) == "ok"
 
 
 # --- a hold the operator answers -----------------------------------------------------------------
@@ -317,17 +329,17 @@ def test_ten_renames_are_applied_and_eleven_are_held(scene: Scene) -> None:
 def test_a_hold_answered_n_stays_and_one_answered_y_ends(scene: Scene) -> None:
     book, _ = removal_book(scene, 6)
     scene.sync(book, now=at(0))
-    assert state_of(scene.sync(book, now=at(10)).out) == "held"
+    assert state_line(scene.sync(book, now=at(10)).out) == "held"
 
     declined = scene.world.run(book, typed="n\n")
     still = scene.sync(book, now=at(20))
     assert declined.status == 1 and len(scene.world.labels()) == 6
-    assert state_of(still.out) == "held"
+    assert state_line(still.out) == "held"
 
     answered = scene.world.run(book, typed="y\n")
     after = scene.sync(book, now=at(30))
     assert answered.status == 0 and scene.world.labels() == {}
-    assert state_of(after.out) == "ok" and "held for you: 0 removals" in after.out
+    assert state_line(after.out) == "ok" and "held for you: 0 removals" in after.out
 
 
 # --- states --------------------------------------------------------------------------------------
@@ -340,11 +352,11 @@ def test_the_first_state_of_the_order_is_the_one_that_holds(scene: Scene) -> Non
 
     book.replace(*book.cards(), Card(problem="unreadable"))
     incomplete = scene.sync(book, now=at(20))  # held and incomplete: incomplete_read is first
-    assert state_of(incomplete.out) == "incomplete_read"
+    assert state_line(incomplete.out) == "incomplete_read"
     assert "contacts sync: incomplete_read" in scene.status(now=at(21)).out
 
     stopped = scene.sync(book, now=at(30), scheduled=True)
-    assert state_of(stopped.out) == "incomplete_read"
+    assert state_line(stopped.out) == "incomplete_read"
     assert scene.status(now=at(30 + 46)).out.startswith("contacts sync: stopped")
 
 
@@ -469,6 +481,23 @@ def test_a_confirmed_import_is_not_refused_when_no_run_holds_the_lock(scene: Sce
     assert result.status == 0 and scene.world.labels() == {}
 
 
+def test_a_run_against_a_held_lock_does_not_even_make_or_migrate_the_database(
+    scene: Scene, tmp_path: Path
+) -> None:
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    scene.config.write_text(
+        json.dumps({"gate_db": str(fresh / "scratch.db"), "contacts": {"container": PIN}})
+    )
+    scene.config.chmod(0o600)
+
+    with container_lock(fresh, PIN):
+        result = scene.sync(FakeBook(*cast()))
+
+    assert result.err == f"glovebox: {Refusal.GROUPS_BUSY.value}\n"
+    assert not (fresh / "scratch.db").exists()
+
+
 def test_the_lock_file_is_beside_the_gate_database(scene: Scene) -> None:
     scene.sync(FakeBook(*cast()))
 
@@ -545,6 +574,7 @@ def hostile_book(text: str) -> FakeBook:
             emails=(f"{text}@example.test",),
         ),
         Card(organization=text, nickname=text, emails=(ELLA,)),
+        Card(given_name="Dan", family_name="Hostile", numbers=(text,), emails=(text,)),
     )
 
 

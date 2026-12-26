@@ -37,8 +37,9 @@ from tests.test_gate import write_fixture
 # The gate's clock in the tests is `tests.conftest.NOW`.
 GATE_NOW = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
 MAIL: dict[str, object] = {"account": "alice@example.test", "messages": []}
-FIXED_ERROR = {
-    "error": "invalid_arguments",
+# What a gate that no run has written to says, and the same payload as a refusal carries it.
+NO_RUN = {
+    "error": "none",
     "state": "never",
     "last_complete_run": None,
     "held_since": None,
@@ -46,6 +47,7 @@ FIXED_ERROR = {
     "held_renames": "0",
     "waiting_candidates": "0",
 }
+FIXED_ERROR = {**NO_RUN, "error": "invalid_arguments"}
 
 
 def scene_for(gate: RunningGate, tmp_path: Path) -> Scene:
@@ -82,7 +84,7 @@ async def test_before_any_run_the_state_is_never(start_gate: GateStarter, mail: 
     with start_gate(mail_fixture=mail) as gate:
         state = await sync_state(gate)
 
-    assert state == {**FIXED_ERROR, "error": "none"}
+    assert state == NO_RUN
 
 
 @pytest.mark.anyio
@@ -200,7 +202,7 @@ async def test_a_token_without_the_operation_is_refused_as_an_unknown_tool(
     assert refused.is_error is True and refused.structured_content == {"error": "unknown_tool"}
     assert refused.model_dump_json() == nonexistent.model_dump_json()
     assert denied.structured_content == {"error": "unknown_tool"} and denied.is_error
-    assert served.structured_content == {**FIXED_ERROR, "error": "none"}
+    assert served.structured_content == NO_RUN
 
 
 @pytest.mark.anyio

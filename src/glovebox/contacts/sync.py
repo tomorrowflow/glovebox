@@ -68,14 +68,13 @@ NO_RECORD = "there is no run of the Contacts sync to forget"
 @dataclass(frozen=True)
 class Decision:
     """What one run applies and holds, and what it remembers: the changes to the gate, the counts
-    and the state, the identities a complete read missed and that are still there (None after a
-    read that was not complete), and how many removal lines are applied."""
+    and the state, and the identities a complete read missed and that are still there (None after
+    a read that was not complete)."""
 
     changes: tuple[LabelChange, ...]
     counts: Counts
     state: str
     missing: tuple[str, ...] | None
-    removed_lines: int
     complete: bool
 
 
@@ -110,7 +109,7 @@ def decide(plan: Plan, memory: SyncMemory, now: datetime) -> Decision:
         held_renames=len(plan.renames) - len(renames),
     )
     state = INCOMPLETE_READ if not complete else HELD if counts.held else OK
-    return Decision(tuple(changes), counts, state, missing, len(applied), complete)
+    return Decision(tuple(changes), counts, state, missing, complete)
 
 
 def _missed_twice(identities: tuple[str, ...], memory: SyncMemory, now: datetime) -> bool:
@@ -149,7 +148,7 @@ def sync(
             decision.changes,
             run,
             missing=decision.missing,
-            removed_lines=decision.removed_lines,
+            removed_lines=decision.counts.removed,
             read=(plan.containers, plan.cards_read) if decision.complete else None,
         )
     except (AccessError, sqlite3.Error):
@@ -169,7 +168,19 @@ def _record_blocked(access: Access, run: SyncRun) -> None:
         pass
 
 
+def _changed(counts: Counts) -> str:
+    return (
+        f"{counts.renamed} renamed, {counts.added} new,"
+        f" {counts.follows} follow their card, {counts.removed} removed"
+    )
+
+
+def _held(counts: Counts) -> str:
+    return f"held for you: {counts.held_removals} removals, {counts.held_renames} renames"
+
+
 def _lines(plan: Plan, decision: Decision) -> list[str]:
+    """What a run prints: the container in fixed words, counts and the state."""
     counts = decision.counts
     lines = [
         f"contacts sync: {shown(plan.container)}, {counts.cards_read} cards read,"
@@ -177,12 +188,7 @@ def _lines(plan: Plan, decision: Decision) -> list[str]:
     ]
     if plan.withheld is not None:
         lines.append(f"removals are not applied: {plan.withheld}")
-    lines += [
-        f"to the gate: {counts.renamed} renamed, {counts.added} new,"
-        f" {counts.follows} follow their card, {counts.removed} removed",
-        f"held for you: {counts.held_removals} removals, {counts.held_renames} renames",
-        f"state: {decision.state}",
-    ]
+    lines += [f"to the gate: {_changed(counts)}", _held(counts), f"state: {decision.state}"]
     return lines
 
 
@@ -199,11 +205,12 @@ def status(access: Access, now: datetime, *, unscheduled: bool, out: TextIO) -> 
 
 
 def status_lines(record: SyncRecord | None, now: datetime, applied_last_day: int) -> list[str]:
+    """What `contacts status` prints for `record` (None before the first run) at `now`."""
     state = state_of(record, now)
     if record is None:
         return [f"contacts sync: {state}"]
     counts = record.counts
-    held = f"held for you: {counts.held_removals} removals, {counts.held_renames} renames"
+    held = _held(counts)
     if record.held_since is not None:
         held += f", since {minute(record.held_since)}"
     scheduled = "never" if record.last_scheduled_run is None else minute(record.last_scheduled_run)
@@ -214,8 +221,7 @@ def status_lines(record: SyncRecord | None, now: datetime, applied_last_day: int
         f"last scheduled run: {scheduled}",
         f"last complete run: {complete}",
         f"last read: {counts.cards_read} cards",
-        f"last run changed: {counts.renamed} renamed, {counts.added} new,"
-        f" {counts.follows} follow their card, {counts.removed} removed",
+        f"last run changed: {_changed(counts)}",
         held,
         f"removals applied in the last 24 hours: {applied_last_day} of {REMOVAL_LIMIT}",
     ]

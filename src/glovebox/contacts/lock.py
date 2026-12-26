@@ -21,6 +21,7 @@ from glovebox.contacts.book import BookRefused, Refusal
 
 
 def lock_path(directory: Path, pin: str) -> Path:
+    """The lock file of the container `pin`, named by a hash of the pin."""
     name = hashlib.sha256(pin.encode()).hexdigest()[:16]
     return directory / f"glovebox-contacts-{name}.lock"
 

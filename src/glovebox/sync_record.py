@@ -21,8 +21,9 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from glovebox.formats import MINUTE_FORMAT, minute
+from glovebox.formats import from_minute, minute
 
+STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # The closed list of states, in the order in which the first that holds is the state.
 STOPPED = "stopped"
 PERMISSION_LOST = "permission_lost"
@@ -176,29 +177,38 @@ def raise_baseline(database: sqlite3.Connection, at: datetime, containers: int, 
     )
 
 
+def stamp(moment: datetime) -> str:
+    """A time to the second, for what the sync measures (10 minutes between two reads, 24 hours
+    of removals): a minute would let a gap be up to a minute shorter than it was said to be."""
+    return moment.astimezone(UTC).strftime(STAMP_FORMAT)
+
+
+def from_stamp(text: str) -> datetime:
+    return datetime.strptime(text, STAMP_FORMAT).replace(tzinfo=UTC)
+
+
 def count_applied(database: sqlite3.Connection, now: datetime) -> int:
     """The removal lines applied in the 24 hours before `now`."""
     row = database.execute(
         "select coalesce(sum(lines), 0) from contacts_removals where applied > ?",
-        (minute(now.astimezone(UTC) - REMOVAL_WINDOW),),
+        (stamp(now - REMOVAL_WINDOW),),
     ).fetchone()
     return int(row[0])
 
 
 def log_removals(database: sqlite3.Connection, now: datetime, lines: int) -> None:
     """Keep the lines just applied for 24 hours, and forget what is older than that."""
-    at = now.astimezone(UTC)
     database.execute(
-        "delete from contacts_removals where applied <= ?", (minute(at - REMOVAL_WINDOW),)
+        "delete from contacts_removals where applied <= ?", (stamp(now - REMOVAL_WINDOW),)
     )
     if lines:
         database.execute(
-            "insert into contacts_removals (applied, lines) values (?, ?)", (minute(at), lines)
+            "insert into contacts_removals (applied, lines) values (?, ?)", (stamp(now), lines)
         )
 
 
 def _parsed(text: object) -> datetime:
-    return datetime.strptime(str(text), MINUTE_FORMAT).replace(tzinfo=UTC)
+    return from_minute(str(text))
 
 
 def _parsed_or_none(text: object) -> datetime | None:

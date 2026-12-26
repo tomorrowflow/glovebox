@@ -13,9 +13,7 @@ from pathlib import Path
 from glovebox.contacts.card import Card
 from tests.fake_book import FakeBook
 from tests.fake_writer import PIN
-from tests.reconcile_world import NOW, Result, World, make_world, person
-
-__all__ = ["NOW", "PIN", "Scene", "at", "make_scene", "numbered"]
+from tests.reconcile_world import BOB, ELLA, NOW, Result, World, make_world, person
 
 
 def at(minutes: float = 0, hours: float = 0) -> datetime:
@@ -75,9 +73,10 @@ def make_scene(tmp_path: Path) -> Scene:
     return scene
 
 
+BOB_CARD = person("Robert", "Sample", numbers=(BOB,))
+ELLA_CARD = person("Ella", "Aaltonen", emails=(ELLA,))
+
+
 def cast() -> list[Card]:
     """Two adopted people: Bob (a number) and Ella (an address)."""
-    return [
-        person("Robert", "Sample", numbers=("+4915550101",)),
-        person("Ella", "Aaltonen", emails=("ella@example.test",)),
-    ]
+    return [BOB_CARD, ELLA_CARD]

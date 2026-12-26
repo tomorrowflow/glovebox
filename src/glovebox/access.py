@@ -20,7 +20,14 @@ from pathlib import Path
 
 from glovebox import db
 from glovebox.db import MINT_ATTEMPTS, new_handle
-from glovebox.formats import LABEL_RULE, MAX_ACCOUNTS, MINUTE_FORMAT, is_label, minute
+from glovebox.formats import (
+    LABEL_RULE,
+    MAX_ACCOUNTS,
+    MINUTE_FORMAT,
+    from_minute,
+    is_label,
+    minute,
+)
 from glovebox.labels import contact_digest, contact_identity, normalized_label
 from glovebox.sources import CREDENTIALS_REQUIRED, SOURCE_KINDS
 from glovebox.sync_record import (
@@ -29,9 +36,11 @@ from glovebox.sync_record import (
     SyncRun,
     count_applied,
     forget_scheduled_run,
+    from_stamp,
     log_removals,
     raise_baseline,
     read_record,
+    stamp,
     write_record,
 )
 
@@ -318,7 +327,7 @@ class Access:
         rows = [each for each in (row, raised) if each is not None]
         if not rows:
             return None
-        at = datetime.strptime(rows[0][0], MINUTE_FORMAT).replace(tzinfo=UTC)
+        at = from_minute(rows[0][0])
         return Reconciled(at, max(int(r[1]) for r in rows), max(int(r[2]) for r in rows))
 
     def sync_record(self) -> SyncRecord | None:
@@ -347,9 +356,7 @@ class Access:
                         (contact_digest(key, identity),),
                     ).fetchone()
                     if seen is not None:
-                        first_missed[identity] = datetime.strptime(seen[0], MINUTE_FORMAT).replace(
-                            tzinfo=UTC
-                        )
+                        first_missed[identity] = from_stamp(seen[0])
             memory = SyncMemory(first_missed, count_applied(database, now), read_record(database))
             database.execute("end")
         return memory
@@ -785,7 +792,7 @@ def _remember_missing(
     for digest in wanted - held:
         database.execute(
             "insert into contacts_missing (digest, first_missed) values (?, ?)",
-            (digest, minute(now.astimezone(UTC))),
+            (digest, stamp(now)),
         )
 
 

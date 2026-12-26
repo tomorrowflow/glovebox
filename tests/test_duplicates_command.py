@@ -831,6 +831,19 @@ def test_two_cleanups_that_overlap_do_not_both_write(scene: Scene) -> None:
     assert first.status == 0 and scene.names() == []
 
 
+def test_a_lock_beside_the_gate_database_that_cannot_be_made_writes_nothing(scene: Scene) -> None:
+    scene.run(typed="y\n")
+    groups = scene.names()
+    for old in scene.world.db.parent.glob("glovebox-contacts-*.lock"):
+        old.unlink()
+        old.mkdir()  # a directory where the lock file must be: it cannot be opened
+
+    result = scene.run("--cleanup", typed="y\n")
+
+    assert (result.status, result.err) == (1, f"glovebox: {Refusal.GROUPS_LOCK.value}\n")
+    assert scene.names() == groups
+
+
 def test_a_lock_that_cannot_be_made_writes_nothing(scene: Scene) -> None:
     scene.run(typed="y\n")
     scene.write_config(container=MINE, test=True, no_gate=True)

@@ -2,7 +2,7 @@
 the output validator that checks them."""
 
 import unicodedata
-from datetime import datetime
+from datetime import UTC, datetime
 
 HANDLE_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"  # a-z and 2-7
 HANDLE_LENGTH = 24
@@ -16,6 +16,11 @@ MINUTE_LENGTH = 17
 
 def minute(moment: datetime) -> str:
     return moment.strftime(MINUTE_FORMAT)
+
+
+def from_minute(text: str) -> datetime:
+    """The UTC time that a stored `minute` names."""
+    return datetime.strptime(text, MINUTE_FORMAT).replace(tzinfo=UTC)
 
 
 # An operator-chosen topic ID. `other` and `unknown` fit it too: they are reserved, so no

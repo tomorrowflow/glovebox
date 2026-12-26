@@ -636,8 +636,10 @@ def _contacts_sync(
             raise
         reader = refused
     when = now or Settings.from_env(env).clock()()
-    access = Access(config.gate_db)
     with container_lock(config.gate_db.parent, config.container):
+        # Opened under the lock: opening makes and migrates the database, which a run that
+        # finds the lock held must not do.
+        access = Access(config.gate_db)
         if isinstance(reader, BookRefused):
             access.record_failed_sync(SyncRun(when, args.scheduled, BLOCKED))
             raise reader
