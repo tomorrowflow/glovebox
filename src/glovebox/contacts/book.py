@@ -77,8 +77,8 @@ class Refusal(Enum):
         "made: nothing was written"
     )
     GROUPS_BUSY = (
-        "another `contacts duplicates` run is changing the groups of this container: "
-        "wait for it, then run again"
+        "another command is changing this container or its labels (`contacts sync`, "
+        "`contacts duplicates`, `label import` or `label suggest`): wait for it, then run again"
     )
 
 
@@ -88,6 +88,7 @@ class BookRefused(Exception):
 
     def __init__(self, reason: Refusal) -> None:
         super().__init__(reason.value)
+        self.reason = reason
 
 
 @dataclass(frozen=True)

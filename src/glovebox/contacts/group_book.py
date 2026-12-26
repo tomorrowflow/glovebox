@@ -14,9 +14,6 @@ read is the whole book or a refusal, how a removal that the framework refuses is
 the lock that lets one run at a time check its plan and write.
 """
 
-import fcntl
-import hashlib
-import os
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -42,6 +39,7 @@ from glovebox.contacts.live import (
     pyobjc_framework,
     refuse_live_gate,
 )
+from glovebox.contacts.lock import container_lock
 
 
 @dataclass(frozen=True)
@@ -147,30 +145,13 @@ class GroupBook:
 
     @contextmanager
     def exclusive(self) -> Iterator[None]:
-        """Hold the lock of the pinned container while the plan is checked again and the groups
-        are replaced, so that two runs that both confirmed cannot both pass the check before
-        either writes. A run that finds it held writes nothing (`GROUPS_BUSY`). The lock is the
-        operating system's (`flock` on a file in the temporary directory, named by a hash of the
-        pin): it is released when this block ends, by whatever way. The empty lock file stays
-        (mode 0600) and holds nothing. It is per user and per `TMPDIR`: two runs that see
-        another temporary directory (another user, `sudo`) do not meet."""
-        name = hashlib.sha256(self._config.container.encode()).hexdigest()[:16]
-        try:
-            descriptor = os.open(
-                self._lock_dir / f"glovebox-duplicates-{name}.lock",
-                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
-                0o600,
-            )
-        except OSError:
-            raise BookRefused(Refusal.GROUPS_LOCK) from None
-        try:
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                raise BookRefused(Refusal.GROUPS_BUSY) from None
+        """Hold the lock of the pinned container (`contacts/lock.py`) while the plan is checked
+        again and the groups are replaced, so that two runs that both confirmed cannot both pass
+        the check before either writes, nor one while the Contacts sync runs. A run that finds it
+        held writes nothing (`GROUPS_BUSY`). The lock file is in `lock_dir`: the directory of the
+        gate's database where the config names one, else the temporary directory."""
+        with container_lock(self._lock_dir, self._config.container):
             yield
-        finally:
-            os.close(descriptor)
 
     def replace(self, remove: Sequence[GroupRecord], create: Sequence[NewGroup]) -> Replaced:
         """Remove the groups `remove`, then make the groups `create`, in the pinned container,
