@@ -577,7 +577,7 @@ class Outward:
         found = _unmatched(scene, stores, labels, now, country_code)
         retrying = {identity for identity in scene.holders if written.digest(identity) in retry}
         retrying |= _intended_without_card(found, written, retry)
-        chosen = offers(found, written, room, retrying)
+        chosen = offers(found, written, room, retrying, labels.keys())
         if not chosen:
             return
         group = self._confirm_group(scene.read)

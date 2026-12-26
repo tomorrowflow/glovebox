@@ -71,12 +71,17 @@ def two_way(candidate: Candidate) -> bool:
 
 
 def offers(
-    found: Unmatched, written: Written, room: int, retrying: Collection[str] = ()
+    found: Unmatched,
+    written: Written,
+    room: int,
+    retrying: Collection[str] = (),
+    labeled: Collection[str] = (),
 ) -> list[Offer]:
     """The candidates to make a card for, best first: those of `found` a card can hold, that had a
     two-way exchange, with no record (a record of any state, `declined` included, is a candidate
     never offered again) except the identities in `retrying`, whose card a run that died before the
-    save did not make. At most `room` of them and at most `NEW_CANDIDATES_PER_RUN`."""
+    save did not make, and none of whose identities, the number a messenger ID spells included, has
+    a label (`labeled`). At most `room` of them and at most `NEW_CANDIDATES_PER_RUN`."""
     chosen: list[Offer] = []
     for candidate in found.candidates:
         if len(chosen) >= min(room, NEW_CANDIDATES_PER_RUN):
@@ -92,6 +97,8 @@ def offers(
         chats = {i for i in candidate.identities if i.endswith(MESSENGER_SUFFIXES)}
         if candidate.number is not None:
             chats.add(f"{candidate.number.removeprefix('+')}{WHATSAPP_SUFFIX}")
+        if any(identity in labeled for identity in (*identities, *chats)):
+            continue
         chosen.append(Offer(identities, tuple(sorted(chats)), candidate.standing.score))
     return chosen
 
