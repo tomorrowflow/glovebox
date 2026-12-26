@@ -1146,3 +1146,26 @@ def test_every_operator_run_of_the_handover_starts_with_a_mode_0600_backup_of_th
         first_step = runs.split(part, 1)[1].split("1. ", 1)[1].split("\n2. ", 1)[0]
         assert 'sqlite3 "$GLOVEBOX_DB" ".backup' in first_step or "step 1 of A" in first_step
         assert "600" in first_step
+
+
+def test_the_runbook_needs_notes_and_the_automation_permission_and_splits_the_reports() -> None:
+    runs = (DOCS / "environments.md").read_text().split("## Handing the adopted cards over", 1)[1]
+    runs = runs.split("\n## ", 1)[0]
+    part_a = runs.split("**A. ", 1)[1].split("**B. ", 1)[0]
+
+    assert "Terminal may control Contacts" in runs and "Automation" in runs
+    assert "a note" in part_a.split("2. **The cast", 1)[1].split("\n3. ", 1)[0]
+    assert "Report the groups and the marks separately" in part_a
+
+
+def test_the_documents_name_the_route_through_the_contacts_application() -> None:
+    adr = (DOCS / "adr" / "0001-guarantee-and-non-claims.md").read_text()
+    addendum = adr.split("Shipped so far", 1)[1].split("**What is decided.**", 1)[0]
+    guide = (DOCS / "contact-labels.md").read_text().split("### The handover", 1)[1]
+    guide = guide.split("\n### ", 1)[0]
+    later = (DOCS / "issues" / "contacts-sync" / "04-gate-to-contacts.md").read_text()
+
+    for text in (addendum, guide):
+        assert "osascript" in text and "Automation" in text and "134092" in text
+    assert "identifiers in the arguments" in addendum and "never a name" in addendum
+    assert "Automation permission" in later and "same route" in later
