@@ -40,6 +40,11 @@ def scene(tmp_path: Path) -> Scene:
     return make_scene(tmp_path)
 
 
+def whole_book() -> list[Card]:
+    """A book large enough that one card fewer is still a whole read."""
+    return [*cast(), *fillers(30)]
+
+
 def removal_book(scene: Scene, count: int) -> tuple[FakeBook, list[str]]:
     """`count` labels from Contacts on numbers that no card holds, and a book of the cast."""
     gone = scene.labeled_from_contacts(count)
@@ -155,7 +160,7 @@ def test_ten_minutes_apart_is_measured_to_the_second_not_to_the_minute(scene: Sc
 
 def test_a_number_that_is_back_between_two_reads_loses_nothing(scene: Scene) -> None:
     book, gone = removal_book(scene, 1)
-    others = [*cast(), *fillers(30)]  # a book large enough that one card fewer is a whole read
+    others = whole_book()
     book.replace(*others)
     card = person("Gone", "A", numbers=(gone[0],))
 
@@ -174,7 +179,7 @@ def test_an_incomplete_read_that_sees_the_number_again_clears_its_first_miss(
     scene: Scene,
 ) -> None:
     book, gone = removal_book(scene, 1)
-    others = [*cast(), *fillers(30)]
+    others = whole_book()
     seen = person("Gone", "A", numbers=(gone[0],))
     book.replace(*others)
 
@@ -198,7 +203,7 @@ def test_an_incomplete_read_that_sees_the_number_clears_the_miss_of_the_ids_tied
     scene.world.label(CARA, "Cara Placeholder", "contacts")
     scene.world.label(CARA_LID, "Cara Placeholder", "contacts")
     scene.world.tie(CARA_LID, CARA, "Cara Placeholder")
-    others = [*cast(), *fillers(30)]
+    others = whole_book()
     book = FakeBook(*others)
 
     scene.sync(book, now=at(0))
@@ -214,13 +219,14 @@ def test_an_incomplete_read_that_sees_the_number_clears_the_miss_of_the_ids_tied
 def test_an_incomplete_read_that_does_not_see_the_number_neither_counts_nor_clears_a_miss(
     scene: Scene,
 ) -> None:
-    book, _ = removal_book(scene, 1)
-    others = [*cast(), *fillers(30)]
+    book, gone = removal_book(scene, 1)
+    others = whole_book()
     book.replace(*others)
 
     scene.sync(book, now=at(0))
     first_miss = scene.rows("select * from contacts_missing")
-    book.replace(*others, Card(problem="unreadable"))
+    # The number may be on the card that could not be read: it is not seen, so nothing changes.
+    book.replace(*others, Card(problem="unreadable", numbers=(gone[0],)))
     incomplete = scene.sync(book, now=at(12))
     after_incomplete = scene.rows("select * from contacts_missing")
     book.replace(*others)

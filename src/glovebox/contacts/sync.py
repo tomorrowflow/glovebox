@@ -69,7 +69,8 @@ NO_RECORD = "there is no run of the Contacts sync to forget"
 class Decision:
     """What one run applies and holds, and what it remembers: the changes to the gate, the counts
     and the state, and the identities a complete read missed and that are still there (None after
-    a read that was not complete)."""
+    a read that was not complete). The identities a read saw on a card, which any read makes the
+    gate forget the miss of, are `Plan.present`."""
 
     changes: tuple[LabelChange, ...]
     counts: Counts
