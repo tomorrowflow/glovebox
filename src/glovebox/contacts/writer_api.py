@@ -27,6 +27,13 @@ from glovebox.contacts.guard import ContainerRecord
 
 # The one group the cards of the sidecar go in, in the pinned container.
 GROUP_NAME = "Glovebox"
+# The group a candidate card is made in (GLB-4.04): the operator moves a card they named from here
+# into `GROUP_NAME`, and the sync takes a confirmed card out of this one.
+CONFIRM_GROUP_NAME = "Glovebox: to confirm"
+# The label of the related name that holds the hint on a candidate card: the name a sender chose
+# for themselves, in a field that is neither the name nor the note (`docs/prd/contacts-sync.md`,
+# "The hint"). Exactly this text; nothing else is ever written or removed under another label.
+HINT_LABEL = "name chosen by sender (Glovebox hint)"
 
 
 class WriterFailed(Exception):
@@ -46,13 +53,17 @@ class Marker:
 @dataclass(frozen=True)
 class NewCard:
     """Everything a new card holds. There is no other field: no organization, no nickname, no
-    postal address, no message and no private ID. Numbers are E.164 and addresses canonical."""
+    postal address, no message and no private ID. Numbers are E.164 and addresses canonical. A
+    candidate card (GLB-4.04) has no name at all, and may hold `hint`, the name its sender chose,
+    which passed the label rule unchanged and is written to one related name labeled `HINT_LABEL`
+    and nowhere else."""
 
     given: str
     family: str
     numbers: tuple[str, ...]
     emails: tuple[str, ...]
     marker: Marker
+    hint: str | None = None
 
 
 @dataclass(frozen=True)

@@ -1,25 +1,28 @@
-"""What the sidecar asks of Contacts to change a card that exists (GLB-4.03), and nothing more.
+"""What the sidecar asks of Contacts to change a card that exists (GLB-4.03, GLB-4.04), and
+nothing more.
 
-`CardUpdater` has two operations and no more: **add the marker**, which appends one date labeled
-`added by Glovebox` to a card's dates, and **add a card to a group** of the reserved name
-`Glovebox: duplicates N`, which changes no field of the card. There is **no way to take a date off,
-to set a name, a number, an address or a note, to read any field, to delete a card or a group, to
-merge or to link**: the other changes the sync needs (`docs/prd/contacts-sync.md`, "The narrow
-change to the no-update contract") are GLB-4.04's and get their own operations then.
+`CardUpdater` has five operations and no more. **Add the marker** appends one date labeled
+`added by Glovebox`; **add a card to a group** of the reserved name `Glovebox: duplicates N` and
+**take a card out of the group** `Glovebox: to confirm` change no field of the card; **add
+identities** appends numbers and addresses that are not on the card; **remove the hint** removes
+the related names labeled exactly `HINT_LABEL`. There is **no way to take a date, a number or an
+address off, to set a name or a note, to read any field, to delete a card or a group, to merge or
+to link** (`docs/prd/contacts-sync.md`, "The narrow change to the no-update contract").
 
-Both go through the Contacts application, not through the framework's save, because the framework
+All go through the Contacts application, not through the framework's save, because the framework
 refuses every save of a card that carries a note (Core Data error 134092: since macOS 13 the note
 needs an entitlement that a Python process cannot have, even when only the dates change, and a
 membership in a group is such a save). `contacts/updater.py` is the implementation: one fixed
 script run by `osascript`, the card and the group named by identifier in the arguments and never in
 the text of the script. Before each call it asks the framework to prove what it names: the card is
-in the container, the group is a reserved one of that container, and an empty container (the
-framework's default) is refused before the application is asked.
+in the container, the group is a reserved one of that container (or, to take a card out, exactly
+`Glovebox: to confirm`), and an empty container (the framework's default) is refused before the
+application is asked.
 
 Nothing here decides. Which cards, in which order, what is read before and after and what is done
-when a call fails are `contacts/marking.py`'s and `contacts/grouping.py`'s, over this protocol,
-where a fake proves them, failing at every point. An answer says nothing of what is there: the
-callers read the book back through the framework.
+when a call fails are `contacts/marking.py`'s, `contacts/grouping.py`'s and
+`contacts/outward.py`'s, over this protocol, where a fake proves them, failing at every point. An
+answer says nothing of what is there: the callers read the book back through the framework.
 """
 
 from collections.abc import Sequence
@@ -62,4 +65,29 @@ class CardUpdater(Protocol):
         `container`. No field of the card changes. Raises `UpdaterFailed`, with nothing done,
         for a card or a group that the container does not hold or a group that is not a reserved
         one; the call may be refused or leave part of it done."""
+        ...
+
+    def leave_group(self, container: str, group: str, card: str) -> Saved:
+        """The card with the identifier `card`, which `container` holds, leaves the group with the
+        identifier `group`, which must be a group of `container` named exactly `Glovebox: to
+        confirm`: no other group's name is accepted. No field of the card changes. Raises
+        `UpdaterFailed`, with nothing done, for a card or a group that the container does not hold
+        or a group of another name; the call may be refused or leave part of it done."""
+        ...
+
+    def add_identities(
+        self, container: str, card: str, numbers: Sequence[str], emails: Sequence[str]
+    ) -> Saved:
+        """The card with the identifier `card`, which `container` holds, gets each of `numbers`
+        (E.164) and `emails` (canonical addresses) appended with a neutral label, in one save. Not
+        one that the card holds is removed, changed or reordered. At least one is given. Raises
+        `UpdaterFailed`, with nothing done, for a card that the container does not hold; the call
+        may be refused or leave part of it done."""
+        ...
+
+    def remove_hint(self, container: str, card: str) -> Saved:
+        """The card with the identifier `card`, which `container` holds, loses the related names
+        labeled exactly `HINT_LABEL`; every other related name stays. Raises `UpdaterFailed`, with
+        nothing done, for a card that the container does not hold; the call may be refused or leave
+        part of it done."""
         ...

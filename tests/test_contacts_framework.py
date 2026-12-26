@@ -73,6 +73,7 @@ ALLOWED_KEYS = {
     "EmailAddresses",
     "Dates",
     "Note",
+    "Relations",  # only in `hinted_cards` (GLB-4.04), reduced there to yes or no
 }
 
 
@@ -80,7 +81,7 @@ def public_methods(cls: type) -> set[str]:
     return {name for name, _ in inspect.getmembers(cls, inspect.isfunction) if name[0] != "_"}
 
 
-def test_the_interface_is_nine_reads_and_three_group_writes_and_no_card_update_or_delete() -> None:
+def test_the_interface_is_ten_reads_and_three_group_writes_and_no_card_update_or_delete() -> None:
     methods = public_methods(Framework)
 
     assert (
@@ -95,6 +96,7 @@ def test_the_interface_is_nine_reads_and_three_group_writes_and_no_card_update_o
             "groups",
             "card_identifiers",
             "group_members",
+            "hinted_cards",
         }
         | WRITES
     )
@@ -138,13 +140,22 @@ def test_the_adapter_fetches_only_the_keys_the_spec_allows() -> None:
         "UrlAddresses",
         "SocialProfiles",
         "InstantMessageAddresses",
-        "ContactRelations",
         "PhoneticGivenName",
         "NamePrefix",
         "MiddleName",
         "NameSuffix",
     ):
         assert never not in named
+
+
+def test_the_relation_field_is_fetched_in_one_function_and_reduced_to_yes_or_no() -> None:
+    source = ADAPTER.read_text(encoding="utf-8")
+    code = source.split('"""', 2)[2]
+    function = code[code.index("def hinted_cards") : code.index("# -- writing")]
+
+    assert code.count("CNContactRelationsKey") == 1 and "CNContactRelationsKey" in function
+    # The label is compared and the value of a related name is never read.
+    assert "relation.value" not in code and ".value()" not in function
 
 
 def test_the_framework_is_imported_by_the_three_backends_only() -> None:
@@ -258,6 +269,9 @@ class Contact:
 
     def note(self) -> str:
         return str(self._get("note"))
+
+    def contactRelations(self) -> list[Labeled]:  # noqa: N802
+        return [Labeled(label, name) for label, name in self._get("relations", [])]
 
 
 class Request:
@@ -535,7 +549,7 @@ def test_every_card_is_fetched_unified_and_by_named_keys_only(store: type[Store]
 
     [request] = store.requests
     assert request.unify is True and request.predicate is None
-    assert names_of(request) == ALLOWED_KEYS - {"Note"}
+    assert names_of(request) == ALLOWED_KEYS - {"Note", "Relations"}
 
 
 def test_the_note_is_fetched_only_when_the_config_says_the_marker_is_in_it(
@@ -545,7 +559,47 @@ def test_the_note_is_fetched_only_when_the_config_says_the_marker_is_in_it(
 
     PyObjCFramework("note").all_cards()
 
-    assert names_of(store.requests[0]) == ALLOWED_KEYS - {"Dates"}
+    assert names_of(store.requests[0]) == ALLOWED_KEYS - {"Dates", "Relations"}
+
+
+def test_hinted_cards_names_the_cards_that_carry_the_label_and_fetches_only_the_relations(
+    store: type[Store],
+) -> None:
+    hint = ("name chosen by sender (Glovebox hint)", "Anna Sender")
+    hinted, other_label, elsewhere = (
+        bob("mine", relations=[("friend", "Zed"), hint]),
+        bob("mine", relations=[("friend", "Zed")]),
+        bob("cloud", relations=[hint]),
+    )
+    store.contacts = [hinted, other_label, elsewhere]
+    wanted = {
+        hinted.fields["identifier"],
+        other_label.fields["identifier"],
+        elsewhere.fields["identifier"],
+    }
+
+    found = PyObjCFramework("date_field").hinted_cards("mine", wanted)
+
+    assert found == {hinted.fields["identifier"]}
+    [request] = store.requests
+    assert request.predicate == ("container", "mine") and request.unify is False
+    assert names_of(request) == {"Identifier", "Relations"}
+    assert "Anna Sender" not in repr(found)
+
+
+def test_hinted_cards_asks_only_about_the_cards_it_is_given_and_refuses_no_container(
+    store: type[Store],
+) -> None:
+    hint = ("name chosen by sender (Glovebox hint)", "Anna Sender")
+    first, second = bob("mine", relations=[hint]), bob("mine", relations=[hint])
+    store.contacts = [first, second]
+    framework = PyObjCFramework("date_field")
+
+    assert framework.hinted_cards("mine", {second.fields["identifier"]}) == {
+        second.fields["identifier"]
+    }
+    with pytest.raises(FrameworkFailed):
+        framework.hinted_cards("", {first.fields["identifier"]})
 
 
 def test_a_container_is_fetched_as_stored_and_no_other_container_is_touched(

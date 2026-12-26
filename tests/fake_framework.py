@@ -9,7 +9,7 @@ with members, and the removal of one. It has no call that changes or deletes a c
 two cards the way the operator does, by hand, with `FakeContainer.merge`.
 """
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 
 from glovebox.contacts.card import Card
@@ -55,6 +55,9 @@ class FakeContainer:
     named: list[FakeGroup] = field(default_factory=list)
     ids: list[str] = field(default_factory=list)  # one identifier per card, in the cards' order
     made: int = 0
+    # The identifiers of the cards that carry a hint (GLB-4.04): a related name labeled with the
+    # hint's words. The reader never sees one; `hinted_cards` answers yes or no for a card.
+    hinted: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self.ids = [self.fresh("card") for _ in self.cards]
@@ -184,6 +187,19 @@ class FakeFramework:
             for g in each.named
             if g.identifier == group
             for member in g.members
+        )
+
+    def hinted_cards(self, container: str, cards: Collection[str]) -> frozenset[str]:
+        self.calls.append(f"hinted_cards:{container}")
+        self._fail("hinted_cards")
+        if not container:
+            raise FrameworkFailed(ERROR_TEXT)
+        return frozenset(
+            identifier
+            for each in self._containers
+            if each.identifier == container
+            for identifier in each.hinted
+            if identifier in cards and identifier in each.ids
         )
 
     def add_group(self, container: str, name: str, members: Sequence[str]) -> None:

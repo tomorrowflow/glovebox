@@ -57,6 +57,12 @@ class FakeOsascript:
                 self._mark(card)
             elif operation == "member":
                 self._join(card, rest[0])
+            elif operation == "leave":
+                self._leave(card, rest[0])
+            elif operation == "identities":
+                self._identities(card, rest)
+            elif operation == "unhint":
+                self._unhint(card)
             else:
                 return FakeAnswer(1, "")
         return FakeAnswer(0, "" if how == QUIET else "ok\n")
@@ -72,3 +78,24 @@ class FakeOsascript:
             for named in each.named:
                 if named.identifier == group and card not in named.members:
                     named.members.append(card)
+
+    def _leave(self, card: str, group: str) -> None:
+        for each in self.book:
+            for named in each.named:
+                if named.identifier == group and card in named.members:
+                    named.members.remove(card)
+
+    def _identities(self, card: str, items: Sequence[str]) -> None:
+        for each in self.book:
+            if card in each.ids:
+                at = each.ids.index(card)
+                held = each.cards[at]
+                numbers = tuple(item[2:] for item in items if item.startswith("n:"))
+                emails = tuple(item[2:] for item in items if item.startswith("e:"))
+                each.cards[at] = replace(
+                    held, numbers=(*held.numbers, *numbers), emails=(*held.emails, *emails)
+                )
+
+    def _unhint(self, card: str) -> None:
+        for each in self.book:
+            each.hinted.discard(card)

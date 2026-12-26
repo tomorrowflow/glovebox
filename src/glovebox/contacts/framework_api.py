@@ -16,7 +16,7 @@ proves it.
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -115,6 +115,13 @@ class Framework(Protocol):
     def group_members(self, group: str) -> frozenset[str]:
         """The identifiers of the cards in one group (GLB-4.03), and nothing else about them. They
         are good within the run, for telling which cards a group holds; none is stored."""
+        ...
+
+    def hinted_cards(self, container: str, cards: Collection[str]) -> frozenset[str]:
+        """Which of the cards with the identifiers `cards` that `container` holds carry a related
+        name labeled exactly `HINT_LABEL` (GLB-4.04): yes or no for each, reduced inside the
+        adapter, so that no related name, and no text of one, ever leaves it. Only the cards named
+        are asked about. Raises `FrameworkFailed` for an empty container."""
         ...
 
     def add_group(self, container: str, name: str, members: Sequence[str]) -> None:

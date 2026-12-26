@@ -45,7 +45,8 @@ FORBIDDEN_CALLS = (
     "deleteContainer",
     "mutableCopy",
 )
-# The fields of a card the writer may set: the name, the numbers, the addresses and the mark.
+# The fields of a card the writer may not set. It may set the name, the numbers, the addresses, the
+# mark and, on a candidate card (GLB-4.04), the one related name that holds the hint.
 FORBIDDEN_FIELDS = (
     "setOrganizationName_",
     "setNickname_",
@@ -55,7 +56,6 @@ FORBIDDEN_FIELDS = (
     "setUrlAddresses_",
     "setSocialProfiles_",
     "setInstantMessageAddresses_",
-    "setContactRelations_",
     "setMiddleName_",
     "setNamePrefix_",
     "setNameSuffix_",
@@ -90,6 +90,8 @@ def test_the_adapter_names_no_call_that_updates_deletes_merges_or_links() -> Non
     assert [call for call in FORBIDDEN_CALLS if call in code] == []
     assert [field for field in FORBIDDEN_FIELDS if field in code] == []
     assert not re.search(r"merge|link", code, re.IGNORECASE)
+    # The related names are set in one place, for the hint alone, under the label of the hint.
+    assert code.count("setContactRelations_") == 1 and code.count("HINT_LABEL") == 2
 
 
 def test_the_adapter_saves_in_one_place_and_adds_only_a_group_a_card_and_a_membership() -> None:
@@ -297,6 +299,9 @@ def fake_modules() -> tuple[types.ModuleType, types.ModuleType]:
     contacts.CNLabeledValue = types.SimpleNamespace(  # type: ignore[attr-defined]
         labeledValueWithLabel_value_=Labeled
     )
+    contacts.CNContactRelation = types.SimpleNamespace(  # type: ignore[attr-defined]
+        contactRelationWithName_=lambda text: ("relation", text)
+    )
     contacts.CNPhoneNumber = types.SimpleNamespace(  # type: ignore[attr-defined]
         phoneNumberWithStringValue_=lambda text: ("number", text)
     )
@@ -364,6 +369,32 @@ def test_a_card_save_adds_one_card_to_the_named_container_and_to_the_named_group
         "month": 12,
         "day": 21,
     }
+
+
+def test_a_candidate_card_has_no_name_and_one_hint_in_a_related_name_of_its_own_label(
+    framework: PyObjCWriter,
+) -> None:
+    candidate = NewCard(
+        "", "", ("+4915550101",), (), Marker(day=date(2026, 12, 21)), hint="Anna Sender"
+    )
+
+    assert framework.save(SaveRequest("PIN", (AddCard(candidate, "g1"),))).ok
+
+    [request] = Store.executed
+    [(_, (contact, _)), _] = request.calls
+    assert contact.set["setGivenName_"] == "" and contact.set["setFamilyName_"] == ""
+    assert "setOrganizationName_" not in contact.set and "setNickname_" not in contact.set
+    assert "setNote_" not in contact.set
+    [relation] = contact.set["setContactRelations_"]
+    assert relation.label == "name chosen by sender (Glovebox hint)"
+    assert relation.value == ("relation", "Anna Sender")
+
+
+def test_a_card_without_a_hint_sets_no_related_name(framework: PyObjCWriter) -> None:
+    framework.save(SaveRequest("PIN", (AddCard(card(Marker(day=date(2026, 12, 21))), "g1"),)))
+
+    [(_, (contact, _)), _] = Store.executed[0].calls
+    assert "setContactRelations_" not in contact.set
 
 
 def test_the_note_form_of_the_mark_sets_a_note_and_no_date(framework: PyObjCWriter) -> None:
