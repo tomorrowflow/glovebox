@@ -19,6 +19,7 @@ from tests.client import (
     ALL_TOOLS,
     AVAILABILITY_TOOL,
     COMMITMENTS_TOOL,
+    CONTACTS_SYNC_TOOL,
     COUNT_TOOL,
     EVENTS_TOOL,
     GROUP_TOOL,
@@ -362,6 +363,7 @@ OK_CALLS: dict[str, dict[str, object]] = {
     AVAILABILITY_TOOL: {},
     EVENTS_TOOL: {},
     OVERLAPS_TOOL: {},
+    CONTACTS_SYNC_TOOL: {},
 }
 
 RANGE_PARAMETERS = ("range_from", "range_to", "account_handle", "limit", "cursor")
@@ -384,6 +386,8 @@ PARAMETERS: dict[str, tuple[str, ...]] = {
     AVAILABILITY_TOOL: RANGE_PARAMETERS,
     EVENTS_TOOL: (*RANGE_PARAMETERS, "busy_status", "all_day", "sort"),
     OVERLAPS_TOOL: RANGE_PARAMETERS,
+    # The sync tool takes none: a corpus string in a parameter it does not have is refused.
+    CONTACTS_SYNC_TOOL: ("state", "sender_label"),
 }
 
 

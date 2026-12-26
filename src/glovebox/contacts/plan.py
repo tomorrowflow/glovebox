@@ -97,6 +97,9 @@ class Plan:
     bad_names: tuple[str, ...]  # a card whose name is no valid label, for the terminal
     gate_only: int
     national: int
+    # The gate's labeled identities that a card this read could parse holds now, or that a tie
+    # joins to such a card: seen, whether or not the read was the whole book (GLB-4.02).
+    present: tuple[str, ...]
 
     @property
     def bulk(self) -> tuple[Line, ...]:
@@ -285,6 +288,12 @@ def plan_reconciliation(
         if len(places) > 1 and rows.get(key)
     )
     gate_only = sum(1 for identity in messenger_only if not tied_cards(identity)) - len(claimed)
+
+    def on_a_card(identity: str) -> bool:
+        """A card holds the identity, or a tie joins it to a card that does."""
+        spelled = join_key(identity)
+        return bool(spelled is not None and owners.get(spelled)) or bool(tied_cards(identity))
+
     return Plan(
         container=read.container,
         cards_read=len(read.cards),
@@ -305,6 +314,7 @@ def plan_reconciliation(
         bad_names=tuple(bad_names),
         gate_only=gate_only,
         national=national,
+        present=tuple(identity for identity in sorted(stored) if on_a_card(identity)),
     )
 
 

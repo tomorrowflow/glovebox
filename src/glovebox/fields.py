@@ -63,6 +63,10 @@ TopicId = Annotated[
     str, StringConstraints(pattern=TOPIC_ID_PATTERN, min_length=1, max_length=TOPIC_ID_MAX_LENGTH)
 ]
 YesNoUnknown = Literal["yes", "no", "unknown"]
+# The state of the Contacts sync, the closed list of `sync_record.STATES` (a test keeps them one).
+ContactsSyncState = Literal[
+    "stopped", "permission_lost", "blocked", "incomplete_read", "held", "ok", "never"
+]
 YesNo = Literal["yes", "no"]
 # Whose commitment it is: `of_me` was asked of the account owner, `by_me` promised by them.
 Direction = Literal["of_me", "by_me"]

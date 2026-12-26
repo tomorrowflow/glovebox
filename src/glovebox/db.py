@@ -2,6 +2,12 @@
 
 The gate and the operator's command line open the same file, each for as long as one
 statement or transaction needs.
+
+A release that adds a table migrates the database when it first opens it (`prepare`, `create
+table if not exists`): the tables of the Contacts sync (GLB-4.02: `contacts_sync`,
+`contacts_baseline`, `contacts_missing`, `contacts_removals`) are new and additive, change no
+column of an older table and are ignored by an older release, so a rollback is the backup the
+operator made first (`docs/environments.md`, "Migrating the gate's database").
 """
 
 import os
@@ -50,6 +56,36 @@ create table if not exists reconciliation (
     at text not null,
     containers integer not null,
     cards integer not null
+);
+create table if not exists contacts_sync (
+    only_row integer primary key check (only_row = 1),
+    last_run text not null,
+    last_scheduled_run text,
+    last_complete_run text,
+    state text not null,
+    held_since text,
+    cards_read integer not null default 0,
+    renamed integer not null default 0,
+    added integer not null default 0,
+    follows integer not null default 0,
+    removed integer not null default 0,
+    held_removals integer not null default 0,
+    held_renames integer not null default 0,
+    waiting_candidates integer not null default 0
+);
+create table if not exists contacts_baseline (
+    only_row integer primary key check (only_row = 1),
+    at text not null,
+    containers integer not null,
+    cards integer not null
+);
+create table if not exists contacts_missing (
+    digest text primary key,
+    first_missed text not null
+);
+create table if not exists contacts_removals (
+    applied text not null,
+    lines integer not null
 );
 create table if not exists tokens (
     id text primary key,

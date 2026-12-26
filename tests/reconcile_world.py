@@ -91,10 +91,12 @@ class World:
         framework: FrameworkFactory | None = None,
         writer: WriterFactory | None = None,
         environment: dict[str, str] | None = None,
+        now: datetime = NOW,
     ) -> Result:
         """Any command over the world's database. `book` replaces the live reader of Contacts,
         `framework` the framework under the real one (GLB-3.05), `writer` the writer of new
-        cards (GLB-3.07) and `environment` adds to the variables the command sees."""
+        cards (GLB-3.07), `environment` adds to the variables the command sees and `now` is
+        the clock."""
         out = out or io.StringIO()
         err = io.StringIO()
         status = cli.run(
@@ -106,7 +108,7 @@ class World:
             book=book,
             framework=framework,
             writer=writer,
-            now=NOW,
+            now=now,
         )
         return Result(status, out.getvalue(), err.getvalue())
 

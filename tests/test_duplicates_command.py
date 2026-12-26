@@ -531,26 +531,33 @@ def test_a_confirmed_run_that_fails_prints_counts_and_numbers_and_no_name_off_th
     assert last[0].endswith("removed 0 groups, created 0 groups") and last[1] == "1 group not made"
 
 
+def test_the_lock_is_beside_the_gate_database_where_the_config_names_one(scene: Scene) -> None:
+    result = scene.run(typed="y\n")
+
+    assert result.status == 0
+    assert list(scene.world.db.parent.glob("glovebox-contacts-*.lock"))
+    assert not list(scene.locks.glob("glovebox-contacts-*.lock"))
+
+
 @pytest.mark.parametrize("temporary", ["", "relative/dir"])
-def test_an_empty_or_relative_temporary_directory_is_the_systems_own_choice(
+def test_a_config_without_a_gate_database_takes_the_systems_own_temporary_directory(
     scene: Scene, temporary: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    scene.run(typed="y\n")
+    scene.write_config(container=MINE, test=True, no_gate=True)
     monkeypatch.setattr(tempfile, "tempdir", str(scene.locks))  # what `gettempdir()` then names
 
     result = scene.world.cli(
-        ["contacts", "duplicates", "--config", str(scene.config)],
+        ["contacts", "duplicates", "--config", str(scene.config), "--cleanup"],
         stdin=Terminal("y\n"),
         out=Terminal(),
         framework=factory_of(scene.framework),
         environment={"TMPDIR": temporary},
     )
 
-    assert result.status == 0 and scene.names() == [
-        "Glovebox: duplicates 1",
-        "Glovebox: duplicates 2",
-    ]
-    assert list(scene.locks.glob("glovebox-duplicates-*.lock"))
-    assert not list(Path(temporary or ".").glob("glovebox-duplicates-*.lock"))
+    assert result.status == 0 and scene.names() == []
+    assert list(scene.locks.glob("glovebox-contacts-*.lock"))
+    assert not list(Path(temporary or ".").glob("glovebox-contacts-*.lock"))
 
 
 def test_a_rerun_after_a_manual_merge_leaves_one_group_and_every_card_and_unrelated_group(
@@ -824,13 +831,29 @@ def test_two_cleanups_that_overlap_do_not_both_write(scene: Scene) -> None:
     assert first.status == 0 and scene.names() == []
 
 
-def test_a_lock_that_cannot_be_made_writes_nothing(scene: Scene) -> None:
-    scene.locks = scene.locks / "not-a-directory"
+def test_a_lock_beside_the_gate_database_that_cannot_be_made_writes_nothing(scene: Scene) -> None:
+    scene.run(typed="y\n")
+    groups = scene.names()
+    for old in scene.world.db.parent.glob("glovebox-contacts-*.lock"):
+        old.unlink()
+        old.mkdir()  # a directory where the lock file must be: it cannot be opened
 
-    result = scene.run(typed="y\n")
+    result = scene.run("--cleanup", typed="y\n")
 
     assert (result.status, result.err) == (1, f"glovebox: {Refusal.GROUPS_LOCK.value}\n")
-    assert scene.framework.write_calls() == [] and scene.names() == []
+    assert scene.names() == groups
+
+
+def test_a_lock_that_cannot_be_made_writes_nothing(scene: Scene) -> None:
+    scene.run(typed="y\n")
+    scene.write_config(container=MINE, test=True, no_gate=True)
+    scene.locks = scene.locks / "not-a-directory"  # the temporary directory a config with no gate
+    groups = scene.names()  # database falls back to
+
+    result = scene.run("--cleanup", typed="y\n")
+
+    assert (result.status, result.err) == (1, f"glovebox: {Refusal.GROUPS_LOCK.value}\n")
+    assert scene.names() == groups
 
 
 def test_a_card_of_another_container_joins_a_set_and_is_never_grouped(tmp_path: Path) -> None:

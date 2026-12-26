@@ -20,9 +20,29 @@ from pathlib import Path
 
 from glovebox import db
 from glovebox.db import MINT_ATTEMPTS, new_handle
-from glovebox.formats import LABEL_RULE, MAX_ACCOUNTS, MINUTE_FORMAT, is_label, minute
+from glovebox.formats import (
+    LABEL_RULE,
+    MAX_ACCOUNTS,
+    MINUTE_FORMAT,
+    from_minute,
+    is_label,
+    minute,
+)
 from glovebox.labels import contact_digest, contact_identity, normalized_label
 from glovebox.sources import CREDENTIALS_REQUIRED, SOURCE_KINDS
+from glovebox.sync_record import (
+    SyncMemory,
+    SyncRecord,
+    SyncRun,
+    count_applied,
+    forget_scheduled_run,
+    from_stamp,
+    log_removals,
+    raise_baseline,
+    read_record,
+    stamp,
+    write_record,
+)
 
 LIST_ACCOUNTS_OPERATION = "list_accounts"
 LIST_OPERATION = "list_items"
@@ -33,6 +53,7 @@ LIST_TOPICS_OPERATION = "list_topics"
 AVAILABILITY_OPERATION = "get_availability"
 LIST_EVENTS_OPERATION = "list_events"
 LIST_OVERLAPS_OPERATION = "list_overlaps"
+CONTACTS_SYNC_OPERATION = "get_contacts_sync"
 # The read operations a token can be limited to; one name per read tool.
 OPERATIONS = (
     LIST_ACCOUNTS_OPERATION,
@@ -44,6 +65,7 @@ OPERATIONS = (
     AVAILABILITY_OPERATION,
     LIST_EVENTS_OPERATION,
     LIST_OVERLAPS_OPERATION,
+    CONTACTS_SYNC_OPERATION,
 )
 
 ACCOUNT_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
@@ -292,6 +314,92 @@ class Access:
         at = datetime.strptime(row[0], MINUTE_FORMAT).replace(tzinfo=UTC)
         return Reconciled(at, int(row[1]), int(row[2]))
 
+    def baseline(self) -> Reconciled | None:
+        """What a read is measured against before its removals are proposed (GLB-4.02): the last
+        confirmed reconciliation, with the larger counts a complete run of the sync saw since
+        (the baseline only rises by itself; a confirmed reconciliation replaces it), or None
+        before either."""
+        with db.reader(self._path) as database:
+            row = database.execute("select at, containers, cards from reconciliation").fetchone()
+            raised = database.execute(
+                "select at, containers, cards from contacts_baseline"
+            ).fetchone()
+        rows = [each for each in (row, raised) if each is not None]
+        if not rows:
+            return None
+        at = from_minute(rows[0][0])
+        return Reconciled(at, max(int(r[1]) for r in rows), max(int(r[2]) for r in rows))
+
+    def sync_record(self) -> SyncRecord | None:
+        """The record of the last run of the Contacts sync, or None before the first."""
+        with db.reader(self._path) as database:
+            return read_record(database)
+
+    def forget_scheduled_sync(self) -> bool:
+        """Forget the last scheduled run of the sync and nothing else, so that a sync taken out
+        of the scheduler on purpose does not read `stopped`; False where there is no record."""
+        with db.transaction(self._path) as database:
+            return forget_scheduled_run(database)
+
+    def sync_memory(self, identities: Sequence[str], now: datetime) -> SyncMemory:
+        """What the sync decides a run with, in one snapshot: when a complete read first missed
+        each of `identities`, the removal lines applied in the last 24 hours, the record."""
+        with db.reader(self._path) as database:
+            database.execute("begin")
+            row = database.execute("select value from meta where key = 'handle_key'").fetchone()
+            first_missed: dict[str, datetime] = {}
+            if row is not None:
+                key = bytes.fromhex(row[0])
+                for identity in identities:
+                    seen = database.execute(
+                        "select first_missed from contacts_missing where digest = ?",
+                        (contact_digest(key, identity),),
+                    ).fetchone()
+                    if seen is not None:
+                        first_missed[identity] = from_stamp(seen[0])
+            memory = SyncMemory(first_missed, count_applied(database, now), read_record(database))
+            database.execute("end")
+        return memory
+
+    def apply_sync(
+        self,
+        changes: Sequence[LabelChange],
+        run: SyncRun,
+        *,
+        missing: Sequence[str] | None,
+        seen: Sequence[str],
+        removed_lines: int,
+        read: tuple[int, int] | None,
+    ) -> None:
+        """Write one run of the Contacts sync in one transaction, or nothing at all: every line of
+        `changes` (checked against the label and the origin it expects, as in a reconciliation),
+        the identities `missing` from the book (each keeps the minute it was first missed, the
+        others are forgotten; None for a read that was not complete, which cannot say what is
+        missing but still forgets the first miss of each identity it `seen` on a card now),
+        the `removed_lines` applied, the containers and cards `read` by a complete run (the
+        baseline only rises) and the record of the run. A line whose label is not as the run read
+        it refuses the whole write with `LabelsChanged` and changes nothing."""
+        checked = _checked_changes(changes)
+        with db.transaction(self._path) as database:
+            key = db.meta_key(database, "handle_key")
+            if not all(_as_planned(database, change) for change in checked):
+                raise LabelsChanged(LABELS_CHANGED)
+            for change in checked:
+                _write_change(database, key, change)
+            if missing is not None:
+                _remember_missing(database, key, missing, run.at)
+            else:
+                _forget_missing(database, key, seen)
+            log_removals(database, run.at, removed_lines)
+            if read is not None:
+                raise_baseline(database, run.at, *read)
+            write_record(database, run)
+
+    def record_failed_sync(self, run: SyncRun) -> None:
+        """Record a run that read nothing, or whose write was refused: its time and its state."""
+        with db.transaction(self._path) as database:
+            write_record(database, run)
+
     def apply_reconciliation(
         self,
         changes: Sequence[LabelChange],
@@ -333,6 +441,8 @@ class Access:
                 " values (1, ?, ?, ?)",
                 stamp,
             )
+            # What the operator confirmed is the baseline now, lower or not.
+            database.execute("delete from contacts_baseline")
 
     def set_source(self, name: str, source: str) -> None:
         """Point an existing account at another source; its handle and tokens stay.
@@ -672,6 +782,30 @@ def _as_planned(database: sqlite3.Connection, change: LabelChange) -> bool:
     if row is None or change.expected is None:
         return row is None and change.expected is None
     return row[0] == change.expected and change.expected_origin in (None, row[1])
+
+
+def _forget_missing(database: sqlite3.Connection, key: bytes, identities: Sequence[str]) -> None:
+    """Forget the first miss of each of `identities`: a read saw it on a card."""
+    for identity in identities:
+        database.execute(
+            "delete from contacts_missing where digest = ?", (contact_digest(key, identity),)
+        )
+
+
+def _remember_missing(
+    database: sqlite3.Connection, key: bytes, identities: Sequence[str], now: datetime
+) -> None:
+    """Keep the minute each of `identities` was first missed, and forget every other one: an
+    identity that is back on a card is no longer missed."""
+    wanted = {contact_digest(key, identity) for identity in identities}
+    held = {row[0] for row in database.execute("select digest from contacts_missing")}
+    for digest in held - wanted:
+        database.execute("delete from contacts_missing where digest = ?", (digest,))
+    for digest in wanted - held:
+        database.execute(
+            "insert into contacts_missing (digest, first_missed) values (?, ?)",
+            (digest, stamp(now)),
+        )
 
 
 def _label_of(database: sqlite3.Connection, identity: str) -> str | None:

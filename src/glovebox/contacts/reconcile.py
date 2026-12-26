@@ -19,6 +19,7 @@ come back as `new card` lines.
 """
 
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import TextIO
 
@@ -91,7 +92,9 @@ def reconcile(
         if not changes and not made.count:
             print(NO_CARD_MADE, file=out)
             return 1
-    with gate_write_after_cards(made.count, out):
+    # The write is made under the lock of the container, as the cards were: the sync does not
+    # run while it is made, and a sync that is running refuses it (GLB-4.02).
+    with gate_write_after_cards(made.count, out), cards.exclusive() if cards else nullcontext():
         access.apply_reconciliation(changes, [], _reconciled(shown, now, made.count))
     print(f"wrote {len(changes)} label changes", file=out)
     return 0
@@ -117,7 +120,9 @@ def plan_of(
     access: Access, read: BookRead, region: str | None, code: str | None, fewer_cards: bool
 ) -> Plan:
     """The plan for one read of the book and the labels, ties and last reconciliation the gate
-    holds now. Nothing is written: `label suggest` prints its counts first."""
+    holds now. Nothing is written: `label suggest` prints its counts first. The read is measured
+    against the baseline, which is the last confirmed reconciliation and what a complete run of
+    the Contacts sync saw since, if that was more (GLB-4.02)."""
     stored = {
         identity: (label, origin) for identity, label, origin in access.contact_label_origins()
     }
@@ -125,7 +130,7 @@ def plan_of(
         read,
         stored,
         access.contact_ties(),
-        access.last_reconciliation(),
+        access.baseline(),
         region=region,
         country_code=code,
         fewer_cards=fewer_cards,

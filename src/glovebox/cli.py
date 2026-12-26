@@ -29,8 +29,10 @@ from glovebox.contacts.live import (
     pyobjc_framework,
     pyobjc_writer,
 )
+from glovebox.contacts.lock import container_lock
 from glovebox.contacts.newcards import CardMaker, WriterFactory
 from glovebox.contacts.reconcile import reconcile
+from glovebox.contacts.sync import status, status_lines, sync
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
 from glovebox.formats import minute
 from glovebox.sources import (
@@ -46,6 +48,7 @@ from glovebox.store import Store
 from glovebox.suggest import command as suggest
 from glovebox.suggest.command import DEFAULT_MORE, DEFAULT_TOP, MAX_MORE, MAX_TOP
 from glovebox.suggest.events import SuggestError
+from glovebox.sync_record import BLOCKED, SyncRun
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -122,6 +125,39 @@ def build_parser() -> argparse.ArgumentParser:
         "--ids",
         action="store_true",
         help="show each container's identifier, for the config's `container` (terminal only)",
+    )
+    contacts_sync_parser = contacts_commands.add_parser(
+        "sync",
+        help=(
+            "apply the changes made in Contacts to the gate's labels, with nobody asked: renames, "
+            "new identities and a few removals of adopted cards; holds the rest; prints counts "
+            "and a state, never a name"
+        ),
+    )
+    contacts_sync_parser.add_argument(
+        "--config",
+        type=Path,
+        required=True,
+        help="the sidecar's config file (mode 0600), with `gate_db` and a `contacts` section",
+    )
+    contacts_sync_parser.add_argument(
+        "--scheduled",
+        action="store_true",
+        help="a run the scheduler started: only such runs make the sync look stopped",
+    )
+    contacts_status_parser = contacts_commands.add_parser(
+        "status",
+        help="the state of the last Contacts sync, as counts and fixed words",
+    )
+    contacts_status_parser.add_argument(
+        "--config",
+        type=Path,
+        help="the sidecar's config file (mode 0600): read its `gate_db` instead of GLOVEBOX_DB",
+    )
+    contacts_status_parser.add_argument(
+        "--unscheduled",
+        action="store_true",
+        help="forget the last scheduled run, and nothing else: the way back from a stopped sync",
     )
     contacts_duplicates_parser = contacts_commands.add_parser(
         "duplicates",
@@ -354,6 +390,10 @@ def run(
             return _o365_login(args, out, err)
         if args.command == "contacts" and args.action == "duplicates":
             return _contacts_duplicates(args, env, out, stdin, framework)
+        if args.command == "contacts" and args.action == "sync":
+            return _contacts_sync(args, env, out, book, framework, now)
+        if args.command == "contacts" and args.action == "status":
+            return _contacts_status(args, env, out, now)
         if args.command == "contacts":
             # Opens no database: it reads Contacts and the config, and writes nothing.
             return check_contacts(
@@ -515,6 +555,9 @@ def _contact_labels(args: argparse.Namespace, access: Access, out: TextIO) -> in
         for identity, text, origin in access.contact_label_origins():
             print(f"{identity}\t{text}\t{origin}", file=out)
         print(_last_reconciled(access.last_reconciliation()), file=out)
+        record = access.sync_record()
+        if record is not None and record.last_complete_run is not None:
+            print(f"last complete contacts sync: {minute(record.last_complete_run)}", file=out)
     else:
         for identity, text in access.contact_labels():
             print(f"{identity}\t{text}", file=out)
@@ -569,6 +612,70 @@ def _reconcile_contact_labels(
     )
 
 
+def _contacts_sync(
+    args: argparse.Namespace,
+    env: Mapping[str, str],
+    out: TextIO,
+    book: LiveBook | None,
+    framework: FrameworkFactory | None,
+    now: datetime | None,
+) -> int:
+    """`contacts sync` (GLB-4.02): one run, under the lock of the container, which sits beside
+    the gate's database. As with `label import`, the sidecar names the gate's database itself and
+    the live reader is opened first, so that a test config over a live gate database is refused
+    before that database is opened; a container that is not pinned is the one refusal that is
+    recorded before there is a book. A run that finds the lock held writes nothing at all."""
+    config = load_contacts_config(args.config)
+    if config.gate_db is None:
+        raise AccessError("the config file needs `gate_db`, the path of the gate's database")
+    reader: LiveBook | BookRefused
+    try:
+        reader = book if book is not None else open_live_book(config, framework)
+    except BookRefused as refused:
+        if refused.reason is not Refusal.NO_PIN:
+            raise
+        reader = refused
+    when = now or Settings.from_env(env).clock()()
+    with container_lock(config.gate_db.parent, config.container):
+        # Opened under the lock: opening makes and migrates the database, which a run that
+        # finds the lock held must not do.
+        access = Access(config.gate_db)
+        if isinstance(reader, BookRefused):
+            access.record_failed_sync(SyncRun(when, args.scheduled, BLOCKED))
+            raise reader
+        return sync(
+            access,
+            reader,
+            now=when,
+            region=config.default_region,
+            scheduled=args.scheduled,
+            out=out,
+        )
+
+
+def _contacts_status(
+    args: argparse.Namespace, env: Mapping[str, str], out: TextIO, now: datetime | None
+) -> int:
+    """`contacts status` (GLB-4.02): the record of the last run, from the database the config
+    names, or the service's (`GLOVEBOX_DB`, which must exist: nothing here creates it)."""
+    settings = Settings.from_env(env)
+    if args.config is None:
+        _existing_database(env, settings.db_path)
+        path = settings.db_path
+    else:
+        config = load_contacts_config(args.config)
+        if config.gate_db is None:
+            raise AccessError("the config file needs `gate_db`, the path of the gate's database")
+        path = config.gate_db
+    when = now or settings.clock()()
+    if not path.is_file():
+        # A scratch database that no run has made yet: there is no record, and none is made.
+        for line in status_lines(None, when, 0):
+            print(line, file=out)
+        return 0
+    return status(Access(path), when, unscheduled=args.unscheduled, out=out)
+
+
 def _refuse_yes_and_file(args: argparse.Namespace) -> None:
     """The commands that read Contacts take no `--yes` and no file: one fixed line each, before
     anything is read."""
@@ -593,7 +700,12 @@ def _contacts_duplicates(
     a container is a file in the temporary directory (`TMPDIR`, as the system names it)."""
     config: ContactsConfig = load_contacts_config(args.config)
     temporary = Path(env.get("TMPDIR", ""))  # empty or relative: the system's own choice
-    book = GroupBook(config, framework, temporary if temporary.is_absolute() else None)
+    # The lock is beside the gate's database, where the Contacts sync takes it too (GLB-4.02);
+    # a config with no `gate_db` (a `--cleanup` run) falls back to the temporary directory.
+    lock_dir = config.gate_db.parent if config.gate_db else None
+    if lock_dir is None and temporary.is_absolute():
+        lock_dir = temporary
+    book = GroupBook(config, framework, lock_dir)
     if config.gate_db is None and not args.cleanup:
         raise AccessError("the config file needs `gate_db`, the path of the gate's database")
     return contacts_duplicates(

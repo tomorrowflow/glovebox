@@ -68,6 +68,14 @@ _Avoid_: Tag, signature, provenance
 What `glovebox label import` would change in the gate, shown before anything is written: `new`, `rename`, `follows its card` (counted), `remove`, `new card` and `added by Glovebox, no label` lines, and the counts of what is kept as stored. Names are shown on a terminal only; elsewhere it is counts and nothing is asked or written. Each section is confirmed apart (anything but `y` declines and nothing is remembered), there is no `--yes`, and a plan that differs when it is computed again after the last answer writes nothing (GLB-3.04, `src/glovebox/contacts/reconcile.py`). A confirmed `new card` line makes its card in Contacts, and reads it back, before the gate is written (GLB-3.07).
 _Avoid_: Sync
 
+**Contacts sync** (`docs/prd/contacts-sync.md`):
+The run of `glovebox contacts sync` (GLB-4.02): one read of the address book, then the renames, new identities, `follows its card` lines and bounded removals of **adopted cards** applied to the gate's labels with nobody asked, what is not safe to apply **held**, and the state recorded for `glovebox contacts status` and the tool `get_contacts_sync`. It writes nothing to Contacts. The one thing the word "sync" is for: the sidecar's confirmed commands and the **reconciliation plan** are not it. Started by hand until the LaunchAgent of GLB-4.05.
+_Avoid_: Import (that is the confirmed `label import`), reconciliation
+
+**Held**:
+A change the Contacts sync found and did not apply, because it is over a threshold (more than 5 removal lines in 24 hours, more than 10 renames in a run) or the read was not the whole book. It waits for the operator's answer on the terminal (`glovebox label import`), or, where only the day's threshold holds it, for the day to pass. Not the same as **held name**.
+_Avoid_: Pending, queued
+
 **Duplicate set**:
 Cards of the address book that `glovebox contacts duplicates` takes to be one person: everything connected by a shared phone number (E.164, or national form read in the config's `default_region`), a shared mail address, or a messenger-only identity the gate ties to both (GLB-3.08, `src/glovebox/contacts/duplicates.py`). Never joined by a name. A set of more than 5 cards is a **shared identity** (a family's landline) and gets no group; a set with fewer than two cards in the pinned container is listed and not grouped. The command makes each other set a **reserved group**, and the operator merges its cards in Contacts.
 _Avoid_: Duplicate contact, merge candidate (the command never merges)

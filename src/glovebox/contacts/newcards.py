@@ -33,7 +33,7 @@ listing before each (`live.pinned_container`).
 
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
@@ -46,6 +46,7 @@ from glovebox.contacts.config import ContactsConfig
 from glovebox.contacts.framework_api import NotInstalled
 from glovebox.contacts.identities import card_identities
 from glovebox.contacts.live import pinned_container
+from glovebox.contacts.lock import container_lock
 from glovebox.contacts.marker import NOTE, marker_line
 from glovebox.contacts.writer_api import (
     GROUP_NAME,
@@ -170,6 +171,14 @@ class CardMaker:
         self._book = book
         self._factory = factory
 
+    def exclusive(self) -> AbstractContextManager[None]:
+        """The lock of the pinned container (`contacts/lock.py`, beside the gate's database),
+        which the cards are made under and the gate is written under; none where the config
+        names no gate database."""
+        if self._config.gate_db is None:
+            return nullcontext()
+        return container_lock(self._config.gate_db.parent, self._config.container)
+
     def add(self, wishes: Sequence[Wish], *, day: date, country_code: str | None) -> Added:
         """Make the cards of `wishes`, as the module's steps say, and return what is there; a
         failure is `CardsNotAdded` (or `BookRefused` where nothing was begun) and leaves nothing
@@ -270,9 +279,11 @@ def add_or_report(
 ) -> Added | None:
     """`CardMaker.add`, and what was done in counts; None, with the reason printed, where the
     cards are not all there or the run was interrupted, which leaves the gate unwritten. A
-    refused book (`BookRefused`) is for the command to report, as for any read."""
+    refused book (`BookRefused`) is for the command to report, as for any read. The cards are
+    made under the lock of the container (GLB-4.02): while the Contacts sync holds it, none is."""
     try:
-        added = maker.add(wishes, day=day, country_code=country_code)
+        with maker.exclusive():
+            added = maker.add(wishes, day=day, country_code=country_code)
     except CardsNotAdded as failed:
         for line in failed.lines():
             print(line, file=out)
@@ -291,7 +302,7 @@ def gate_write_after_cards(made: int, out: TextIO) -> Iterator[None]:
     written is a fixed line where cards were made, and the database's own error otherwise."""
     try:
         yield
-    except AccessError:
+    except (AccessError, BookRefused):
         if made:
             print(CARDS_KEPT, file=out)
         raise
