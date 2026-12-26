@@ -16,8 +16,9 @@ The write boundary is kept in this code, not in the trust of a script:
 * before each call the **framework** proves what the call names: the card is in the container the
   caller names (an empty identifier, the framework's default container, is refused first), and a
   group is a group of a reserved name `Glovebox: duplicates N` of that container, whoever made it
-  (`framework_api.RESERVED_GROUP`); the caller has already proved, by the plan's own rule, that the
-  card is an adopted one of the pinned container (`contacts/marking.py`);
+  (`framework_api.RESERVED_GROUP`); for a mark the caller has already proved, by the plan's own
+  rule, that the card is an adopted one of the pinned container (`contacts/marking.py`), and for a
+  membership that it is a card of a set the plan found there (`contacts/grouping.py`);
 * the script adds the one date `added by Glovebox` or one membership, reads no field of a card (no
   note, no name) and prints the word `ok` or nothing; this code reads that answer and its exit
   status and nothing else of the process, so no text of the application or of an error is shown;

@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from glovebox.contacts.framework import PyObjCFramework
-from glovebox.contacts.marker import DATE_FIELD
+from glovebox.contacts.marker import DATE_FIELD, MARKER_WORDS
 from glovebox.contacts.updater import SCRIPT, ContactsAppUpdater
 from tests.fake_osascript import FakeAnswer
 from tests.reconcile_world import Result, Terminal, World, make_world
@@ -291,7 +291,7 @@ class Application:
         if operation == "mark":
             year, month, day = (int(each) for each in rest)
             stored = next(s for s in Store.cards if s.identifier == card)
-            stored.fields["dates"].append(Labeled("added by Glovebox", Day(year, month, day)))
+            stored.fields["dates"].append(Labeled(MARKER_WORDS, Day(year, month, day)))
         else:
             for groups in Store.named.values():
                 for group in groups:
@@ -331,7 +331,7 @@ class Scene:
         monkeypatch.setitem(sys.modules, "Contacts", contacts_module())
         Store.requests, Store.saved, Store.named = [], [], {}
         Store.containers = [Container("cloud", 3), Container("mine", 1)]
-        marked = Labeled("added by Glovebox", Day(2026, 12, 1))
+        marked = Labeled(MARKER_WORDS, Day(2026, 12, 1))
         Store.cards = [
             with_note("mine", "a", "Ann", FIRST),
             with_note("mine", "b", "Ben", SECOND),
@@ -386,7 +386,7 @@ def test_the_whole_run_over_cards_with_a_note_marks_and_groups_and_changes_nothi
     assert result.out.endswith("created 1 group\nmarked 2 of 2 cards\n")
     for identifier in ("a", "b"):
         after = scene.fields(identifier)
-        assert [d.label() for d in after["dates"]] == ["anniversary", "added by Glovebox"]
+        assert [d.label() for d in after["dates"]] == ["anniversary", MARKER_WORDS]
         assert {k: v for k, v in after.items() if k != "dates"} == {
             k: v for k, v in before[identifier].items() if k != "dates"
         }

@@ -204,6 +204,21 @@ def test_an_identifier_is_one_argument_and_never_part_of_a_script(
     assert "-e" not in run[:2] and hostile not in script_code()
 
 
+@pytest.mark.parametrize(
+    "hostile", ['G"; do shell script "id" --', "g' & (get note of person 1)", "-e", "a\nb"]
+)
+def test_a_group_identifier_is_one_argument_and_never_part_of_a_script(
+    scene: Scene, hostile: str
+) -> None:
+    scene.mine.named[0].identifier = hostile
+
+    scene.updater.add_to_group(MINE, hostile, scene.mine.ids[0])
+
+    [run] = scene.runner.runs
+    assert run == [str(SCRIPT), "member", scene.mine.ids[0], hostile]
+    assert "-e" not in run[:2] and hostile not in script_code()
+
+
 def test_a_card_of_another_container_is_refused_before_the_application_is_asked(
     scene: Scene,
 ) -> None:

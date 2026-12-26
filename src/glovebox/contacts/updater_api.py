@@ -14,7 +14,7 @@ membership in a group is such a save). `contacts/updater.py` is the implementati
 script run by `osascript`, the card and the group named by identifier in the arguments and never in
 the text of the script. Before each call it asks the framework to prove what it names: the card is
 in the container, the group is a reserved one of that container, and an empty container (the
-framework's default) is refused before anything is built.
+framework's default) is refused before the application is asked.
 
 Nothing here decides. Which cards, in which order, what is read before and after and what is done
 when a call fails are `contacts/marking.py`'s and `contacts/grouping.py`'s, over this protocol,
@@ -31,9 +31,9 @@ from glovebox.contacts.guard import ContainerRecord
 
 
 class UpdaterFailed(Exception):
-    """A call could not be made: the card or the group is not in the container, the card already
-    has the mark, the framework or the application failed. The message is never theirs: the caller
-    turns this into one fixed line."""
+    """A call could not be made or did not finish: the card or the group is not in the container,
+    the framework failed, or the application could not be started or did not answer in time. The
+    message is never theirs: the caller turns this into one fixed line."""
 
 
 @dataclass(frozen=True)

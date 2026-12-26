@@ -803,7 +803,9 @@ def test_a_membership_that_answers_yes_or_no_and_persists_nothing_is_not_a_group
     assert result.err == f"glovebox: {Refusal.GROUP_MEMBERS.value}\n"
     assert "created 0 groups\n1 group not made\n" in result.out
     assert "\nmarked " not in result.out
-    assert len(scene.updater.joins) == 2 and scene.updater.saves == []
+    # An answer of no is not looked at, so both calls are made; a call that could not be made ends
+    # the calls (a missing permission or a timeout would otherwise be asked once per card).
+    assert len(scene.updater.joins) == (1 if how == RAISES else 2) and scene.updater.saves == []
     assert scene.groups() == {"Glovebox: duplicates 1": []} and scene.marked() == ["Gina Sample"]
     # The empty group stays, and is never made again under its name: the set's group is made
     # under the next free number, and then the card is marked.
@@ -813,6 +815,23 @@ def test_a_membership_that_answers_yes_or_no_and_persists_nothing_is_not_a_group
         "created 1 group\nset 1 made as Glovebox: duplicates 2\nmarked 1 of 1 card\n"
     )
     assert sorted(scene.groups()) == ["Glovebox: duplicates 1", "Glovebox: duplicates 2"]
+
+
+def test_two_groups_of_one_name_are_not_a_group_and_mark_nothing(tmp_path: Path) -> None:
+    scene = pair(tmp_path)
+
+    class Twice(FakeFramework):
+        def add_group(self, container: str, name: str, members: Any) -> None:
+            super().add_group(container, name, members)
+            super().add_group(container, name, members)
+
+    twice = Twice(scene.mine, scene.cloud)
+
+    result = scene.run(typed="y\ny\n", framework=twice)
+
+    assert result.err == f"glovebox: {Refusal.GROUP_MEMBERS.value}\n"
+    assert "created 0 groups\n1 group not made\n" in result.out
+    assert scene.updater.joins == [] and scene.updater.saves == []
 
 
 def test_a_group_that_holds_only_some_of_its_cards_is_not_made_and_marks_nothing(

@@ -19,7 +19,6 @@ pinned container.
 """
 
 from collections.abc import Callable, Collection, Sequence
-from contextlib import suppress
 from dataclasses import dataclass
 
 from glovebox.contacts.book import BookRefused, Refusal
@@ -73,7 +72,8 @@ class GroupMaker:
         try:
             groups = self._book.read(with_cards=False, with_members=True)
             for name, new in wanted.items():
-                self._fill(updater, groups, name, new)
+                if not self._fill(updater, groups, name, new):
+                    break
             held = self._book.read(with_cards=False, with_members=True)
         except (BookRefused, UpdaterFailed):
             # What could not be read cannot be counted: no group is claimed.
@@ -81,17 +81,22 @@ class GroupMaker:
         created = sum(1 for name, new in wanted.items() if _holds(held, name, new))
         return Made(created, len(create) - created, made.codes, renumbered)
 
-    def _fill(self, updater: CardUpdater, groups: GroupRead, name: str, new: NewGroup) -> None:
+    def _fill(self, updater: CardUpdater, groups: GroupRead, name: str, new: NewGroup) -> bool:
         """Add the cards of `new` to the group named `name`, if it is there exactly once: one call
-        for each card, after the guard of a test container on a fresh listing. A call that fails
-        is not looked at: the read after them all decides."""
+        for each card, after the guard of a test container on a fresh listing. What a call answered
+        is not looked at: the read after them all decides. A call that could not be made or did
+        not finish (`UpdaterFailed`: no process, a timeout of minutes, a card that is not in the
+        container) ends the run's calls, so that no further call waits as long; False then."""
         found = [group for group in groups.earlier if group.name == name]
         if len(found) != 1:
-            return
+            return True
         for card in new.members:
             pinned = pinned_container(updater.containers(), self._config)
-            with suppress(UpdaterFailed):
+            try:
                 updater.add_to_group(pinned.identifier, found[0].identifier, card)
+            except UpdaterFailed:
+                return False
+        return True
 
 
 def _holds(groups: GroupRead, name: str, new: NewGroup) -> bool:
