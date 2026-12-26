@@ -3,6 +3,8 @@ a card that exists, a card with no name in a group, one card out of a group, and
 operator edits or merges by hand. The real framework is the operator's run on the mini.
 """
 
+from typing import Any
+
 import pytest
 
 from glovebox.contacts.guard import GuardRefused
@@ -32,16 +34,16 @@ TOKEN = "0a1b2c3d"
 OWNER = owner_name(TOKEN)
 
 
-def write_run(backend: FakeBackend, **options: object) -> Result:
-    return probe(backend, "write-run", "--container", TEST, **options)  # type: ignore[arg-type]
+def write_run(backend: FakeBackend, **options: Any) -> Result:
+    return probe(backend, "write-run", "--container", TEST, **options)
 
 
-def write_setup(backend: FakeBackend, **options: object) -> Result:
-    return probe(backend, "write-setup", "--container", TEST, **options)  # type: ignore[arg-type]
+def write_setup(backend: FakeBackend, **options: Any) -> Result:
+    return probe(backend, "write-setup", "--container", TEST, **options)
 
 
-def write_check(backend: FakeBackend, card: str, **options: object) -> Result:
-    return probe(backend, "write-check", "--container", TEST, "--card", card, **options)  # type: ignore[arg-type]
+def write_check(backend: FakeBackend, card: str, **options: Any) -> Result:
+    return probe(backend, "write-check", "--container", TEST, "--card", card, **options)
 
 
 def hand_card_id(backend: FakeBackend) -> str:

@@ -405,16 +405,9 @@ def cmd_cleanup(
     return 0 if outcome.ok else 1
 
 
-def cmd_agent(backend: Backend, report: Report, args: argparse.Namespace, context: Context) -> int:
-    """What a LaunchAgent run asks of the framework (GLB-4.01): the status, the one request if
-    there is no answer yet, and the counts of `read`. It writes nothing to Contacts and reads no
-    field of a card. Its lines go to a file (`main`), since nobody is at a terminal."""
-    return cmd_read(backend, report, args, context)
-
-
 COMMANDS = {
     "read": cmd_read,
-    "agent": cmd_agent,
+    "agent": cmd_read,  # what launchd starts (GLB-4.01): `read`, with its lines in a file (`main`)
     "run": cmd_run,
     "write-run": cmd_write_run,
     "write-setup": cmd_write_setup,
@@ -475,12 +468,8 @@ def open_private(path: Path) -> tuple[TextIO, int]:
     """The file the agent appends to, mode 0600 from its first byte and made so if it existed
     with wider rights, and the number of blocks an earlier start wrote to it."""
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
-        os.fchmod(descriptor, 0o600)
-        stream = os.fdopen(descriptor, "a+", encoding="utf-8")
-    except BaseException:
-        os.close(descriptor)
-        raise
+    os.fchmod(descriptor, 0o600)
+    stream = os.fdopen(descriptor, "a+", encoding="utf-8")
     stream.seek(0)
     return stream, sum(line.startswith("agent_run: ") for line in stream)
 
