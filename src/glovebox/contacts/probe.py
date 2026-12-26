@@ -20,6 +20,9 @@ from glovebox.contacts.probe_model import (
     AddCard,
     AddGroup,
     AddMember,
+    AddRelation,
+    AppendDate,
+    AppendPhone,
     Backend,
     BackendFailure,
     CardKeys,
@@ -30,6 +33,9 @@ from glovebox.contacts.probe_model import (
     GroupRecord,
     Operation,
     Person,
+    RelationField,
+    RemoveMember,
+    RemoveRelations,
     Report,
     SaveOutcome,
     SaveRequest,
@@ -68,6 +74,10 @@ class Artifacts:
         ]
 
 
+def _nameless(card: CardRecord) -> bool:
+    return not (card.given or card.family or card.organization)
+
+
 def find_owned(
     cards: Sequence[CardRecord],
     groups: Sequence[GroupRecord],
@@ -77,10 +87,12 @@ def find_owned(
     """The probe's own cards and groups, by positive proof of ownership.
 
     A card is the probe's if its organization name is the probe's owner name (a token) and it is
-    named like the cast. A group is, if its name is the probe's group name with a token and every
-    member is a card of the probe with the same token. The shared marker `added by Glovebox` and
-    a group name that only starts like the probe's are no proof, since anyone can write them:
-    such records are left alone, and a probe-like one that cannot be proven is counted as skipped.
+    named like the cast. A card with no name at all, which has no organization to carry the
+    proof, is the probe's if its department is the owner name. A group is, if its name is the
+    probe's group name with a token and every member is a card of the probe with the same token.
+    The shared marker `added by Glovebox` and a group name that only starts like the probe's are
+    no proof, since anyone can write them: such records are left alone, and a probe-like one that
+    cannot be proven is counted as skipped.
 
     With a `token`, the one a run keeps in memory and made up at random, only that run's records
     count, and a group of it with no members does. With no token (a restart, `cleanup`), any
@@ -91,10 +103,10 @@ def find_owned(
     owner_of: dict[str, str] = {}
     skipped_cards = 0
     for card in cards:
-        found = owner_token(card.organization)
+        found = owner_token(card.organization) or owner_token(card.department)
         if found is None or (token is not None and found != token):
             continue
-        if (card.given, card.family) in names:
+        if (card.given, card.family) in names or _nameless(card):
             owner_of[card.identifier] = found
         else:
             skipped_cards += 1
@@ -112,10 +124,29 @@ def find_owned(
     return Artifacts(tuple(sorted(owner_of)), tuple(owned_groups), skipped_cards, skipped_groups)
 
 
+def _targets(operation: Operation) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The cards and groups that already exist and that an operation deletes, changes or takes
+    a member out of: the ones that need proof that the probe made them."""
+    match operation:
+        case DeleteCard(identifier=card) | AppendPhone(identifier=card):
+            return (card,), ()
+        case AppendDate(identifier=card) | AddRelation(identifier=card):
+            return (card,), ()
+        case RemoveRelations(identifier=card):
+            return (card,), ()
+        case DeleteGroup(identifier=group):
+            return (), (group,)
+        case RemoveMember(card=card, group=group):
+            return (card,), (group,)
+        case _:
+            return (), ()
+
+
 class Writer:
     """The one way the probe saves. It checks the guard on a fresh listing before every save,
-    names the container in the request, and deletes only a card or group that the container
-    holds and that `find_owned` proves the probe made: whoever calls it, nothing else goes."""
+    names the container in the request, and deletes, changes or takes a member out of only a card
+    or group that the container holds and that `find_owned` proves the probe made: whoever calls
+    it, nothing else goes."""
 
     def __init__(
         self, backend: Backend, container: str, cast: Sequence[Person], token: str | None
@@ -131,6 +162,14 @@ class Writer:
     def raw_cards(self, keys: CardKeys = NO_KEYS) -> Sequence[CardRecord]:
         return self.backend.cards(self.container, unified=False, keys=keys)
 
+    def person_cards(
+        self, *, unified: bool, keys: CardKeys, person: int = MERGE_PERSON
+    ) -> list[CardRecord]:
+        """The container's cards named like one person of the cast."""
+        named = self.cast[person]
+        cards = self.backend.cards(self.container, unified=unified, keys=keys)
+        return [card for card in cards if (card.given, card.family) == (named.given, named.family)]
+
     def owned(self) -> Artifacts:
         """What the container holds that the probe can prove it made."""
         return find_owned(
@@ -139,13 +178,14 @@ class Writer:
 
     def save(self, operations: Sequence[Operation]) -> SaveOutcome:
         self.verify()
-        deleting = [o for o in operations if isinstance(o, DeleteCard | DeleteGroup)]
-        if deleting:
-            owned = self.owned()
-            for operation in deleting:
-                held = owned.cards if isinstance(operation, DeleteCard) else owned.groups
-                if operation.identifier not in held:
-                    raise GuardRefused("delete_not_proven_ours")
+        owned = self.owned() if any(_targets(o) != ((), ()) for o in operations) else None
+        for operation in operations:
+            cards, groups = _targets(operation)
+            if owned is not None and not (
+                set(cards) <= set(owned.cards) and set(groups) <= set(owned.groups)
+            ):
+                deleting = isinstance(operation, DeleteCard | DeleteGroup)
+                raise GuardRefused("delete_not_proven_ours" if deleting else "not_proven_ours")
         return self.backend.save(SaveRequest(self.container, tuple(operations)))
 
 
@@ -207,18 +247,30 @@ class Run:
         dates: tuple[DateField, ...] = (),
         phone: str | None = None,
         email: str | None = None,
+        relations: tuple[RelationField, ...] = (),
     ) -> AddCard:
         person = self.cast[index]
         return AddCard(
-            person.given, person.family, note, dates, phone, email, owner_name(self.token)
+            person.given,
+            person.family,
+            note,
+            dates,
+            phone,
+            email,
+            owner_name(self.token),
+            relations=relations,
         )
 
-    def person_cards(self, *, unified: bool, keys: CardKeys) -> list[CardRecord]:
-        person = self.cast[MERGE_PERSON]
-        cards = self.backend.cards(self.container, unified=unified, keys=keys)
-        return [
-            card for card in cards if (card.given, card.family) == (person.given, person.family)
-        ]
+    def nameless_card(self, *, phone: str) -> AddCard:
+        """A card with no given name, no family name and no organization. Its proof of ownership
+        is the department, a field the probe does not test (whether a department changes how
+        Contacts shows a card with no name is the operator's answer)."""
+        return AddCard("", "", phone=phone, department=owner_name(self.token))
+
+    def person_cards(
+        self, *, unified: bool, keys: CardKeys, person: int = MERGE_PERSON
+    ) -> list[CardRecord]:
+        return self.writer.person_cards(unified=unified, keys=keys, person=person)
 
     def remove_created(self) -> None:
         """Remove what this run made and can still prove it made, and nothing else."""
@@ -323,7 +375,7 @@ def probe_date(run: Run) -> bool:
 _INJECTIONS = (("unsaved_group", AddMember(0, None)), ("unsaved_card", AddMember(None, 0)))
 
 
-def _two_cards_in_a_group(run: Run, group: str, *more: Operation) -> Saved:
+def two_cards_in_a_group(run: Run, group: str, *more: Operation) -> Saved:
     first, second = SAVE_PEOPLE
     return run.save(
         [
@@ -343,7 +395,7 @@ def probe_atomic(run: Run) -> None:
     for index, (name, bad_part) in enumerate(_INJECTIONS, start=1):
         before_cards = len(run.writer.raw_cards())
         before_groups = len(run.backend.groups(run.container))
-        saved = _two_cards_in_a_group(run, run.group_name(index), bad_part)
+        saved = two_cards_in_a_group(run, run.group_name(index), bad_part)
         prefix = f"atomic_{name}"
         cards_left = len(run.writer.raw_cards()) - before_cards
         groups_left = len(run.backend.groups(run.container)) - before_groups
@@ -388,7 +440,7 @@ def probe_reading(run: Run, cards: Sequence[str]) -> None:
 def probe_group(run: Run) -> None:
     """One save with cards and memberships, how they read, and what deleting the group does."""
     report, container = run.report, run.container
-    saved = _two_cards_in_a_group(run, run.group_name(3))
+    saved = two_cards_in_a_group(run, run.group_name(3))
     report.line("membership_save", saved.outcome.ok)
     if not saved.outcome.ok:
         report.failure("membership_save", saved.outcome.failure)

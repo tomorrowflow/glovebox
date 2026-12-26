@@ -7,9 +7,12 @@ Contacts probe", has the whole run.
 """
 
 import argparse
+import os
 import secrets
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from pathlib import Path
+from typing import TextIO
 
 from glovebox.contacts.guard import ContainerRecord, GuardRefused
 from glovebox.contacts.marker import MARKER_WORDS, marker_line
@@ -17,6 +20,7 @@ from glovebox.contacts.probe import (
     DATE_KEYS,
     MARKER_KEYS,
     MERGE_PERSON,
+    NO_KEYS,
     Run,
     Writer,
     probe_atomic,
@@ -40,6 +44,16 @@ from glovebox.contacts.probe_model import (
     load_cast,
     note_markers,
 )
+from glovebox.contacts.probe_writes import (
+    HAND_PERSON,
+    probe_leave_group,
+    probe_nameless,
+    probe_plain_updates,
+    probe_updates,
+    stocked_card,
+)
+
+AGENT_LABEL = "glovebox.contacts-probe"  # the label of deploy/launchd/glovebox.contacts-probe.plist
 
 
 def _verify(report: Report, writer: Writer) -> ContainerRecord | None:
@@ -121,6 +135,7 @@ def cmd_read(backend: Backend, report: Report, args: argparse.Namespace, context
         report.line(f"container_{number}_default", container.is_default)
     report.line("container_local_present", any(c.kind == "local" for c in containers))
     report.line("container_default_count", sum(c.is_default for c in containers))
+    report.line("cards_total", sum(container.cards for container in containers))
     if args.ids:
         if context.interactive:
             for number, container in enumerate(containers, start=1):
@@ -130,27 +145,26 @@ def cmd_read(backend: Backend, report: Report, args: argparse.Namespace, context
     return 0
 
 
-def cmd_run(backend: Backend, report: Report, args: argparse.Namespace, context: Context) -> int:
+def _scratch_run(
+    backend: Backend,
+    report: Report,
+    args: argparse.Namespace,
+    context: Context,
+    prompt: str,
+    steps: Callable[[Run], None],
+) -> int:
+    """A run that makes fictional cards and groups in the test container, takes `steps` over
+    them, and removes what it can still prove it made; the counts before and after say whether
+    it did."""
     started = _start(backend, report, args, context)
     if started is None:
         return 1
     run, container = started
     report.line("other_containers", len(backend.containers()) - 1)
-    if not _confirmed(
-        report,
-        context,
-        f"add fictional cards and groups to the test container ({container.cards} cards now)"
-        " and remove them again? [y/N] ",
-    ):
+    if not _confirmed(report, context, prompt.format(cards=container.cards)):
         return 1
     try:
-        note_usable = step(report, "note", lambda: probe_note(run))
-        date_usable = step(report, "date", lambda: probe_date(run))
-        step(report, "atomic", lambda: probe_atomic(run))
-        step(report, "group", lambda: probe_group(run))
-        report.line(
-            "marker_form", "note" if note_usable else "date_field" if date_usable else "none"
-        )
+        steps(run)
     except GuardRefused as refused:
         report.line("guard_changed", True)
         report.line("guard_reason", refused.reason)
@@ -160,6 +174,118 @@ def cmd_run(backend: Backend, report: Report, args: argparse.Namespace, context:
     report.line("cards_after", len(run.writer.raw_cards()))
     report.line("groups_before", container.groups)
     report.line("groups_after", len(backend.groups(args.container)))
+    return 0
+
+
+def cmd_run(backend: Backend, report: Report, args: argparse.Namespace, context: Context) -> int:
+    def steps(run: Run) -> None:
+        note_usable = step(report, "note", lambda: probe_note(run))
+        date_usable = step(report, "date", lambda: probe_date(run))
+        step(report, "atomic", lambda: probe_atomic(run))
+        step(report, "group", lambda: probe_group(run))
+        report.line(
+            "marker_form", "note" if note_usable else "date_field" if date_usable else "none"
+        )
+
+    return _scratch_run(
+        backend,
+        report,
+        args,
+        context,
+        "add fictional cards and groups to the test container ({cards} cards now)"
+        " and remove them again? [y/N] ",
+        steps,
+    )
+
+
+def cmd_write_run(
+    backend: Backend, report: Report, args: argparse.Namespace, context: Context
+) -> int:
+    """The new writes on cards the probe makes (GLB-4.01): the three updates, a card with no name
+    in a group, one card out of a group. The hand-edited card and the merged card are
+    `write-setup` and `write-check`."""
+
+    def steps(run: Run) -> None:
+        step(report, "plain", lambda: probe_plain_updates(run))
+        step(report, "nameless", lambda: probe_nameless(run))
+        step(report, "leave", lambda: probe_leave_group(run))
+
+    return _scratch_run(
+        backend,
+        report,
+        args,
+        context,
+        "add fictional cards and groups to the test container ({cards} cards now), change"
+        " them, and remove them again? [y/N] ",
+        steps,
+    )
+
+
+def cmd_write_setup(
+    backend: Backend, report: Report, args: argparse.Namespace, context: Context
+) -> int:
+    """Two fictional cards that stay: one for the operator to give a note, a photo and a postal
+    address by hand, and one with no name in a group, to look at in Contacts and on the phone."""
+    started = _start(backend, report, args, context)
+    if started is None:
+        return 1
+    run, _ = started
+    present = len(run.person_cards(unified=False, keys=NO_KEYS, person=HAND_PERSON))
+    if present:
+        report.line("hand_card_present", present)
+        return 1
+    if not _confirmed(
+        report,
+        context,
+        "add two fictional cards and a group to the test container, to be changed by hand"
+        " and looked at? [y/N] ",
+    ):
+        return 1
+    saved = run.save([stocked_card(run, HAND_PERSON)])
+    report.line("hand_card_save", saved.outcome.ok)
+    if not saved.outcome.ok:
+        report.failure("hand_card_save", saved.outcome.failure)
+    step(report, "nameless", lambda: probe_nameless(run))
+    report.line("next_step", "add_a_note_a_photo_and_a_postal_address_by_hand_then_run_write_check")
+    return 0 if saved.outcome.ok else 1
+
+
+def cmd_write_check(
+    backend: Backend, report: Report, args: argparse.Namespace, context: Context
+) -> int:
+    """The three updates on the one card of the hand-edited kind or the merged kind, which stays
+    in the test container for the operator to look at."""
+    writer = Writer(backend, args.container, load_cast(context.cast), None)
+    if _verify(report, writer) is None:
+        return 1
+    prefix = args.card
+    found = writer.person_cards(
+        unified=False, keys=DATE_KEYS, person=HAND_PERSON if prefix == "hand" else MERGE_PERSON
+    )
+    report.line(f"{prefix}_card_records", len(found))
+    if len(found) != 1:
+        report.line("write_check", "no_card_found" if not found else "not_one_record")
+        return 1
+    if found[0].identifier not in writer.owned().cards:
+        report.line("write_check", "not_proven_ours")
+        return 1
+    if not _confirmed(
+        report,
+        context,
+        "add one number and one date to the card, add one related name and remove it again? [y/N] ",
+    ):
+        return 1
+    try:
+        step(
+            report,
+            prefix,
+            lambda: probe_updates(writer, report, found[0].identifier, prefix, context.today),
+        )
+    except GuardRefused as refused:
+        report.line("guard_changed", True)
+        report.line("guard_reason", refused.reason)
+        return 1
+    report.line("next_step", "look_at_the_card_in_contacts_then_run_cleanup")
     return 0
 
 
@@ -279,9 +405,20 @@ def cmd_cleanup(
     return 0 if outcome.ok else 1
 
 
+def cmd_agent(backend: Backend, report: Report, args: argparse.Namespace, context: Context) -> int:
+    """What a LaunchAgent run asks of the framework (GLB-4.01): the status, the one request if
+    there is no answer yet, and the counts of `read`. It writes nothing to Contacts and reads no
+    field of a card. Its lines go to a file (`main`), since nobody is at a terminal."""
+    return cmd_read(backend, report, args, context)
+
+
 COMMANDS = {
     "read": cmd_read,
+    "agent": cmd_agent,
     "run": cmd_run,
+    "write-run": cmd_write_run,
+    "write-setup": cmd_write_setup,
+    "write-check": cmd_write_check,
     "merge-setup": cmd_merge_setup,
     "merge-check": cmd_merge_check,
     "cleanup": cmd_cleanup,
@@ -298,8 +435,21 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     read = commands.add_parser("read", help="status and containers; no card field is read")
     read.add_argument("--ids", action="store_true", help="show container identifiers (terminal)")
+    agent = commands.add_parser(
+        "agent",
+        help="what launchd starts (GLB-4.01): status and counts, written to a mode-0600 file",
+    )
+    agent.add_argument(
+        "--output", type=Path, required=True, help="the file the lines are appended to (mode 0600)"
+    )
+    agent.set_defaults(ids=False)
     for name, text in (
         ("run", "the automatic probes in the test container; removes what it makes"),
+        (
+            "write-run",
+            "the new writes on fictional cards: three updates, no name, out of a group",
+        ),
+        ("write-setup", "add a card to edit by hand and a card with no name, which stay"),
         ("merge-setup", "add two fictional cards to merge by hand in Contacts"),
         ("merge-check", "after the merge: does the marker survive, and how is it read"),
         (
@@ -309,6 +459,11 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         command = commands.add_parser(name, help=text)
         command.add_argument("--container", required=True, help="identifier from `read --ids`")
+    check = commands.add_parser(
+        "write-check", help="the three updates on the hand-edited card or the merged card"
+    )
+    check.add_argument("--container", required=True, help="identifier from `read --ids`")
+    check.add_argument("--card", choices=("hand", "merged"), required=True)
     for command in commands.choices.values():
         command.add_argument(
             "--timeout", type=float, default=60.0, help="seconds to wait for the permission prompt"
@@ -316,9 +471,43 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def open_private(path: Path) -> tuple[TextIO, int]:
+    """The file the agent appends to, mode 0600 from its first byte and made so if it existed
+    with wider rights, and the number of blocks an earlier start wrote to it."""
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.fchmod(descriptor, 0o600)
+        stream = os.fdopen(descriptor, "a+", encoding="utf-8")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    stream.seek(0)
+    return stream, sum(line.startswith("agent_run: ") for line in stream)
+
+
 def main(argv: Sequence[str], context: Context) -> int:
     args = build_parser().parse_args(argv)
-    report = Report(context.out)
+    if args.command != "agent":
+        return _run(args, context, Report(context.out))
+    try:
+        stream, earlier = open_private(args.output)
+    except OSError:
+        Report(context.out).line("agent_output", "unwritable")
+        return 1
+    with stream:
+        report = Report(stream)
+        report.line("agent_run", earlier + 1)
+        report.line("agent_minute", int(context.clock() // 60))
+        report.line("started_by", "launchd" if context.launchd_label == AGENT_LABEL else "other")
+        try:
+            status = _run(args, context, report)
+        finally:
+            report.line("agent_finished", True)
+    Report(context.out).line("agent_output", "written")
+    return status
+
+
+def _run(args: argparse.Namespace, context: Context, report: Report) -> int:
     report.line("session", context.session)
     report.line("macos_major", context.macos_major)
     try:

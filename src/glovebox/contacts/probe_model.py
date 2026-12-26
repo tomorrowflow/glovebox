@@ -14,6 +14,7 @@ the test container.
 
 import json
 import re
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -24,6 +25,8 @@ from glovebox.contacts.guard import ContainerRecord
 from glovebox.contacts.marker import MARKER_WORDS, is_marker_line, real_date
 
 PROBE_WORDS = "Glovebox probe"
+# The label of the hint, exactly (docs/prd/contacts-sync.md, "The hint").
+HINT_LABEL = "name chosen by sender (Glovebox hint)"
 
 _OWNER = re.compile(rf"{PROBE_WORDS} ([0-9a-f]{{8}})\Z")
 _GROUP = re.compile(rf"{PROBE_WORDS} ([0-9a-f]{{8}}) [0-9]+\Z")
@@ -57,13 +60,46 @@ class DateField:
 
 
 @dataclass(frozen=True)
+class RelationField:
+    """A related name of a card (`contactRelations`): a label and the name."""
+
+    label: str
+    name: str
+
+
+@dataclass(frozen=True)
 class CardRecord:
     identifier: str
     given: str
     family: str
     note: str | None = None
     dates: tuple[DateField, ...] = ()
-    organization: str = ""  # always fetched, like the name: it carries the probe's ownership
+    # Always fetched, like the name: they carry the probe's ownership. A card with no name has
+    # no organization either, so its proof is the department (`find_owned`).
+    organization: str = ""
+    department: str = ""
+
+
+@dataclass(frozen=True)
+class FieldCounts:
+    """How many of each field a card holds, never what is in them. `hints` is the part of
+    `relations` that carries the hint's label. The image is 1 if the card has a photo."""
+
+    phones: int = 0
+    emails: int = 0
+    dates: int = 0
+    relations: int = 0
+    hints: int = 0
+    postal_addresses: int = 0
+    images: int = 0
+
+    def minus(self, before: "FieldCounts") -> dict[str, int]:
+        """The fields that changed, each with its difference."""
+        return {
+            name: value - getattr(before, name)
+            for name, value in vars(self).items()
+            if value != getattr(before, name)
+        }
 
 
 @dataclass(frozen=True)
@@ -97,6 +133,8 @@ class AddCard:
     phone: str | None = None
     email: str | None = None
     organization: str | None = None
+    department: str | None = None
+    relations: tuple[RelationField, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -123,7 +161,61 @@ class DeleteCard:
     identifier: str
 
 
-Operation = AddCard | AddGroup | AddMember | DeleteGroup | DeleteCard
+@dataclass(frozen=True)
+class AppendPhone:
+    """Add one number to a card that exists. The backend fetches the phone numbers and nothing
+    else of the card, and removes and reorders none."""
+
+    identifier: str
+    number: str
+
+
+@dataclass(frozen=True)
+class AppendDate:
+    """Add one labeled date to a card that exists. It fetches the dates and nothing else."""
+
+    identifier: str
+    field: DateField
+
+
+@dataclass(frozen=True)
+class AddRelation:
+    """Add one related name to a card that exists. It fetches the related names and nothing
+    else."""
+
+    identifier: str
+    relation: RelationField
+
+
+@dataclass(frozen=True)
+class RemoveRelations:
+    """Remove the related names of a card that carry exactly this label, and no other. It
+    fetches the related names and nothing else."""
+
+    identifier: str
+    label: str
+
+
+@dataclass(frozen=True)
+class RemoveMember:
+    """Take one card out of one group. It changes no card and deletes nothing."""
+
+    card: str
+    group: str
+
+
+Operation = (
+    AddCard
+    | AddGroup
+    | AddMember
+    | DeleteGroup
+    | DeleteCard
+    | AppendPhone
+    | AppendDate
+    | AddRelation
+    | RemoveRelations
+    | RemoveMember
+)
 
 
 @dataclass(frozen=True)
@@ -155,6 +247,10 @@ class Backend(Protocol):
 
     def containers_of_card(self, identifier: str) -> Sequence[str]: ...
 
+    def field_counts(self, container: str, identifier: str) -> FieldCounts | None:
+        """The counts of one card's fields, or None if the container does not hold the card."""
+        ...
+
     def save(self, request: SaveRequest) -> SaveOutcome: ...
 
 
@@ -170,6 +266,8 @@ class Context:
     session: str  # "ssh" or "local"
     macos_major: int
     cast: Path
+    clock: Callable[[], float] = time.time
+    launchd_label: str | None = None  # `XPC_SERVICE_NAME`: the job's label when launchd started it
 
 
 class Report:

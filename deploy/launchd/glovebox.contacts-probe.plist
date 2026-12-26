@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The LaunchAgent of the Contacts probe (GLB-4.01), for the operator only. It asks one question:
+  can a job that launchd starts in frogger's GUI session read Contacts, and does it keep that
+  permission? It reads the containers and counts their cards by identifier, writes nothing to
+  Contacts, and appends fixed words, yes or no, and counts to @OUTPUT@ (mode 0600, made by the
+  command itself). Nothing goes to launchd's own log files, which it would create with wider rights.
+
+  Fill in the placeholders as docs/environments.md ("The LaunchAgent probe") says, then install it
+  as a LaunchAgent of the user frogger, in the GUI session:
+  ~/Library/LaunchAgents/glovebox.contacts-probe.plist, and
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/glovebox.contacts-probe.plist.
+
+  @REPO@  the checkout on the mini; the virtualenv is @REPO@/.venv (installed with the contacts extra)
+  @OUTPUT@  e.g. /Users/frogger/Library/Logs/glovebox/contacts-probe.log; the directory must exist
+
+  It is an agent and limited to the Aqua session, not a daemon: a daemon has no login session and
+  no address book. It starts at load and every 15 minutes (StartInterval 900), which is the
+  question "does the next start read without a dialog". Remove it when the probe is done:
+  launchctl bootout gui/$(id -u)/glovebox.contacts-probe.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>glovebox.contacts-probe</string>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@REPO@/.venv/bin/python</string>
+    <string>@REPO@/scripts/contacts_probe.py</string>
+    <string>agent</string>
+    <string>--output</string>
+    <string>@OUTPUT@</string>
+    <string>--timeout</string>
+    <string>300</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@REPO@</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>900</integer>
+</dict>
+</plist>

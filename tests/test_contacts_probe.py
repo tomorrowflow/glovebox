@@ -143,6 +143,7 @@ def test_read_prints_status_and_counts_per_container_and_no_card() -> None:
         "container_2_default": "no",
         "container_local_present": "yes",
         "container_default_count": "1",
+        "cards_total": "121",
     }
     assert backend.access_requests == 1
     assert_only_fixed_text(result)
@@ -897,6 +898,7 @@ def test_the_commands_load_the_book_seam_but_never_the_probe_or_the_framework() 
         "glovebox.contacts.probe_model",
         "glovebox.contacts.probe_commands",
         "glovebox.contacts.probe_framework",
+        "glovebox.contacts.probe_writes",
         "Contacts",
         "objc",
     }
