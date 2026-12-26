@@ -148,6 +148,7 @@ def sync(
             decision.changes,
             run,
             missing=decision.missing,
+            seen=plan.present,
             removed_lines=decision.counts.removed,
             read=(plan.containers, plan.cards_read) if decision.complete else None,
         )

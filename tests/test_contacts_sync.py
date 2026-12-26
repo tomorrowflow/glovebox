@@ -170,6 +170,67 @@ def test_a_number_that_is_back_between_two_reads_loses_nothing(scene: Scene) -> 
     assert "1 removed" in fourth.out and scene.world.labels() == {}
 
 
+def test_an_incomplete_read_that_sees_the_number_again_clears_its_first_miss(
+    scene: Scene,
+) -> None:
+    book, gone = removal_book(scene, 1)
+    others = [*cast(), *fillers(30)]
+    seen = person("Gone", "A", numbers=(gone[0],))
+    book.replace(*others)
+
+    scene.sync(book, now=at(0))  # a complete read misses it: recorded
+    book.replace(*others, seen, Card(problem="unreadable"))
+    incomplete = scene.sync(book, now=at(12))  # not the whole book, but the number is there
+    assert scene.rows("select * from contacts_missing") == []
+    book.replace(*others)
+    first_again = scene.sync(book, now=at(25))  # a new first miss, not a second one
+    kept = scene.world.labels()
+    second_again = scene.sync(book, now=at(36))
+
+    assert state_line(incomplete.out) == "incomplete_read"
+    assert "0 removed" in first_again.out and set(kept) == {gone[0]}
+    assert "1 removed" in second_again.out and scene.world.labels() == {}
+
+
+def test_an_incomplete_read_that_sees_the_number_clears_the_miss_of_the_ids_tied_to_it(
+    scene: Scene,
+) -> None:
+    scene.world.label(CARA, "Cara Placeholder", "contacts")
+    scene.world.label(CARA_LID, "Cara Placeholder", "contacts")
+    scene.world.tie(CARA_LID, CARA, "Cara Placeholder")
+    others = [*cast(), *fillers(30)]
+    book = FakeBook(*others)
+
+    scene.sync(book, now=at(0))
+    assert len(scene.rows("select * from contacts_missing")) == 2  # the number and its LID
+    book.replace(
+        *others, person("Cara", "Placeholder", numbers=(CARA,)), Card(problem="unreadable")
+    )
+    scene.sync(book, now=at(12))
+
+    assert scene.rows("select * from contacts_missing") == []
+
+
+def test_an_incomplete_read_that_does_not_see_the_number_neither_counts_nor_clears_a_miss(
+    scene: Scene,
+) -> None:
+    book, _ = removal_book(scene, 1)
+    others = [*cast(), *fillers(30)]
+    book.replace(*others)
+
+    scene.sync(book, now=at(0))
+    first_miss = scene.rows("select * from contacts_missing")
+    book.replace(*others, Card(problem="unreadable"))
+    incomplete = scene.sync(book, now=at(12))
+    after_incomplete = scene.rows("select * from contacts_missing")
+    book.replace(*others)
+    second = scene.sync(book, now=at(25))
+
+    assert state_line(incomplete.out) == "incomplete_read"
+    assert len(first_miss) == 1 and after_incomplete == first_miss
+    assert "1 removed" in second.out  # two complete reads, both missing it, 25 minutes apart
+
+
 def test_a_tie_the_removal_brings_with_it_is_removed_with_the_number(scene: Scene) -> None:
     scene.world.label(CARA, "Cara Placeholder", "contacts")
     scene.world.label(CARA_LID, "Cara Placeholder", "contacts")

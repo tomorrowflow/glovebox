@@ -97,6 +97,9 @@ class Plan:
     bad_names: tuple[str, ...]  # a card whose name is no valid label, for the terminal
     gate_only: int
     national: int
+    # The gate's labeled identities that a card this read could parse holds now, or that a tie
+    # joins to such a card: seen, whether or not the read was the whole book (GLB-4.02).
+    present: tuple[str, ...] = ()
 
     @property
     def bulk(self) -> tuple[Line, ...]:
@@ -305,6 +308,11 @@ def plan_reconciliation(
         bad_names=tuple(bad_names),
         gate_only=gate_only,
         national=national,
+        present=tuple(
+            identity
+            for identity in sorted(stored)
+            if owners.get(join_key(identity) or "") or tied_cards(identity)
+        ),
     )
 
 

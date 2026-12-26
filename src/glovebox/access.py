@@ -367,13 +367,15 @@ class Access:
         run: SyncRun,
         *,
         missing: Sequence[str] | None,
+        seen: Sequence[str],
         removed_lines: int,
         read: tuple[int, int] | None,
     ) -> None:
         """Write one run of the Contacts sync in one transaction, or nothing at all: every line of
         `changes` (checked against the label and the origin it expects, as in a reconciliation),
         the identities `missing` from the book (each keeps the minute it was first missed, the
-        others are forgotten; None for a read that was not complete, which says nothing),
+        others are forgotten; None for a read that was not complete, which cannot say what is
+        missing but still forgets the first miss of each identity it `seen` on a card now),
         the `removed_lines` applied, the containers and cards `read` by a complete run (the
         baseline only rises) and the record of the run. A line whose label is not as the run read
         it refuses the whole write with `LabelsChanged` and changes nothing."""
@@ -386,6 +388,8 @@ class Access:
                 _write_change(database, key, change)
             if missing is not None:
                 _remember_missing(database, key, missing, run.at)
+            else:
+                _forget_missing(database, key, seen)
             log_removals(database, run.at, removed_lines)
             if read is not None:
                 raise_baseline(database, run.at, *read)
@@ -778,6 +782,14 @@ def _as_planned(database: sqlite3.Connection, change: LabelChange) -> bool:
     if row is None or change.expected is None:
         return row is None and change.expected is None
     return row[0] == change.expected and change.expected_origin in (None, row[1])
+
+
+def _forget_missing(database: sqlite3.Connection, key: bytes, identities: Sequence[str]) -> None:
+    """Forget the first miss of each of `identities`: a read saw it on a card."""
+    for identity in identities:
+        database.execute(
+            "delete from contacts_missing where digest = ?", (contact_digest(key, identity),)
+        )
 
 
 def _remember_missing(
