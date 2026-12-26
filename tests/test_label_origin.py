@@ -189,7 +189,9 @@ def test_the_read_path_names_neither_origin_nor_ties() -> None:
     `contacts/reconcile.py`, GLB-3.04, which the gate never imports) is one of the writers, and
     so is the operator's `label suggest` (`suggest/command.py`, GLB-3.06: the counts of the
     reconciliation and the ties it writes), and `contacts duplicates`
-    (`contacts/duplicates_command.py`, GLB-3.08) reads the ties."""
+    (`contacts/duplicates_command.py`, GLB-3.08) reads the ties; so does the sync's gate to
+    Contacts (`contacts/outward.py` and `contacts/hardlinks.py`, GLB-4.04), a sidecar the gate
+    never imports."""
     names = re.compile(r"contact_labels\.origin|contact_ties|\breconciliation\b|\borigin\b.*label")
     operator_side = {
         "db.py",
@@ -199,6 +201,8 @@ def test_the_read_path_names_neither_origin_nor_ties() -> None:
         "reconcile.py",
         "command.py",
         "duplicates_command.py",
+        "outward.py",
+        "hardlinks.py",
     }
     found = {
         path.name: sorted(set(names.findall(text)))

@@ -130,7 +130,9 @@ def test_a_card_has_exactly_the_permitted_fields() -> None:
         "numbers",
         "emails",
         "marker",
+        "hint",  # GLB-4.04: a candidate card's one related name, None on every card of GLB-3.07
     }
+    assert new_card(BOB_WISH, TODAY, "date_field").hint is None
     assert {field.name for field in dataclasses.fields(Marker)} == {"note", "day"}
     assert {field.name for field in dataclasses.fields(AddCard)} == {"card", "group"}
 
