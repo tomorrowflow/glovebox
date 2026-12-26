@@ -22,3 +22,50 @@
 - [ ] The answers are entered in this file as a table: fixed words, yes or no, and counts, never a name, a number or an identifier.
 - [ ] No write to iCloud in this ticket.
 - [ ] **If the permission part fails, tickets 02 to 05 do not start** and the runtime is grilled again. If an update of a card with a note, or of a merged card, fails, ticket 03 does not start and the handover is grilled again.
+
+The runbook for both operator-run parts is `docs/environments.md`, "The LaunchAgent probe and the write probe (GLB-4.01)"; the permission flow is `docs/flows/contacts-permission.html`. What is built here is `probe_commands.py` (`agent`, `write-run`, `write-setup`, `write-check`), `probe_writes.py` and `deploy/launchd/glovebox.contacts-probe.plist`.
+
+## Answers (the operator's, entered here)
+
+Nothing is answered yet: every cell is `pending` until the operator has run the part on the mini. A cell holds a fixed word, yes or no, or a count, never a name, a number or an identifier. The words are those of the runbook (`docs/environments.md`) and the lines the probe prints.
+
+**The LaunchAgent part**
+
+| Question | Answer |
+|---|---|
+| A dialog for the agent: `python`, `terminal`, `other`, `none` | pending |
+| `status_before` of the first start | pending |
+| `status_after` of the first start | pending |
+| The next start, 15 minutes later, reads without a dialog | pending |
+| The grant holds after a logout and login | pending |
+| The grant holds after a reboot with automatic login and nobody at the screen | pending |
+| The grant holds with the screen locked | pending |
+| The grant holds after the virtualenv is rebuilt at another commit | pending |
+| The agent's `cards_total` equals Terminal's | pending |
+
+**The write part**, in the test container. `readback` is `change_only`, `no_change`, `other_fields_changed`, `wrong_change` or `card_missing`; the counts are the fetched field's before and after.
+
+| Card | Update | Saved | `readback` | Count before, after | Error number if it failed | Note, photo, postal address as they were (yes or no each) |
+|---|---|---|---|---|---|---|
+| fictional (`write-run`) | append a number | pending | pending | pending | pending | not applicable |
+| fictional (`write-run`) | add the marker's date | pending | pending | pending | pending | not applicable |
+| fictional (`write-run`) | write the hint and read it back | pending | pending | pending | pending | not applicable |
+| fictional (`write-run`) | remove the hint | pending | pending | pending | pending | not applicable |
+| hand-edited (`write-check --card hand`) | append a number | pending | pending | pending | pending | pending |
+| hand-edited | add the marker's date | pending | pending | pending | pending | pending |
+| hand-edited | write the hint and read it back | pending | pending | pending | pending | pending |
+| hand-edited | remove the hint | pending | pending | pending | pending | pending |
+| merged by hand (`write-check --card merged`) | append a number | pending | pending | pending | pending | not applicable |
+| merged by hand | add the marker's date | pending | pending | pending | pending | not applicable |
+| merged by hand | write the hint and read it back | pending | pending | pending | pending | not applicable |
+| merged by hand | remove the hint | pending | pending | pending | pending | not applicable |
+
+| Question | Answer |
+|---|---|
+| A card with no name is saved into a group (`nameless_save`) | pending |
+| Contacts shows it: `number`, `no_name`, `hidden`, `department`, `other` | pending |
+| The phone shows it: the same words | pending |
+| One card taken out of a group (`leave_save`), and the other card stays (`leave_other_card_stayed`) | pending |
+| `write_check` of the merged card, if it refused: `not_one_record`, `not_proven_ours` | pending |
+
+**The decision it feeds:** if any cell of the LaunchAgent table fails, tickets 02 to 05 do not start. If an update of the hand-edited or the merged card fails, ticket 03 does not start.

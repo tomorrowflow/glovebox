@@ -55,6 +55,7 @@ if __name__ == "__main__":
                 session="ssh" if os.environ.get("SSH_CONNECTION") else "local",
                 macos_major=macos_major(),
                 cast=CAST,
+                launchd_label=os.environ.get("XPC_SERVICE_NAME"),
             ),
         )
     )

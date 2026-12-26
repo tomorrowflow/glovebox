@@ -19,10 +19,15 @@ from typing import Any
 from glovebox.contacts.framework import CONTAINER_KINDS, STATUS_WORDS
 from glovebox.contacts.guard import ContainerRecord
 from glovebox.contacts.probe_model import (
+    HINT_LABEL,
+    HINT_NAME,
     AccessAnswer,
     AddCard,
     AddGroup,
     AddMember,
+    AddRelation,
+    AppendDate,
+    AppendPhone,
     BackendFailure,
     CardKeys,
     CardRecord,
@@ -30,8 +35,10 @@ from glovebox.contacts.probe_model import (
     DeleteCard,
     DeleteGroup,
     Failure,
+    FieldCounts,
     FrameworkUnavailable,
     GroupRecord,
+    RemoveMember,
     SaveOutcome,
     SaveRequest,
 )
@@ -140,6 +147,7 @@ class FrameworkBackend:
             self._c.CNContactGivenNameKey,
             self._c.CNContactFamilyNameKey,
             self._c.CNContactOrganizationNameKey,
+            self._c.CNContactDepartmentNameKey,
         ]
         if keys.note:
             fetched.append(self._c.CNContactNoteKey)
@@ -206,15 +214,87 @@ class FrameworkBackend:
                 existing = self._existing_group(request.container, operation.identifier)
                 framework_request.deleteGroup_(existing.mutableCopy())
             elif isinstance(operation, DeleteCard):
-                held = self._fetch(self._in_container(request.container), [], unified=False)
-                existing = [c for c in held if str(c.identifier()) == operation.identifier]
-                if not existing:
-                    raise BackendFailure(Failure("record_does_not_exist"))
-                framework_request.deleteContact_(existing[0].mutableCopy())
+                existing_card = self._existing_card(request.container, operation.identifier, [])
+                framework_request.deleteContact_(existing_card.mutableCopy())
+            elif isinstance(operation, RemoveMember):
+                member = self._existing_card(request.container, operation.card, [])
+                existing = self._existing_group(request.container, operation.group)
+                framework_request.removeMember_fromGroup_(member, existing)
+            else:
+                framework_request.updateContact_(self._updated(request.container, operation))
         ok, error = self._store.executeSaveRequest_error_(framework_request, None)
         return SaveOutcome(bool(ok), None if ok else _failure(error))
 
+    def field_counts(self, container: str, identifier: str) -> FieldCounts | None:
+        """How many of each field a card holds: the counts and nothing of the fields."""
+        c = self._c
+        keys = [
+            c.CNContactPhoneNumbersKey,
+            c.CNContactEmailAddressesKey,
+            c.CNContactDatesKey,
+            c.CNContactRelationsKey,
+            c.CNContactPostalAddressesKey,
+            c.CNContactImageDataAvailableKey,
+        ]
+        held = self._fetch(self._in_container(container), keys, unified=False)
+        matching = [card for card in held if str(card.identifier()) == identifier]
+        if not matching:
+            return None
+        card = matching[0]
+        relations = list(card.contactRelations())
+        hints = [r for r in relations if str(r.label() or "") == HINT_LABEL]
+        return FieldCounts(
+            phones=len(card.phoneNumbers()),
+            emails=len(card.emailAddresses()),
+            dates=len(card.dates()),
+            relations=len(relations),
+            hints=len(hints),
+            hints_named=sum(str(r.value().name() or "") == HINT_NAME for r in hints),
+            postal_addresses=len(card.postalAddresses()),
+            images=int(bool(card.imageDataAvailable())),
+        )
+
     # -- helpers
+
+    def _updated(self, container: str, operation: Any) -> Any:
+        """The mutable copy of a card that exists, fetched with the one key the operation changes
+        and nothing else (the documentation of `CNMutableContact`: only a fetched property may
+        be set), with that one property set."""
+        c = self._c
+        if isinstance(operation, AppendPhone):
+            key = c.CNContactPhoneNumbersKey
+        elif isinstance(operation, AppendDate):
+            key = c.CNContactDatesKey
+        else:
+            key = c.CNContactRelationsKey
+        existing = self._existing_card(container, operation.identifier, [key])
+        contact = existing.mutableCopy()
+        if isinstance(operation, AppendPhone):
+            number = c.CNPhoneNumber.phoneNumberWithStringValue_(operation.number)
+            added = c.CNLabeledValue.labeledValueWithLabel_value_(c.CNLabelHome, number)
+            contact.setPhoneNumbers_([*existing.phoneNumbers(), added])
+        elif isinstance(operation, AppendDate):
+            contact.setDates_([*existing.dates(), self._date(operation.field)])
+        elif isinstance(operation, AddRelation):
+            relation = c.CNContactRelation.contactRelationWithName_(operation.relation.name)
+            added = c.CNLabeledValue.labeledValueWithLabel_value_(
+                operation.relation.label, relation
+            )
+            contact.setContactRelations_([*existing.contactRelations(), added])
+        else:
+            kept = [
+                r for r in existing.contactRelations() if str(r.label() or "") != operation.label
+            ]
+            contact.setContactRelations_(kept)
+        return contact
+
+    def _existing_card(self, container: str, identifier: str, keys: Sequence[Any]) -> Any:
+        """A card of the container by identifier, fetched with the given keys: a card that the
+        container does not hold is a failure, never a lookup elsewhere."""
+        for card in self._fetch(self._in_container(container), keys, unified=False):
+            if str(card.identifier()) == identifier:
+                return card
+        raise BackendFailure(Failure("record_does_not_exist"))
 
     def _new_contact(self, card: AddCard) -> Any:
         contact = self._c.CNMutableContact.alloc().init()
@@ -222,6 +302,17 @@ class FrameworkBackend:
         contact.setFamilyName_(card.family)
         if card.organization is not None:
             contact.setOrganizationName_(card.organization)
+        if card.department is not None:
+            contact.setDepartmentName_(card.department)
+        if card.relations:
+            contact.setContactRelations_(
+                [
+                    self._c.CNLabeledValue.labeledValueWithLabel_value_(
+                        found.label, self._c.CNContactRelation.contactRelationWithName_(found.name)
+                    )
+                    for found in card.relations
+                ]
+            )
         if card.note is not None:
             contact.setNote_(card.note)
         if card.dates:
@@ -270,6 +361,7 @@ class FrameworkBackend:
             note=note,
             dates=dates,
             organization=str(contact.organizationName() or ""),
+            department=str(contact.departmentName() or ""),
         )
 
     def _in_container(self, identifier: str) -> Any:
