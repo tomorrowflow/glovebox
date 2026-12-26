@@ -759,12 +759,140 @@ def test_a_failed_group_is_counted_and_no_card_is_marked(tmp_path: Path) -> None
 
     result = scene.run(typed="y\ny\n")
 
-    assert result.status == 1 and result.err == f"glovebox: {Refusal.GROUP_WRITE.value}\n"
+    assert result.status == 1 and result.err == f"glovebox: {Refusal.GROUP_MEMBERS.value}\n"
     assert "created 0 groups\n1 group not made\n" in result.out
     assert scene.updater.saves == [] and scene.marked() == ["Gina Sample"]
     # The run after it offers the group again and the marks that were not made.
     again = scene.run(typed="y\ny\n")
     assert again.out.endswith("created 1 group\nmarked 1 of 1 card\n")
+
+
+def test_a_group_save_that_returns_normally_without_persisting_the_group_marks_no_card(
+    tmp_path: Path,
+) -> None:
+    scene = pair(tmp_path)
+
+    class Forgetful(FakeFramework):
+        def add_group(self, container: str, name: str, members: Any) -> None:
+            self.calls.append(f"add_group:{container}")  # answers, and keeps nothing
+
+    forgetful = Forgetful(scene.mine, scene.cloud)
+
+    result = scene.run(typed="y\ny\n", framework=forgetful)
+
+    assert result.status == 1 and result.err == f"glovebox: {Refusal.GROUP_MEMBERS.value}\n"
+    assert "created 0 groups\n1 group not made\n" in result.out
+    assert "\nmarked " not in result.out
+    assert forgetful.write_calls() == [f"add_group:{MINE}"]
+    assert scene.updater.joins == [] and scene.updater.saves == []
+    assert scene.groups() == {} and scene.marked() == ["Gina Sample"]
+    # The run after it, over a framework that keeps what it saves, makes the group and marks.
+    again = scene.run(typed="y\ny\n")
+    assert again.out.endswith("created 1 group\nmarked 1 of 1 card\n")
+
+
+@pytest.mark.parametrize("how", [SILENT, REFUSED, RAISES])
+def test_a_membership_that_answers_yes_or_no_and_persists_nothing_is_not_a_group(
+    tmp_path: Path, how: str
+) -> None:
+    scene = pair(tmp_path)
+    scene.updater.group_fails = {1: how, 2: how}
+
+    result = scene.run(typed="y\ny\n")
+
+    assert result.err == f"glovebox: {Refusal.GROUP_MEMBERS.value}\n"
+    assert "created 0 groups\n1 group not made\n" in result.out
+    assert "\nmarked " not in result.out
+    assert len(scene.updater.joins) == 2 and scene.updater.saves == []
+    assert scene.groups() == {"Glovebox: duplicates 1": []} and scene.marked() == ["Gina Sample"]
+    # The empty group stays, and is never made again under its name: the set's group is made
+    # under the next free number, and then the card is marked.
+    scene.updater.group_fails.clear()
+    again = scene.run(typed="y\ny\n")
+    assert again.out.endswith(
+        "created 1 group\nset 1 made as Glovebox: duplicates 2\nmarked 1 of 1 card\n"
+    )
+    assert sorted(scene.groups()) == ["Glovebox: duplicates 1", "Glovebox: duplicates 2"]
+
+
+def test_a_group_that_holds_only_some_of_its_cards_is_not_made_and_marks_nothing(
+    tmp_path: Path,
+) -> None:
+    scene = pair(tmp_path)
+    scene.updater.group_fails = {2: SILENT}
+
+    result = scene.run(typed="y\ny\n")
+
+    assert "created 0 groups\n1 group not made\n" in result.out and scene.updater.saves == []
+    assert scene.groups() == {"Glovebox: duplicates 1": [scene.mine.ids[0]]}
+    assert scene.marked() == ["Gina Sample"]
+
+
+def test_a_membership_that_did_its_work_and_answered_no_counts_because_the_read_back_decides(
+    tmp_path: Path,
+) -> None:
+    scene = pair(tmp_path)
+    scene.updater.group_fails = {1: LOST, 2: LOST}
+
+    result = scene.run(typed="y\ny\n")
+
+    assert result.status == 0 and result.out.endswith("created 1 group\nmarked 1 of 1 card\n")
+    assert scene.groups() == {"Glovebox: duplicates 1": sorted(scene.mine.ids[:2])}
+
+
+def test_a_group_that_cannot_be_read_back_is_not_claimed_and_marks_nothing(
+    tmp_path: Path,
+) -> None:
+    scene = pair(tmp_path)
+
+    class Unreadable(FakeFramework):
+        def group_members(self, group: str) -> frozenset[str]:
+            if len(scene.updater.joins) == 2:
+                self.fails = {"group_members"}
+            return super().group_members(group)
+
+    unreadable = Unreadable(scene.mine, scene.cloud)
+
+    result = scene.run(typed="y\ny\n", framework=unreadable)
+
+    assert result.err == f"glovebox: {Refusal.GROUP_MEMBERS.value}\n"
+    assert "created 0 groups\n1 group not made\n" in result.out and scene.updater.saves == []
+    assert ERROR_TEXT not in result.out + result.err and scene.marked() == ["Gina Sample"]
+
+
+def test_the_guard_of_a_test_container_is_checked_before_each_membership(tmp_path: Path) -> None:
+    scene = pair(tmp_path)
+
+    class Drifting(FakeUpdater):
+        def containers(self) -> Any:
+            listed = list(super().containers())
+            if self.joins:
+                return [replace(each, is_default=each.identifier == MINE) for each in listed]
+            return listed
+
+    drifting = Drifting([scene.mine, scene.cloud])
+
+    result = scene.run(typed="y\ny\n", updater=drifting)
+
+    assert result.err == f"glovebox: {Refusal.GROUP_MEMBERS.value}\n"
+    assert len(drifting.joins) == 1 and drifting.saves == []
+    assert drifting.calls == ["containers", "join:1", "containers"]
+
+
+def test_an_interrupt_during_the_memberships_leaves_the_group_and_marks_nothing(
+    tmp_path: Path,
+) -> None:
+    scene = pair(tmp_path)
+    scene.updater.group_fails = {2: INTERRUPTED_BEFORE}
+
+    with pytest.raises(KeyboardInterrupt):
+        scene.run(typed="y\ny\n")
+    scene.updater.group_fails.clear()
+    again = scene.run(typed="y\ny\n")
+
+    assert scene.updater.saves == [scene.updater.saves[0]] and len(scene.updater.saves) == 1
+    assert "set 1 made as Glovebox: duplicates 2" in again.out
+    assert again.out.endswith("marked 1 of 1 card\n")
 
 
 def test_the_same_label_on_cards_no_set_joins_is_counted_and_nothing_is_joined(

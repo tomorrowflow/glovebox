@@ -107,6 +107,11 @@ class Framework(Protocol):
         """Every group of one container, by identifier and name."""
         ...
 
+    def card_identifiers(self, container: str) -> frozenset[str]:
+        """The identifiers of the cards one container stores (GLB-4.03), and nothing else about
+        them: the proof, within the run, that a card is in the pinned container."""
+        ...
+
     def group_members(self, group: str) -> frozenset[str]:
         """The identifiers of the cards in one group (GLB-4.03), and nothing else about them. They
         are good within the run, for telling which cards a group holds; none is stored."""

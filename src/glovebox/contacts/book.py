@@ -79,7 +79,15 @@ class Refusal(Enum):
     MARKS_STOPPED = (
         "the marking stopped at a card that is gone, is no longer adopted or could not be marked "
         "or read back as marked: the cards before it stay marked, and a run again offers the "
-        "cards that are left"
+        "cards that are left; if Terminal may not control Contacts, allow it under System "
+        "Settings, Privacy & Security, Automation"
+    )
+    GROUP_MEMBERS = (
+        "a duplicates group could not be made, filled or read back with all its cards, so no card "
+        "was marked: what was done stays, a group that is incomplete is never removed or made "
+        "again under its name (`contacts duplicates --cleanup` removes it), and a run again makes "
+        "the set's group under the next free number; if Terminal may not control Contacts, allow "
+        "it under System Settings, Privacy & Security, Automation"
     )
     MARK_FORM = (
         "the handover adds the mark as a date field, and this config reads it as a note: "

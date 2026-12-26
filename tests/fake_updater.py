@@ -1,19 +1,23 @@
-"""A fake of the update that marks a card (GLB-4.03): the `CardUpdater` over the `FakeContainer`s of
-`tests/fake_framework.py`, so that what a save leaves in Contacts is what the next read shows.
+"""A fake of the updater that marks a card and adds it to a group (GLB-4.03): the `CardUpdater` over
+the `FakeContainer`s of `tests/fake_framework.py`, so that what a call leaves in Contacts is what
+the next read shows.
 
 It keeps the contract of `updater_api.py`: a card is looked up in the container it is given and
-refused if that container does not hold it or it carries the mark already, and the only thing a
-save changes is that one date. It records every save, so that a test can say what was asked (each
-save names the pinned container, no card of another container is ever saved, no card is saved
-twice), and it fails a chosen save the ways a framework can: refusing it, doing part of it and
-more, doing all of it and still answering no, raising, being interrupted, or answering yes and
-doing nothing. Nothing in it touches Contacts.
+refused if that container does not hold it, a group is refused unless that container holds it under
+a reserved name, and the only thing a call changes is that one date or one membership. It records
+every call, so that a test can say what was asked (each call names the pinned container, no card of
+another container is ever changed, no card is marked twice), and it fails a chosen call the ways a
+framework or an application can: refusing it, doing part of it and more, doing all of it and still
+answering no, raising, being interrupted, or answering yes and doing nothing. Marks fail by `fails`
+and `before_save`, memberships by `group_fails` and `before_join`, each counting its own calls from
+1. Nothing in it touches Contacts.
 """
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 
+from glovebox.contacts.framework_api import RESERVED_GROUP
 from glovebox.contacts.guard import ContainerRecord
 from glovebox.contacts.updater_api import Saved, UpdaterFailed
 from tests.fake_framework import FakeContainer
@@ -36,9 +40,13 @@ class FakeUpdater:
     fails: dict[int, str] = field(default_factory=dict)
     # Save number -> something that happens as that save begins: the world moving under a run.
     before_save: dict[int, Callable[[], None]] = field(default_factory=dict)
+    # The same for the memberships: join number -> how it fails, and what happens as it begins.
+    group_fails: dict[int, str] = field(default_factory=dict)
+    before_join: dict[int, Callable[[], None]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.saves: list[tuple[str, str, date]] = []
+        self.joins: list[tuple[str, str, str]] = []
         self.calls: list[str] = []
 
     def containers(self) -> Sequence[ContainerRecord]:
@@ -57,7 +65,7 @@ class FakeUpdater:
         if how == RAISES:
             raise UpdaterFailed
         held = [each for each in self.containers_held if container and each.identifier == container]
-        if not held or card not in held[0].ids or held[0].cards[held[0].ids.index(card)].marked:
+        if not held or card not in held[0].ids:
             raise UpdaterFailed
         if how in (REFUSED, SILENT):
             return Saved(ok=how == SILENT)
@@ -72,6 +80,34 @@ class FakeUpdater:
         if how == INTERRUPTED:
             raise KeyboardInterrupt
         return Saved(ok=how not in (PARTIAL, LOST))
+
+    def add_to_group(self, container: str, group: str, card: str) -> Saved:
+        self.joins.append((container, group, card))
+        number = len(self.joins)
+        self.calls.append(f"join:{number}")
+        if (move := self.before_join.get(number)) is not None:
+            move()
+        how = self.group_fails.get(number)
+        if how == INTERRUPTED_BEFORE:
+            raise KeyboardInterrupt
+        if how == RAISES:
+            raise UpdaterFailed
+        held = [each for each in self.containers_held if container and each.identifier == container]
+        named = [g for each in held for g in each.named if g.identifier == group]
+        if (
+            not held
+            or card not in held[0].ids
+            or not named
+            or not RESERVED_GROUP.fullmatch(named[0].name)
+        ):
+            raise UpdaterFailed
+        if how in (REFUSED, SILENT):
+            return Saved(ok=how == SILENT)
+        if card not in named[0].members:
+            named[0].members.append(card)
+        if how == INTERRUPTED:
+            raise KeyboardInterrupt
+        return Saved(ok=how != LOST)
 
     def saved_cards(self) -> list[str]:
         """The identifiers of the cards that a save was asked for, in order."""

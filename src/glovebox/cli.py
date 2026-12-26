@@ -23,12 +23,13 @@ from glovebox.contacts.check import check as check_contacts
 from glovebox.contacts.config import ContactsConfig, load_contacts_config
 from glovebox.contacts.duplicates_command import duplicates as contacts_duplicates
 from glovebox.contacts.group_book import GroupBook
+from glovebox.contacts.grouping import GroupMaker
 from glovebox.contacts.handover_command import handover as contacts_handover
 from glovebox.contacts.live import (
     FrameworkFactory,
+    contacts_app_updater,
     open_live_book,
     pyobjc_framework,
-    pyobjc_updater,
     pyobjc_writer,
 )
 from glovebox.contacts.lock import container_lock
@@ -764,7 +765,8 @@ def _contacts_handover(
     when = now or Settings.from_env(env).clock()()
     return contacts_handover(
         book,
-        CardMarker(config, book, updater or pyobjc_updater),
+        CardMarker(config, book, updater or contacts_app_updater),
+        GroupMaker(config, book, updater or contacts_app_updater),
         config.gate_db,
         region=config.default_region,
         day=when.astimezone(UTC).date(),

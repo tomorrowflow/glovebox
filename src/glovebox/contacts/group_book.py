@@ -178,7 +178,7 @@ class GroupBook:
         (the framework refused to delete a group in which the operator had merged cards, with a
         Core Data error); a group that still will not go is kept as it is. No two groups carry
         one name: a set keeps the number of its plan unless a kept group holds that name, and
-        is then made under the next free number (`_allocate`), so that a group that is stuck
+        is then made under the next free number (`allocate`), so that a group that is stuck
         does not keep the others from being made. A group whose name is not a reserved one is
         never removed."""
         framework = connect(self._factory, self._config.marker)
@@ -200,7 +200,7 @@ class GroupBook:
                 kept.append(group)
                 codes.update(_numbers(failure))
         renumbered: list[Renumbered] = []
-        for new, number in _allocate(create, {group.name for group in kept} | set(stay)):
+        for new, number in allocate(create, {group.name for group in kept} | set(stay)):
             try:
                 framework.add_group(pinned, duplicates_group_name(number), new.members)
             except FrameworkFailed as failed:
@@ -215,14 +215,14 @@ class GroupBook:
         )
 
 
-def _allocate(create: Sequence[NewGroup], held: set[str]) -> list[tuple[NewGroup, int]]:
+def allocate(create: Sequence[NewGroup], held: Collection[str]) -> list[tuple[NewGroup, int]]:
     """The number each group is made under, in the order of `create`. A set whose name is not
     one of `held` (the names of the groups that stay) keeps its number; each of the others takes
     the next number above its own that is not held, not another set's own and not given out
     before, so that no name is used twice. A number given to a group whose save then fails is
     not used again in the run."""
     made_under = {new.number: new.number for new in create if new.name not in held}
-    taken = held | {duplicates_group_name(number) for number in made_under}
+    taken = set(held) | {duplicates_group_name(number) for number in made_under}
     for new in create:
         if new.number in made_under:
             continue

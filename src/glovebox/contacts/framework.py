@@ -142,6 +142,15 @@ class PyObjCFramework:
             for group in self._groups(container)
         ]
 
+    def card_identifiers(self, container: str) -> frozenset[str]:
+        """The identifiers of the cards of one container: only the identifier is fetched."""
+        if not container:
+            raise FrameworkFailed
+        found = self._enumerate(
+            self._in_container(container), [], False, lambda contact: str(contact.identifier())
+        )
+        return frozenset(found)
+
     def group_members(self, group: str) -> frozenset[str]:
         """The identifiers of the cards in a group: only the identifier of a card is fetched."""
         members = self._enumerate(

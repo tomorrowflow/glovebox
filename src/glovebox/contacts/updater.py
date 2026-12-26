@@ -1,131 +1,125 @@
-"""The updater's backend: Apple's Contacts framework through PyObjC (GLB-4.03).
+"""The updater: Contacts through the Contacts application (GLB-4.03).
 
-Only the operator runs it, on the Mac mini, in Terminal, after the live reader has been granted
-access (`framework.py`): `.venv/bin/pip install -c constraints.txt -e ".[contacts]"` first. It is
-the only file that builds a save request that changes a card that exists, and it is imported
-lazily, in `PyObjCUpdater.__init__`, so that it loads where PyObjC is not installed, and nothing
-the gate loads reaches it (`live.pyobjc_updater` imports it only when a card is to be marked).
+Only the operator runs it, on the Mac mini, in Terminal, which must be allowed to control Contacts
+(System Settings, Privacy & Security, Automation: one dialog the first time). It implements the
+two operations of `updater_api.py`, add the marker and add a card to a reserved group, and it does
+so by running **one fixed script**, `contacts_app.applescript`, with `osascript`. The framework's
+save is not used, because it refuses every save of a card that carries a note (Core Data error
+134092: the note needs an entitlement that a Python process cannot have, even when only the dates
+change, and a group membership is such a save). Contacts as the operator runs it has no such limit.
 
-It holds no decision. It executes the one operation of `updater_api.py`, add the marker, and no
-other: it looks the card up in the container it is given (an empty identifier, which would mean the
-default container, is refused first), fetches the container's cards as stored, with the identifier
-and the labeled dates and no other key (never the note, and never a unified card), refuses a card
-that already has the mark, and saves a mutable copy whose dates are the
-ones the card had and one more. A property that was not fetched cannot be changed (Apple's
-documentation of `CNMutableContact`), so the name, the numbers, the addresses, the photo, the note,
-the postal addresses and every other field of the card are not in the object that is saved. It
-names no setter of a name, no call that deletes a card or a group and none that merges or links.
-What the framework did with the request is not taken from its answer: the caller reads the book
-back (`contacts/marking.py`).
+The write boundary is kept in this code, not in the trust of a script:
 
-It cannot run on the factory nodes (Linux). Its shape comes from Apple's documentation
-(`CNSaveRequest.update`), the PyObjC bridge's
-rules (a method's trailing `NSError **` is passed as `None` and comes back in the result tuple) and
-what the probe (GLB-3.01) used; `tests/test_contacts_updater.py` runs it over a fake of the
-framework's modules that refuses a property that was not fetched, and the real one is the operator's
-acceptance run.
+* the script is a file of the repository and nothing else is ever run: no text is built, and an
+  identifier is an argument, never part of the script, so no card or group is addressed by a name
+  or by anything but its identifier;
+* before each call the **framework** proves what the call names: the card is in the container the
+  caller names (an empty identifier, the framework's default container, is refused first), and a
+  group is a group of a reserved name `Glovebox: duplicates N` of that container, whoever made it
+  (`framework_api.RESERVED_GROUP`); the caller has already proved, by the plan's own rule, that the
+  card is an adopted one of the pinned container (`contacts/marking.py`);
+* the script adds the one date `added by Glovebox` or one membership, reads no field of a card (no
+  note, no name) and prints the word `ok` or nothing; this code reads that answer and its exit
+  status and nothing else of the process, so no text of the application or of an error is shown;
+* an application that takes longer than the script's limit (600 seconds: the first call loads the
+  whole book, which timed out at the default of two minutes on 1609 cards) or cannot be run at all
+  is a failure.
+
+What the application did is not taken from its answer: the caller reads the book back through the
+framework (`contacts/marking.py`, `contacts/grouping.py`). It cannot run on the factory nodes
+(Linux); `tests/test_contacts_updater.py` runs it over a fake runner of `osascript` and the fake
+framework, and the real one is the operator's acceptance run.
 """
 
-from collections.abc import Sequence
+import subprocess
+from collections.abc import Callable, Sequence
 from datetime import date
-from typing import Any
+from pathlib import Path
+from typing import Protocol
 
-from glovebox.contacts.framework import PyObjCFramework
-from glovebox.contacts.framework_api import FrameworkFailed, NotInstalled
+from glovebox.contacts.framework_api import RESERVED_GROUP, Framework, FrameworkFailed
 from glovebox.contacts.guard import ContainerRecord
-from glovebox.contacts.marker import DATE_FIELD, MARKER_WORDS, has_date_marker
 from glovebox.contacts.updater_api import Saved, UpdaterFailed
 
+SCRIPT = Path(__file__).with_name("contacts_app.applescript")
+OSASCRIPT = "/usr/bin/osascript"
+# A little over the script's own limit of 600 seconds, so that the script gives up first.
+RUN_SECONDS = 660
 
-class PyObjCUpdater:
-    def __init__(self) -> None:
-        try:
-            import Contacts
-            import Foundation
-        except ImportError as error:
-            raise NotInstalled from error
-        self._c = Contacts
-        self._ns = Foundation
-        self._store = Contacts.CNContactStore.alloc().init()
-        self._reader = PyObjCFramework(DATE_FIELD)
+
+class Answer(Protocol):
+    """What the updater reads of the process: its exit status and what it printed, nothing else."""
+
+    returncode: int
+    stdout: str
+
+
+type Runner = Callable[[Sequence[str]], Answer]
+
+
+def run_osascript(arguments: Sequence[str]) -> Answer:
+    """`osascript` with the arguments, which are the script's path and then its arguments. Its
+    error stream is captured and never read."""
+    return subprocess.run(  # noqa: S603 - the program and the script are fixed
+        [OSASCRIPT, *arguments],
+        capture_output=True,
+        text=True,
+        timeout=RUN_SECONDS,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+class ContactsAppUpdater:
+    def __init__(self, framework: Framework, runner: Runner = run_osascript) -> None:
+        self._framework = framework
+        self._runner = runner
 
     def containers(self) -> Sequence[ContainerRecord]:
         try:
-            return self._reader.containers()
+            return self._framework.containers()
         except FrameworkFailed:
             raise UpdaterFailed from None
 
     def add_marker(self, container: str, card: str, day: date) -> Saved:
-        try:
-            return self._add_marker(container, card, day)
-        except UpdaterFailed:
-            raise
-        except Exception:
-            # Only that it failed: the framework's message can quote what it was asked about, and
-            # the caller reads the card back to see what, if anything, was done.
-            raise UpdaterFailed from None
+        self._prove_card(container, card)
+        return self._call("mark", card, str(day.year), str(day.month), str(day.day))
 
-    def _add_marker(self, container: str, card: str, day: date) -> Saved:
-        # An empty container identifier would mean the default container.
-        if not container or not card:
-            raise UpdaterFailed
-        # Fetched as the probe of GLB-4.01 fetched the card it updated (which worked on a card
-        # with a note): the container's cards as stored, with the dates key, picked by identifier.
-        # Never a fetch of the card by its identifier alone.
-        in_container = self._c.CNContact.predicateForContactsInContainerWithIdentifier_(container)
-        found = [
-            contact
-            for contact in self._fetch(in_container, [self._c.CNContactDatesKey])
-            if str(contact.identifier()) == card
-        ]
-        if len(found) != 1:
-            raise UpdaterFailed
-        contact = found[0]
-        dates = list(contact.dates())
-        if any(
-            has_date_marker(
-                str(field.label() or ""),
-                int(field.value().year()),
-                int(field.value().month()),
-                int(field.value().day()),
-            )
-            for field in dates
-        ):
-            raise UpdaterFailed
-        mutable = contact.mutableCopy()
-        mutable.setDates_([*dates, self._marker(day)])
-        request = self._c.CNSaveRequest.alloc().init()
-        request.updateContact_(mutable)
-        ok, _ = self._store.executeSaveRequest_error_(request, None)
-        return Saved(bool(ok))
+    def add_to_group(self, container: str, group: str, card: str) -> Saved:
+        self._prove_card(container, card)
+        self._prove_group(container, group)
+        return self._call("member", card, group)
 
     # -- helpers
 
-    def _marker(self, day: date) -> Any:
-        """The labeled date `added by Glovebox`: the words and the date of the run."""
-        components = self._ns.NSDateComponents.alloc().init()
-        components.setYear_(day.year)
-        components.setMonth_(day.month)
-        components.setDay_(day.day)
-        return self._c.CNLabeledValue.labeledValueWithLabel_value_(MARKER_WORDS, components)
-
-    def _fetch(self, predicate: Any, keys: Sequence[Any]) -> list[Any]:
-        """The stored cards (never unified with another container's) that match `predicate`,
-        fetched with the identifier and `keys`. An enumeration that stops with an error is a
-        failure and what it had read is dropped."""
-        request = self._c.CNContactFetchRequest.alloc().initWithKeysToFetch_(
-            [self._c.CNContactIdentifierKey, *keys]
-        )
-        request.setPredicate_(predicate)
-        request.setUnifyResults_(False)
-        found: list[Any] = []
-
-        def collect(contact: Any, stop: Any) -> None:
-            found.append(contact)
-
-        ok, _ = self._store.enumerateContactsWithFetchRequest_error_usingBlock_(
-            request, None, collect
-        )
-        if not ok:
+    def _prove_card(self, container: str, card: str) -> None:
+        """The framework says the container holds the card, or `UpdaterFailed`."""
+        # An empty container identifier would mean the default container.
+        if not container or not card:
             raise UpdaterFailed
-        return found
+        try:
+            held = self._framework.card_identifiers(container)
+        except FrameworkFailed:
+            raise UpdaterFailed from None
+        if card not in held:
+            raise UpdaterFailed
+
+    def _prove_group(self, container: str, group: str) -> None:
+        """The framework says the group is one of the container's and its name is a reserved one."""
+        try:
+            listed = self._framework.groups(container)
+        except FrameworkFailed:
+            raise UpdaterFailed from None
+        if not any(
+            each.identifier == group and RESERVED_GROUP.fullmatch(each.name) for each in listed
+        ):
+            raise UpdaterFailed
+
+    def _call(self, *arguments: str) -> Saved:
+        """The script with its arguments: yes when it exited 0 and printed `ok`. A process that
+        cannot be run or does not finish is a failure with none of its text."""
+        try:
+            answer = self._runner([str(SCRIPT), *arguments])
+        except (OSError, subprocess.SubprocessError):
+            raise UpdaterFailed from None
+        return Saved(answer.returncode == 0 and answer.stdout.strip() == "ok")

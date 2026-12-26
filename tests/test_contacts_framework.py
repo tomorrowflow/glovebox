@@ -4,9 +4,9 @@ around it.
 The adapter cannot run on the factory nodes, so two kinds of test stand for it. Structural ones
 read what the code can do: the interface of the reader has no call that changes or deletes a card
 and saves nothing but a reserved group and its removal, the adapter's source names no card-changing
-call and no key beyond the ones the spec allows, the framework is imported by the four backends
-only (the reader's, the probe's, the writer's of GLB-3.07 and the updater's of GLB-4.03), and no
-module the gate loads reaches it. And a fake of the
+call and no key beyond the ones the spec allows, the framework is imported by the three backends
+only (the reader's, the probe's and the writer's of GLB-3.07), and no module the gate loads
+reaches it. And a fake of the
 framework's own module (`Contacts`, built from Apple's documentation: a contact refuses a property
 that was not fetched, an enumeration reports its error in the result tuple) runs the adapter's
 code: what it fetches, how it unifies, what it turns a contact into and how it fails. The real
@@ -80,7 +80,7 @@ def public_methods(cls: type) -> set[str]:
     return {name for name, _ in inspect.getmembers(cls, inspect.isfunction) if name[0] != "_"}
 
 
-def test_the_interface_is_eight_reads_and_three_group_writes_and_no_card_update_or_delete() -> None:
+def test_the_interface_is_nine_reads_and_three_group_writes_and_no_card_update_or_delete() -> None:
     methods = public_methods(Framework)
 
     assert (
@@ -93,6 +93,7 @@ def test_the_interface_is_eight_reads_and_three_group_writes_and_no_card_update_
             "container_cards",
             "stored_cards",
             "groups",
+            "card_identifiers",
             "group_members",
         }
         | WRITES
@@ -146,16 +147,16 @@ def test_the_adapter_fetches_only_the_keys_the_spec_allows() -> None:
         assert never not in named
 
 
-def test_the_framework_is_imported_by_the_four_backends_only() -> None:
+def test_the_framework_is_imported_by_the_three_backends_only() -> None:
     importers = {
         path.name
         for path in SRC.rglob("*.py")
         if re.search(r"^\s*(import|from) (Contacts|objc|Foundation)\b", path.read_text(), re.M)
     }
 
-    # The reader, the probe's, the writer of new cards (GLB-3.07) and the updater that marks a
-    # card (GLB-4.03): four files, each its own.
-    assert importers == {"framework.py", "probe_framework.py", "writer.py", "updater.py"}
+    # The reader, the probe's and the writer of new cards (GLB-3.07): three files, each its own.
+    # The updater of GLB-4.03 imports none: it runs a script of the Contacts application.
+    assert importers == {"framework.py", "probe_framework.py", "writer.py"}
 
 
 def test_the_adapter_loads_without_pyobjc_and_the_gate_never_reaches_it() -> None:
@@ -735,6 +736,21 @@ def test_groups_are_listed_by_identifier_and_name(store: type[Store]) -> None:
         ("g1", "Family"),
         ("g2", "Glovebox: duplicates 1"),
     ]
+
+
+def test_the_cards_of_a_container_are_identifiers_fetched_as_stored_by_the_identifier_key_alone(
+    store: type[Store],
+) -> None:
+    store.contacts = [bob("cloud", identifier="a"), bob("mine", identifier="b")]
+
+    found = PyObjCFramework("date_field").card_identifiers("mine")
+
+    assert found == frozenset({"b"})
+    [request] = store.requests
+    assert request.predicate == ("container", "mine") and request.keys == ["identifier"]
+    assert request.unify is False and store.saved == []
+    with pytest.raises(FrameworkFailed):
+        PyObjCFramework("date_field").card_identifiers("")
 
 
 def test_the_members_of_a_group_are_identifiers_fetched_by_the_identifier_key_alone(

@@ -163,6 +163,18 @@ class FakeFramework:
             for group in each.named
         ]
 
+    def card_identifiers(self, container: str) -> frozenset[str]:
+        self.calls.append(f"card_identifiers:{container}")
+        self._fail("card_identifiers")
+        if not container:
+            raise FrameworkFailed(ERROR_TEXT)
+        return frozenset(
+            identifier
+            for each in self._containers
+            if each.identifier == container
+            for identifier in each.ids
+        )
+
     def group_members(self, group: str) -> frozenset[str]:
         self.calls.append(f"group_members:{group}")
         self._fail("group_members")

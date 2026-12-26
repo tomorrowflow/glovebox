@@ -1,18 +1,16 @@
-"""The handover over the real PyObjC adapters (the reader, its group writes and the updater) and a
-fake of the framework's modules, on a container whose cards carry a note, a photo and a postal
-address (GLB-4.03, the operator's run of 2026-12-26: every save of a card with a note was refused
-with Core Data error 134092, `marked 0 of 2 cards`).
+"""The handover over the real PyObjC reader and group writer, a fake of the framework's module and a
+fake of the Contacts application, on a container whose cards carry a note, a photo and a postal
+address (GLB-4.03, the operator's runs of 2026-12-26: every save of a card with a note through the
+framework was refused with Core Data error 134092, a group membership included).
 
-What the run must not do is ask for the note: no fetch of the whole handover (the plan's two reads,
-the groups' members, the read before and after each save, the updater's fetch) names the note key,
-none fetches a unified card, and no object that is saved was fetched with the note, so that a save
-cannot carry it. The fake refuses, as the entitlement does, a save of an object that was fetched
-with the note, so a run that asked for it would end in `134092` here too; and it keeps every field
-of a stored card that the saved object lacks, so that the note, the photo and the postal address are
-shown unchanged. The real framework is the operator's run.
+What the handover must do with such a card: never ask the framework for its note (no fetch of the
+whole run names the note key, none is unified), never ask the framework to save it (the only save
+request the framework gets is the one that makes an empty group: none updates a card or adds a
+member, which the fake would refuse as the mini did), and mark it and add it to a group through the
+application, by arguments, leaving its note, photo and postal address as they were. The real
+framework and application are the operator's run.
 """
 
-import io
 import json
 import sys
 import types
@@ -23,19 +21,10 @@ from typing import Any
 import pytest
 
 from glovebox.contacts.framework import PyObjCFramework
-from glovebox.contacts.updater import PyObjCUpdater
+from glovebox.contacts.marker import DATE_FIELD
+from glovebox.contacts.updater import SCRIPT, ContactsAppUpdater
+from tests.fake_osascript import FakeAnswer
 from tests.reconcile_world import Result, Terminal, World, make_world
-from tests.test_contacts_updater import (
-    Contact,
-    Container,
-    Day,
-    Labeled,
-    Request,
-    Saving,
-    Store,
-    Stored,
-    fake_contacts,
-)
 
 NOTE_KEY = "note"
 REFUSED_CODE = 134092
@@ -43,6 +32,42 @@ NOTE_TEXT = "SENTINEL-NOTE the operator's own words"
 PHOTO = b"SENTINEL-PHOTO"
 POSTAL = ["SENTINEL-POSTAL-ADDRESS"]
 FIRST, SECOND, THIRD, SHARED = "+4915550101", "+4915550102", "+4915550103", "+4915550104"
+KEYS = {
+    "Identifier": "identifier",
+    "GivenName": "givenName",
+    "FamilyName": "familyName",
+    "OrganizationName": "organizationName",
+    "Nickname": "nickname",
+    "PhoneNumbers": "phoneNumbers",
+    "EmailAddresses": "emailAddresses",
+    "Dates": "dates",
+    "Note": NOTE_KEY,
+}
+
+
+class Day:
+    def __init__(self, year: int, month: int, day: int) -> None:
+        self._parts = (year, month, day)
+
+    def year(self) -> int:
+        return self._parts[0]
+
+    def month(self) -> int:
+        return self._parts[1]
+
+    def day(self) -> int:
+        return self._parts[2]
+
+
+class Labeled:
+    def __init__(self, label: str, value: Any) -> None:
+        self._label, self._value = label, value
+
+    def label(self) -> str:
+        return self._label
+
+    def value(self) -> Any:
+        return self._value
 
 
 class Number:
@@ -59,6 +84,58 @@ class NSError:
 
     def code(self) -> int:
         return self._code
+
+
+class Stored:
+    """One card as the store holds it, with every field it has."""
+
+    def __init__(self, container: str, identifier: str, **fields: Any) -> None:
+        self.container, self.identifier = container, identifier
+        self.fields: dict[str, Any] = fields
+
+
+class Contact:
+    """What a fetch hands out. It refuses a property whose key was not fetched, as `CNContact` does,
+    and one fetched with the note is a card the framework would refuse to save."""
+
+    def __init__(self, stored: Stored, keys: set[str]) -> None:
+        self.stored, self.keys = stored, keys
+
+    def identifier(self) -> str:
+        return self.stored.identifier
+
+    def __getattr__(self, name: str) -> Callable[[], Any]:
+        if name in ("stored", "keys"):
+            raise AttributeError(name)
+        return lambda: self._read(name)
+
+    def _read(self, key: str) -> Any:
+        if key not in self.keys:
+            raise RuntimeError(f"CNPropertyNotFetchedException {key}")
+        return self.stored.fields.get(key, [])
+
+
+class Request:
+    def __init__(self, keys: list[str]) -> None:
+        self.keys = keys
+        self.predicate: Any = None
+        self.unify: bool | None = None
+
+    def setPredicate_(self, predicate: Any) -> None:  # noqa: N802
+        self.predicate = predicate
+
+    def setUnifyResults_(self, unify: bool) -> None:  # noqa: N802
+        self.unify = unify
+
+
+class RequestClass:
+    @staticmethod
+    def alloc() -> "RequestClass":
+        return RequestClass()
+
+    @staticmethod
+    def initWithKeysToFetch_(keys: list[str]) -> Request:  # noqa: N802
+        return Request(list(keys))
 
 
 class Group:
@@ -83,115 +160,143 @@ class Group:
         self._name = name
 
 
-class GroupSaving(Saving):
-    """A save request that can add a group and members as well as update a card."""
+class Saving:
+    """A save request. What it carries of a card is recorded: the framework must carry none."""
 
     def __init__(self) -> None:
-        super().__init__()
         self.groups: list[tuple[Group, str]] = []
-        self.members: list[tuple[Contact, Group]] = []
+        self.carried: list[Contact] = []
 
     @staticmethod
-    def alloc() -> "GroupSaving":
-        return GroupSaving()
+    def alloc() -> "Saving":
+        return Saving()
 
-    def init(self) -> "GroupSaving":
+    def init(self) -> "Saving":
         return self
 
     def addGroup_toContainerWithIdentifier_(self, group: Group, container: str) -> None:  # noqa: N802
         self.groups.append((group, container))
 
     def addMember_toGroup_(self, contact: Contact, group: Group) -> None:  # noqa: N802
-        self.members.append((contact, group))
+        self.carried.append(contact)
+
+    def updateContact_(self, contact: Contact) -> None:  # noqa: N802
+        self.carried.append(contact)
 
 
-class GroupStore(Store):
-    """The store of the fake, with groups, a permission and the refusal of a note."""
+class Container:
+    def __init__(self, identifier: str, kind: int) -> None:
+        self._identifier, self._kind = identifier, kind
 
+    def identifier(self) -> str:
+        return self._identifier
+
+    def type(self) -> int:
+        return self._kind
+
+
+class Store:
+    cards: list[Stored] = []
+    containers: list[Container] = []
     named: dict[str, list[Group]] = {}
+    requests: list[Request] = []
+    saved: list[Saving] = []
 
     @staticmethod
-    def alloc() -> "GroupStore":
-        return GroupStore()
+    def alloc() -> "Store":
+        return Store()
 
-    def init(self) -> "GroupStore":
+    def init(self) -> "Store":
         return self
 
     @classmethod
     def authorizationStatusForEntityType_(cls, entity: int) -> int:  # noqa: N802
         return 3
 
+    def defaultContainerIdentifier(self) -> str:  # noqa: N802
+        return "cloud"
+
+    def containersMatchingPredicate_error_(  # noqa: N802
+        self, predicate: Any, error: Any
+    ) -> tuple[list[Container], Any]:
+        return Store.containers, None
+
     def groupsMatchingPredicate_error_(  # noqa: N802
         self, predicate: Any, error: Any
     ) -> tuple[list[Group], Any]:
-        return list(GroupStore.named.get(predicate[1], [])), None
+        return list(Store.named.get(predicate[1], [])), None
 
     def enumerateContactsWithFetchRequest_error_usingBlock_(  # noqa: N802
         self, request: Request, error: Any, block: Callable[[Contact, Any], None]
     ) -> tuple[bool, Any]:
-        if request.predicate[0] == "identifiers":
-            # The hypothesis about the operator's run: a card fetched by its identifier alone
-            # comes back unified, carrying the note whatever keys were asked for, and a save of it
-            # is refused. A run that fetched so would end in 134092 here as it did on the mini.
-            def unified(contact: Contact, stop: Any) -> None:
-                if "note" in contact._stored.fields:
-                    contact._keys.add(NOTE_KEY)
-                block(contact, stop)
-
-            return super().enumerateContactsWithFetchRequest_error_usingBlock_(
-                request, error, unified
-            )
-        if request.predicate[0] != "group":
-            return super().enumerateContactsWithFetchRequest_error_usingBlock_(
-                request, error, block
-            )
         Store.requests.append(request)
-        held = {m for groups in GroupStore.named.values() for g in groups for m in g.members}
-        wanted = {
-            m
-            for groups in GroupStore.named.values()
-            for g in groups
-            if g.identifier() == request.predicate[1]
-            for m in g.members
-        }
-        for stored in Store.cards:
-            if stored.identifier in wanted & held:
-                block(Contact(stored, set(request.keys)), None)
+        kind, wanted = request.predicate
+        if kind == "group":
+            held = {m for groups in Store.named.values() for g in groups for m in g.members}
+            members = {
+                m
+                for groups in Store.named.values()
+                for g in groups
+                if g.identifier() == wanted
+                for m in g.members
+            }
+            matching = [s for s in Store.cards if s.identifier in members & held]
+        else:
+            matching = [s for s in Store.cards if s.container == wanted]
+        for stored in matching:
+            block(Contact(stored, set(request.keys)), None)
         return True, None
 
     def executeSaveRequest_error_(self, request: Saving, error: Any) -> tuple[bool, Any]:  # noqa: N802
-        assert isinstance(request, GroupSaving)
         Store.saved.append(request)
-        carried = [*request.updates, *(contact for contact, _ in request.members)]
-        if any(NOTE_KEY in contact._keys for contact in carried):
-            # What the framework does with a card whose note it was asked for and may not write.
+        if request.carried:
+            # What the framework answered on the mini to a save of a card that carries a note.
             return False, NSError(REFUSED_CODE)
-        for contact in request.updates:
-            stored = next(s for s in Store.cards if s.identifier == contact.identifier())
-            stored.fields.update(contact.pending)
         for group, container in request.groups:
             group._identifier = f"group-{len(Store.saved)}-{group.name()}"
-            GroupStore.named.setdefault(container, []).append(group)
-        for contact, group in request.members:
-            group.members.append(contact.identifier())
+            Store.named.setdefault(container, []).append(group)
         return True, None
 
 
-def note_contacts() -> types.ModuleType:
-    module = fake_contacts()
+def contacts_module() -> types.ModuleType:
+    module = types.ModuleType("Contacts")
     module.CNEntityTypeContacts = 0  # type: ignore[attr-defined]
-    for key in ("givenName", "familyName", "organizationName", "nickname", "phoneNumbers"):
-        setattr(module, f"CNContact{key[0].upper()}{key[1:]}Key", key)
-    module.CNContactEmailAddressesKey = "emailAddresses"  # type: ignore[attr-defined]
-    module.CNContactNoteKey = NOTE_KEY  # type: ignore[attr-defined]
-    module.CNContactStore = GroupStore  # type: ignore[attr-defined]
-    module.CNSaveRequest = GroupSaving  # type: ignore[attr-defined]
+    for name, value in KEYS.items():
+        setattr(module, f"CNContact{name}Key", value)
+    module.CNContactStore = Store  # type: ignore[attr-defined]
+    module.CNContactFetchRequest = RequestClass  # type: ignore[attr-defined]
+    module.CNSaveRequest = Saving  # type: ignore[attr-defined]
     module.CNMutableGroup = Group  # type: ignore[attr-defined]
-    module.CNContact.predicateForContactsInGroupWithIdentifier_ = lambda identifier: (
-        "group",
-        identifier,
+    module.CNContact = types.SimpleNamespace(  # type: ignore[attr-defined]
+        predicateForContactsInContainerWithIdentifier_=lambda i: ("container", i),
+        predicateForContactsInGroupWithIdentifier_=lambda i: ("group", i),
+    )
+    module.CNGroup = types.SimpleNamespace(  # type: ignore[attr-defined]
+        predicateForGroupsInContainerWithIdentifier_=lambda i: ("groups", i)
     )
     return module
+
+
+class Application:
+    """The Contacts application as the script drives it: a card and a group by identifier, the one
+    date `added by Glovebox` or one membership. It records every argument list it was given."""
+
+    def __init__(self) -> None:
+        self.runs: list[list[str]] = []
+
+    def __call__(self, arguments: Any) -> FakeAnswer:
+        self.runs.append(list(arguments))
+        _, operation, card, *rest = arguments
+        if operation == "mark":
+            year, month, day = (int(each) for each in rest)
+            stored = next(s for s in Store.cards if s.identifier == card)
+            stored.fields["dates"].append(Labeled("added by Glovebox", Day(year, month, day)))
+        else:
+            for groups in Store.named.values():
+                for group in groups:
+                    if group.identifier() == rest[0]:
+                        group.members.append(card)
+        return FakeAnswer(0, "ok\n")
 
 
 def card(container: str, identifier: str, given: str, number: str, **more: Any) -> Stored:
@@ -222,12 +327,8 @@ def with_note(container: str, identifier: str, given: str, number: str) -> Store
 
 class Scene:
     def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, test: bool) -> None:
-        foundation = types.ModuleType("Foundation")
-        foundation.NSDateComponents = Day  # type: ignore[attr-defined]
-        monkeypatch.setitem(sys.modules, "Contacts", note_contacts())
-        monkeypatch.setitem(sys.modules, "Foundation", foundation)
-        Store.answer, Store.fails, Store.requests, Store.saved = True, set(), [], []
-        GroupStore.named = {}
+        monkeypatch.setitem(sys.modules, "Contacts", contacts_module())
+        Store.requests, Store.saved, Store.named = [], [], {}
         Store.containers = [Container("cloud", 3), Container("mine", 1)]
         marked = Labeled("added by Glovebox", Day(2026, 12, 1))
         Store.cards = [
@@ -245,6 +346,7 @@ class Scene:
             (SHARED, "Dee Sample"),
         ):
             self.world.label(number, label)
+        self.application = Application()
         self.config = tmp_path / "sidecar.json"
         document = {
             "gate_db": str(self.world.db),
@@ -259,7 +361,7 @@ class Scene:
             stdin=Terminal(typed),
             out=Terminal(),
             framework=PyObjCFramework,
-            updater=PyObjCUpdater,
+            updater=lambda: ContactsAppUpdater(PyObjCFramework(DATE_FIELD), self.application),
         )
 
     def fields(self, identifier: str) -> dict[str, Any]:
@@ -290,8 +392,28 @@ def test_the_whole_run_over_cards_with_a_note_marks_and_groups_and_changes_nothi
         assert after["note"] == NOTE_TEXT and after["imageData"] == PHOTO
         assert after["postalAddresses"] == POSTAL
     assert scene.fields("c") == before["c"] and scene.fields("d2") == before["d2"]
-    [group] = GroupStore.named["mine"]
+    [group] = Store.named["mine"]
     assert group.name() == "Glovebox: duplicates 1" and sorted(group.members) == ["d1", "d2"]
+
+
+def test_the_application_gets_only_the_script_and_arguments_and_never_a_note(scene: Scene) -> None:
+    scene.run("y\ny\n")
+
+    assert scene.application.runs
+    for run in scene.application.runs:
+        assert run[0] == str(SCRIPT) and run[1] in ("mark", "member")
+        assert NOTE_TEXT not in " ".join(run) and "-e" not in run[:2]
+    marks = [run for run in scene.application.runs if run[1] == "mark"]
+    members = [run for run in scene.application.runs if run[1] == "member"]
+    assert [run[2] for run in marks] == ["a", "b"] and [run[2] for run in members] == ["d1", "d2"]
+
+
+def test_the_framework_is_never_asked_to_save_a_card_or_a_membership(scene: Scene) -> None:
+    scene.run("y\ny\n")
+
+    # Its one save is the empty group: the fake would answer 134092 to anything that carried a card.
+    assert len(Store.saved) == 1 and Store.saved[0].carried == []
+    assert [group.name() for group, _ in Store.saved[0].groups] == ["Glovebox: duplicates 1"]
 
 
 def test_no_fetch_of_the_run_asks_for_the_note_or_for_a_unified_card(scene: Scene) -> None:
@@ -300,8 +422,6 @@ def test_no_fetch_of_the_run_asks_for_the_note_or_for_a_unified_card(scene: Scen
     assert Store.requests
     assert [r.keys for r in Store.requests if NOTE_KEY in r.keys] == []
     assert [r.keys for r in Store.requests if r.unify is not False] == []
-    # Every fetch is of a container or of a group, as the probe's were: never a card by its
-    # identifier alone (the updater's first fetch of the operator's run of GLB-4.03).
     assert {r.predicate[0] for r in Store.requests} <= {"container", "group"}
     # What is fetched is the reader's keys, the dates and the identifier, and nothing beyond them.
     allowed = {"identifier", "givenName", "familyName", "organizationName", "nickname"}
@@ -309,71 +429,29 @@ def test_no_fetch_of_the_run_asks_for_the_note_or_for_a_unified_card(scene: Scen
     assert {key for r in Store.requests for key in r.keys} <= allowed
 
 
-def test_no_object_that_is_saved_was_fetched_with_the_note_and_each_card_save_sets_only_dates(
-    scene: Scene,
-) -> None:
-    scene.run("y\ny\n")
-
-    requests = [request for request in Store.saved if isinstance(request, GroupSaving)]
-    saved = [contact for request in requests for contact in request.updates]
-    members = [contact for request in requests for contact, _ in request.members]
-    assert len(saved) == 2 and len(members) == 2
-    for contact in [*saved, *members]:
-        assert NOTE_KEY not in contact._keys
-    assert all(set(contact.pending) == {"dates"} for contact in saved)
-    assert all(contact._keys <= {"identifier", "dates"} for contact in saved)
-    assert all(contact._keys == {"identifier"} for contact in members)
-
-
-def test_the_fake_refuses_a_save_of_an_object_fetched_with_the_note(scene: Scene) -> None:
-    # The check above is not empty: a save that carried the note is refused as the mini refused it.
-    request = GroupSaving()
-    request.updateContact_(Contact(Store.cards[0], {"identifier", "dates", NOTE_KEY}))
-
-    ok, error = GroupStore().executeSaveRequest_error_(request, None)
-
-    assert not ok and error.code() == REFUSED_CODE
-    assert [d.label() for d in scene.fields("a")["dates"]] == ["anniversary"]
-
-
-def test_a_card_fetched_by_its_identifier_alone_is_refused_as_the_mini_refused_it(
-    scene: Scene,
-) -> None:
-    # What the updater did in the run that failed: the fake carries the note into such a fetch, so
-    # that the by-identifier path cannot come back unnoticed.
-    contacts = sys.modules["Contacts"]
-    fetch = contacts.CNContactFetchRequest.alloc().initWithKeysToFetch_(["identifier", "dates"])
-    fetch.setPredicate_(contacts.CNContact.predicateForContactsWithIdentifiers_(["a"]))
-    fetch.setUnifyResults_(False)
-    found: list[Contact] = []
-    GroupStore().enumerateContactsWithFetchRequest_error_usingBlock_(
-        fetch, None, lambda contact, stop: found.append(contact)
-    )
-    request = GroupSaving()
-    request.updateContact_(found[0].mutableCopy())
-
-    ok, error = GroupStore().executeSaveRequest_error_(request, None)
-
-    assert not ok and error.code() == REFUSED_CODE
-
-
-def test_a_second_run_over_the_same_cards_fetches_no_note_either(scene: Scene) -> None:
+def test_a_second_run_over_the_same_cards_fetches_no_note_and_offers_nothing(scene: Scene) -> None:
     scene.run("y\ny\n")
     Store.requests.clear()
+    runs = len(scene.application.runs)
 
     again = scene.run("y\n")
 
-    assert again.out.endswith("nothing to change\n")
+    assert again.out.endswith("nothing to change\n") and len(scene.application.runs) == runs
     assert Store.requests and [r for r in Store.requests if NOTE_KEY in r.keys] == []
 
 
-def test_the_pipe_never_sees_the_notes_text(scene: Scene) -> None:
+def test_the_pipe_never_sees_the_notes_text_and_nothing_is_asked_of_the_application(
+    scene: Scene,
+) -> None:
+    import io
+
     piped = scene.world.cli(
         ["contacts", "handover", "--config", str(scene.config)],
         stdin=io.StringIO("y\ny\n"),
         out=io.StringIO(),
         framework=PyObjCFramework,
-        updater=PyObjCUpdater,
+        updater=lambda: ContactsAppUpdater(PyObjCFramework(DATE_FIELD), scene.application),
     )
 
-    assert NOTE_TEXT not in piped.out + piped.err and not Store.saved
+    assert NOTE_TEXT not in piped.out + piped.err
+    assert scene.application.runs == [] and not Store.saved

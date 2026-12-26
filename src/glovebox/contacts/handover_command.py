@@ -41,6 +41,7 @@ from glovebox.contacts.duplicates_command import (
     gate_ties,
 )
 from glovebox.contacts.group_book import GroupBook, GroupRead
+from glovebox.contacts.grouping import GroupMaker
 from glovebox.contacts.handover import (
     HandoverPlan,
     ToMark,
@@ -56,6 +57,7 @@ from glovebox.suggest.numbers import country_code
 def handover(
     book: GroupBook,
     marker: CardMarker,
+    maker: GroupMaker,
     gate_db: Path,
     *,
     region: str | None,
@@ -88,7 +90,7 @@ def handover(
         if _plan(book, gate_db, code, region) != first:
             raise AccessError(STALE)
         if groups:
-            _make_groups(book, first, groups, out)
+            _make_groups(maker, first, groups, out)
         if cards:
             labeled, ties = gate_ties(gate_db)
             # The same rule of adoption as the plan, over each fresh read of the run.
@@ -148,10 +150,11 @@ def _marks_confirmed(asker: Asker, plan: HandoverPlan) -> list[ToMark]:
     return chosen
 
 
-def _make_groups(book: GroupBook, plan: HandoverPlan, chosen: list[int], out: TextIO) -> None:
-    """Make the groups and say how many: none is removed, and a name that a group holds is never
-    used twice. A group that is not made stops the run before any card is marked."""
-    done = book.replace([], [plan.offered[place].group for place in chosen], plan.taken)
+def _make_groups(maker: GroupMaker, plan: HandoverPlan, chosen: list[int], out: TextIO) -> None:
+    """Make the groups and say how many are **read back** with all their cards: none is removed,
+    and a name that a group holds is never used twice. A group that is not made, filled and read
+    back stops the run before any card is marked."""
+    done = maker.make([plan.offered[place].group for place in chosen], plan.taken)
     print(f"created {counted(done.created, 'group')}", file=out)
     for each in done.renumbered:
         print(f"set {each.set_number} made as {each.group_name}", file=out)
@@ -161,7 +164,7 @@ def _make_groups(book: GroupBook, plan: HandoverPlan, chosen: list[int], out: Te
     if done.codes:
         left.append(f"framework error codes {', '.join(map(str, done.codes))}")
     print(", ".join(left), file=out)
-    raise BookRefused(Refusal.GROUP_WRITE)
+    raise BookRefused(Refusal.GROUP_MEMBERS)
 
 
 def _mark(
