@@ -7,8 +7,9 @@ live gate database in a test config, and whether a read is the whole book. A rea
 whole book is a `BookRefused`, one fixed line that names no card, container or identifier, and
 nothing it had read is kept. This module reads Contacts and writes nothing, in Contacts or
 anywhere; the PyObjC implementation is `framework.py`, loaded here only when a read starts. The
-one thing it names of the writes is the factory of their PyObjC backend (`pyobjc_writer`,
-GLB-3.07), loaded only when a card is to be made; the pin check (`pinned_container`) is shared.
+one thing it names of the writes is the factories of their backends (`pyobjc_writer`, GLB-3.07,
+loaded only when a card is to be made, and `contacts_app_updater`, GLB-4.03, only when a card is to
+be changed); the pin check (`pinned_container`) is shared.
 """
 
 import sqlite3
@@ -33,6 +34,8 @@ from glovebox.contacts.guard import (
     GuardRefused,
     check_test_container,
 )
+from glovebox.contacts.marker import DATE_FIELD
+from glovebox.contacts.updater_api import CardUpdater
 from glovebox.contacts.writer_api import CardWriter
 from glovebox.readonly import authorizer, read_only
 from glovebox.sources import SOURCE_KINDS
@@ -81,6 +84,15 @@ def pyobjc_writer() -> CardWriter:
     from glovebox.contacts.writer import PyObjCWriter
 
     return PyObjCWriter()
+
+
+def contacts_app_updater() -> CardUpdater:
+    """The updater that marks a card and adds it to a group (GLB-4.03) through the Contacts
+    application, with the reader's framework to prove what it names; loaded only when a card is to
+    be changed."""
+    from glovebox.contacts.updater import ContactsAppUpdater
+
+    return ContactsAppUpdater(pyobjc_framework(DATE_FIELD))
 
 
 def refuse_live_gate(config: ContactsConfig) -> None:

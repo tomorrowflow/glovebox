@@ -11,12 +11,12 @@ it has no card.
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from glovebox.access import CONTACTS_ORIGIN, GATE_ORIGIN, LabelChange, Reconciled
 from glovebox.contacts.book import BookRead
-from glovebox.contacts.card import card_label, card_name
+from glovebox.contacts.card import Card, card_label, card_name
 from glovebox.contacts.identities import card_identities
 from glovebox.formats import is_label, minute
 from glovebox.label_import import E164, number_text, shown
@@ -118,6 +118,78 @@ class Plan:
         )
 
 
+@dataclass
+class Adoption:
+    """Which of `cards` are adopted, and what joins the gate's labeled identities to them: the
+    one rule of the reconciliation (here) and of the handover (`contacts/handover.py`). A card
+    is adopted when an identity that only it holds has a label, or a messenger-only identity of
+    the gate is tied to it alone; an identity on two cards belongs to neither."""
+
+    on_card: list[dict[str, bool]]  # per card: its card identities, rewritten or not
+    owners: dict[str, set[int]]  # card identity -> the cards that hold it
+    rows: dict[str, list[str]]  # card identity -> the gate identities that spell it
+    messenger_only: list[str]
+    tied: dict[str, set[str]]  # messenger-only identity -> the card identities it is tied to
+    followers: dict[int, list[str]]  # card -> the messenger-only identities that follow it
+    tied_to_two: list[Shared]
+    adopted: list[int]
+
+    def tied_cards(self, identity: str) -> set[int]:
+        return set().union(*(self.owners.get(key, set()) for key in self.tied.get(identity, ())))
+
+    def owned(self, place: int) -> list[str]:
+        return [key for key in self.on_card[place] if self.owners[key] == {place}]
+
+
+def find_adoption(
+    cards: Sequence[Card],
+    stored: Collection[str],
+    ties: Sequence[tuple[str, str]],
+    country_code: str | None,
+) -> Adoption:
+    """`cards` (all readable) against the identities the gate labeled (`stored`) and its `ties`."""
+    on_card: list[dict[str, bool]] = []
+    owners: dict[str, set[int]] = {}
+    for place, card in enumerate(cards):
+        found = {
+            found.value: found.rewritten
+            for found in card_identities(card, country_code)
+            if join_key(found.value) == found.value
+        }
+        on_card.append(found)
+        for key in found:
+            owners.setdefault(key, set()).add(place)
+
+    rows: dict[str, list[str]] = {}
+    messenger_only: list[str] = []
+    for identity in sorted(stored):
+        spelled = join_key(identity)
+        if spelled is None:
+            messenger_only.append(identity)
+        else:
+            rows.setdefault(spelled, []).append(identity)
+    tied: dict[str, set[str]] = {}
+    for identity, card_identity in ties:
+        if identity in stored:
+            tied.setdefault(identity, set()).add(join_key(card_identity) or card_identity)
+
+    adoption = Adoption(on_card, owners, rows, messenger_only, tied, {}, [], [])
+    for identity in messenger_only:
+        places = adoption.tied_cards(identity)
+        if len(places) == 1:
+            adoption.followers.setdefault(next(iter(places)), []).append(identity)
+        elif places:
+            adoption.tied_to_two.append(
+                Shared(tuple(card_name(cards[place]) or "" for place in sorted(places)))
+            )
+    adoption.adopted.extend(
+        place
+        for place in range(len(cards))
+        if any(rows.get(key) for key in adoption.owned(place)) or place in adoption.followers
+    )
+    return adoption
+
+
 def plan_reconciliation(
     read: BookRead,
     stored: Mapping[str, Stored],
@@ -133,53 +205,11 @@ def plan_reconciliation(
     that has fewer containers, or more than a tenth fewer cards, proposes no removal unless
     `fewer_cards`."""
     cards = [card for card in read.cards if card.problem is None]
-    on_card: list[dict[str, bool]] = []  # per card: its card identities, rewritten or not
-    owners: dict[str, set[int]] = {}
-    for place, card in enumerate(cards):
-        found = {
-            found.value: found.rewritten
-            for found in card_identities(card, country_code)
-            if join_key(found.value) == found.value
-        }
-        on_card.append(found)
-        for key in found:
-            owners.setdefault(key, set()).add(place)
-
-    rows: dict[str, list[str]] = {}  # card identity -> the gate identities that spell it
-    messenger_only: list[str] = []
-    for identity in sorted(stored):
-        spelled = join_key(identity)
-        if spelled is None:
-            messenger_only.append(identity)
-        else:
-            rows.setdefault(spelled, []).append(identity)
-    tied: dict[str, set[str]] = {}
-    for identity, card_identity in ties:
-        if identity in stored:
-            tied.setdefault(identity, set()).add(join_key(card_identity) or card_identity)
-
-    def tied_cards(identity: str) -> set[int]:
-        return set().union(*(owners.get(key, set()) for key in tied.get(identity, ())))
-
-    followers: dict[int, list[str]] = {}  # card -> the messenger-only identities that follow it
-    tied_to_two: list[Shared] = []
-    for identity in messenger_only:
-        places = tied_cards(identity)
-        if len(places) == 1:
-            followers.setdefault(next(iter(places)), []).append(identity)
-        elif places:
-            tied_to_two.append(
-                Shared(tuple(card_name(cards[place]) or "" for place in sorted(places)))
-            )
-
-    def owned(place: int) -> list[str]:
-        return [key for key in on_card[place] if owners[key] == {place}]
-
-    adopted = [
-        place
-        for place in range(len(cards))
-        if any(rows.get(key) for key in owned(place)) or place in followers
-    ]
+    adoption = find_adoption(cards, stored, ties, country_code)
+    on_card, owners, rows = adoption.on_card, adoption.owners, adoption.rows
+    messenger_only, tied, followers = adoption.messenger_only, adoption.tied, adoption.followers
+    tied_cards, owned = adoption.tied_cards, adoption.owned
+    tied_to_two, adopted = adoption.tied_to_two, adoption.adopted
 
     new: list[Line] = []
     renames: list[Line] = []

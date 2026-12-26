@@ -15,9 +15,9 @@ the lock that lets one run at a time check its plan and write.
 """
 
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from glovebox.contacts.book import BookRefused, Refusal
@@ -65,6 +65,9 @@ class GroupRead:
     pinned: str
     cards: tuple[StoredCard, ...]
     earlier: tuple[GroupRecord, ...]
+    # The identifiers of the cards each group of `earlier` holds, by the group's identifier: read
+    # only for the handover (GLB-4.03), which does not offer a group for a set that has one.
+    members: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -115,8 +118,9 @@ class GroupBook:
         self._factory = factory or pyobjc_framework
         self._lock_dir = lock_dir or Path(tempfile.gettempdir())
 
-    def read(self, *, with_cards: bool = True) -> GroupRead:
-        """The groups of the pinned container and, unless `with_cards` is False, every card."""
+    def read(self, *, with_cards: bool = True, with_members: bool = False) -> GroupRead:
+        """The groups of the pinned container and, unless `with_cards` is False, every card (a
+        test container's alone), and with `with_members` the cards of each group."""
         framework = connect(self._factory, self._config.marker)
         try:
             open_access(framework)
@@ -133,6 +137,11 @@ class GroupBook:
                 for group in framework.groups(pinned.identifier)
                 if RESERVED_GROUP.fullmatch(group.name)
             ]
+            members = (
+                {group.identifier: framework.group_members(group.identifier) for group in earlier}
+                if with_members
+                else {}
+            )
         except FrameworkFailed:
             raise BookRefused(Refusal.ENUMERATION) from None
         earlier.sort(key=lambda group: (group.name, group.identifier))
@@ -141,6 +150,7 @@ class GroupBook:
             pinned.identifier,
             tuple(cards),
             tuple(earlier),
+            members,
         )
 
     @contextmanager
@@ -153,15 +163,22 @@ class GroupBook:
         with container_lock(self._lock_dir, self._config.container):
             yield
 
-    def replace(self, remove: Sequence[GroupRecord], create: Sequence[NewGroup]) -> Replaced:
+    def replace(
+        self,
+        remove: Sequence[GroupRecord],
+        create: Sequence[NewGroup],
+        stay: Collection[str] = (),
+    ) -> Replaced:
         """Remove the groups `remove`, then make the groups `create`, in the pinned container,
-        each in a save request of its own. A group that fails does not stop the others: what is
-        done stays, and the counts say what is not. A removal the framework refuses is asked
+        each in a save request of its own. `stay` are the names of groups that are there and are
+        not removed (the handover removes none), which are held like the groups that were kept.
+        A group that fails does not stop the others: what is done stays, and the counts say what
+        is not. A removal the framework refuses is asked
         again once after the group is emptied, which takes its cards out of it and changes none
         (the framework refused to delete a group in which the operator had merged cards, with a
         Core Data error); a group that still will not go is kept as it is. No two groups carry
         one name: a set keeps the number of its plan unless a kept group holds that name, and
-        is then made under the next free number (`_allocate`), so that a group that is stuck
+        is then made under the next free number (`allocate`), so that a group that is stuck
         does not keep the others from being made. A group whose name is not a reserved one is
         never removed."""
         framework = connect(self._factory, self._config.marker)
@@ -183,7 +200,7 @@ class GroupBook:
                 kept.append(group)
                 codes.update(_numbers(failure))
         renumbered: list[Renumbered] = []
-        for new, number in _allocate(create, {group.name for group in kept}):
+        for new, number in allocate(create, {group.name for group in kept} | set(stay)):
             try:
                 framework.add_group(pinned, duplicates_group_name(number), new.members)
             except FrameworkFailed as failed:
@@ -198,14 +215,14 @@ class GroupBook:
         )
 
 
-def _allocate(create: Sequence[NewGroup], held: set[str]) -> list[tuple[NewGroup, int]]:
+def allocate(create: Sequence[NewGroup], held: Collection[str]) -> list[tuple[NewGroup, int]]:
     """The number each group is made under, in the order of `create`. A set whose name is not
     one of `held` (the names of the groups that stay) keeps its number; each of the others takes
     the next number above its own that is not held, not another set's own and not given out
     before, so that no name is used twice. A number given to a group whose save then fails is
     not used again in the run."""
     made_under = {new.number: new.number for new in create if new.name not in held}
-    taken = held | {duplicates_group_name(number) for number in made_under}
+    taken = set(held) | {duplicates_group_name(number) for number in made_under}
     for new in create:
         if new.number in made_under:
             continue
