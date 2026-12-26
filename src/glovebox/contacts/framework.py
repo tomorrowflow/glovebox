@@ -142,6 +142,16 @@ class PyObjCFramework:
             for group in self._groups(container)
         ]
 
+    def group_members(self, group: str) -> frozenset[str]:
+        """The identifiers of the cards in a group: only the identifier of a card is fetched."""
+        members = self._enumerate(
+            self._c.CNContact.predicateForContactsInGroupWithIdentifier_(group),
+            [],
+            False,
+            lambda contact: str(contact.identifier()),
+        )
+        return frozenset(members)
+
     # -- writing: the groups of `contacts duplicates`, and nothing else
 
     def add_group(self, container: str, name: str, members: Sequence[str]) -> None:

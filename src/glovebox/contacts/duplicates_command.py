@@ -47,7 +47,7 @@ _GATE_READS = {
     ("contact_labels", "identity"),
     ("contact_ties", "identity"),
     ("contact_ties", "card_identity"),
-}
+}  # also read by the handover (`handover_command.py`), which reads nothing more of the gate
 
 
 def duplicates(
@@ -73,7 +73,7 @@ def duplicates(
     if not (first.earlier or groupable):
         print(NOTHING_TO_CHANGE, file=out)
         return 0
-    chosen = _confirmed(_Asker(out, stdin), first, groupable, cleanup)
+    chosen = _confirmed(Asker(out, stdin), first, groupable, cleanup)
     if chosen is None:
         print(NOTHING_CONFIRMED, file=out)
         return 1
@@ -87,7 +87,7 @@ def duplicates(
             raise AccessError(STALE)
         done = book.replace(removing, [each.group for each in creating])
     print(
-        f"removed {_count(done.removed, 'group')}, created {_count(done.created, 'group')}",
+        f"removed {counted(done.removed, 'group')}, created {counted(done.created, 'group')}",
         file=out,
     )
     for each in done.renumbered:
@@ -96,9 +96,9 @@ def duplicates(
         return 0
     left = []
     if done.kept:
-        left.append(f"{_count(done.kept, 'group')} could not be removed (kept as it is)")
+        left.append(f"{counted(done.kept, 'group')} could not be removed (kept as it is)")
     if done.unmade:
-        left.append(f"{_count(done.unmade, 'group')} not made")
+        left.append(f"{counted(done.unmade, 'group')} not made")
     if done.codes:
         left.append(f"framework error codes {', '.join(map(str, done.codes))}")
     print(", ".join(left), file=out)
@@ -107,11 +107,11 @@ def duplicates(
 
 def _plan(book: GroupBook, gate_db: Path | None, code: str | None, cleanup: bool) -> DuplicatesPlan:
     read = book.read(with_cards=not cleanup)
-    labeled, ties = _gate_ties(gate_db)
+    labeled, ties = gate_ties(gate_db)
     return find_duplicates(read, labeled, ties, code)
 
 
-def _gate_ties(gate_db: Path | None) -> tuple[set[str], list[tuple[str, str]]]:
+def gate_ties(gate_db: Path | None) -> tuple[set[str], list[tuple[str, str]]]:
     """The identities the gate has labels for and its ties, in one read-only snapshot. A database
     that is not there is a scratch one still to be made: it has none, and nothing makes it."""
     if gate_db is None or not gate_db.exists() or gate_db.stat().st_size == 0:
@@ -132,7 +132,7 @@ def _gate_ties(gate_db: Path | None) -> tuple[set[str], list[tuple[str, str]]]:
     return labeled, ties
 
 
-class _Asker:
+class Asker:
     """Questions on the terminal. The end of the input and anything but `y` are a no."""
 
     def __init__(self, out: TextIO, stdin: TextIO) -> None:
@@ -142,22 +142,25 @@ class _Asker:
     def reply(self, question: str) -> str:
         self._out.write(f"{question} ")
         self._out.flush()
-        return self._stdin.readline().strip().lower()
+        line = self._stdin.readline()
+        # The end of the input is a `q`: it stops the questions that have one, and every other
+        # question reads it as no.
+        return line.strip().lower() if line else "q"
 
     def yes(self, question: str) -> bool:
         return self.reply(question) == "y"
 
 
 def _confirmed(
-    asker: _Asker, plan: DuplicatesPlan, groupable: tuple[DuplicateSet, ...], cleanup: bool
+    asker: Asker, plan: DuplicatesPlan, groupable: tuple[DuplicateSet, ...], cleanup: bool
 ) -> tuple[list[GroupRecord], list[DuplicateSet]] | None:
     """The groups to remove and the sets to make groups of, or None when nothing is confirmed."""
     earlier = list(plan.earlier)
     if cleanup:
         return (
-            (earlier, []) if asker.yes(f"remove {_count(len(earlier), 'group')}? [y/N]") else None
+            (earlier, []) if asker.yes(f"remove {counted(len(earlier), 'group')}? [y/N]") else None
         )
-    removal = f"remove {_count(len(earlier), 'earlier group')}"
+    removal = f"remove {counted(len(earlier), 'earlier group')}"
     parts = [removal] if earlier else []
     if groupable:
         parts.append(f"create {len(groupable)} in {shown(plan.container)}")
@@ -180,5 +183,5 @@ def _confirmed(
     return (removed, made) if removed or made else None
 
 
-def _count(count: int, noun: str) -> str:
+def counted(count: int, noun: str) -> str:
     return f"{count} {noun}{'' if count == 1 else 's'}"

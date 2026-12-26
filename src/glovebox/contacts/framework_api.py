@@ -105,6 +105,11 @@ class Framework(Protocol):
         """Every group of one container, by identifier and name."""
         ...
 
+    def group_members(self, group: str) -> frozenset[str]:
+        """The identifiers of the cards in one group (GLB-4.03), and nothing else about them. They
+        are good within the run, for telling which cards a group holds; none is stored."""
+        ...
+
     def add_group(self, container: str, name: str, members: Sequence[str]) -> None:
         """One save request: a new group named `name` in `container`, holding the cards of that
         container with the identifiers `members`. Only a reserved name (`RESERVED_GROUP`) is

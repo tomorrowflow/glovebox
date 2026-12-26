@@ -80,7 +80,7 @@ def public_methods(cls: type) -> set[str]:
     return {name for name, _ in inspect.getmembers(cls, inspect.isfunction) if name[0] != "_"}
 
 
-def test_the_interface_is_seven_reads_and_three_group_writes_and_no_card_update_or_delete() -> None:
+def test_the_interface_is_eight_reads_and_three_group_writes_and_no_card_update_or_delete() -> None:
     methods = public_methods(Framework)
 
     assert (
@@ -93,6 +93,7 @@ def test_the_interface_is_seven_reads_and_three_group_writes_and_no_card_update_
             "container_cards",
             "stored_cards",
             "groups",
+            "group_members",
         }
         | WRITES
     )
@@ -145,15 +146,16 @@ def test_the_adapter_fetches_only_the_keys_the_spec_allows() -> None:
         assert never not in named
 
 
-def test_the_framework_is_imported_by_the_three_backends_only() -> None:
+def test_the_framework_is_imported_by_the_four_backends_only() -> None:
     importers = {
         path.name
         for path in SRC.rglob("*.py")
         if re.search(r"^\s*(import|from) (Contacts|objc|Foundation)\b", path.read_text(), re.M)
     }
 
-    # The reader, the probe's and the writer of new cards (GLB-3.07): three files, each its own.
-    assert importers == {"framework.py", "probe_framework.py", "writer.py"}
+    # The reader, the probe's, the writer of new cards (GLB-3.07) and the updater that marks a
+    # card (GLB-4.03): four files, each its own.
+    assert importers == {"framework.py", "probe_framework.py", "writer.py", "updater.py"}
 
 
 def test_the_adapter_loads_without_pyobjc_and_the_gate_never_reaches_it() -> None:
@@ -733,6 +735,23 @@ def test_groups_are_listed_by_identifier_and_name(store: type[Store]) -> None:
         ("g1", "Family"),
         ("g2", "Glovebox: duplicates 1"),
     ]
+
+
+def test_the_members_of_a_group_are_identifiers_fetched_by_the_identifier_key_alone(
+    store: type[Store],
+) -> None:
+    a, b, c = (bob("cloud", identifier=name) for name in "abc")
+    group = Group("g1", "Glovebox: duplicates 1")
+    group.members = [a, b]
+    store.containers[0].named = [group]
+    store.contacts = [a, b, c]
+
+    members = PyObjCFramework("date_field").group_members("g1")
+
+    assert members == frozenset({"a", "b"})
+    [request] = store.requests
+    assert request.predicate == ("group", "g1") and request.keys == ["identifier"]
+    assert request.unify is False and store.saved == []
 
 
 def test_a_group_is_made_in_one_save_request_naming_the_container_with_its_members(

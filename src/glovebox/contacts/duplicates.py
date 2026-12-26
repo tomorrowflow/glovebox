@@ -43,6 +43,7 @@ class Member:
     identifier: str  # the framework's, never shown
     name: str
     here: bool  # in the pinned container
+    marked: bool = False  # carries the mark `added by Glovebox` (the handover's sets, GLB-4.03)
 
 
 @dataclass(frozen=True)
@@ -150,6 +151,7 @@ def find_duplicates(
                 cards[place].identifier,
                 card_name(cards[place].card) or "",
                 cards[place].container == read.pinned,
+                cards[place].card.marked,
             )
             for place in component
         )
