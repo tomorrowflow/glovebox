@@ -1,0 +1,20 @@
+# 04: GLB-4.04 The gate to Contacts: completing cards, candidates and the hint
+
+**Spec:** [`docs/prd/contacts-sync.md`](../../prd/contacts-sync.md) (GLB-4.00), "The gate to Contacts" and "The narrow change to the no-update contract". Writes to Contacts.
+
+**What to build:** The sync completes the operator's cards and offers new people in Contacts itself. A number that a store's own record ties to a person is added to that person's marked card; a number or address the operator had a two-way exchange with becomes a card in `Glovebox: to confirm`, with the name the sender chose as a labeled hint; and the operator confirms it by typing the name and moving the card into `Glovebox`, on the Mac or the phone, after which the gate serves the label. What the operator takes out again is never written a second time, and nothing is ever joined by a name. All of it is off until the operator switches `write_contacts` on.
+
+**Depends on:** 01, 02, 03; the answers to open questions 2, 3 and 4 of the spec (all closed 2026-12-26: no adoption through the group, no mail senders, numbers only is acceptable); and the operator's report of the Messages database's schema, which says whether the iMessage link is built (open question 4 settles what happens either way, so the report is an input and no new decision).
+
+**Status:** ready-for-agent
+
+**Builds:** `"sync": {"write_contacts"}`; steps 4 and 5 of "The sync run"; the hard links and what each does; `add identities` and `remove the hint` in `CardUpdater`; the group `Glovebox: to confirm`, the candidate card and the hint in the card writer; the written record and its migration; confirming and declining; the conflict groups. The ADR 0001 addendum GLB-4.00 is marked shipped for the hint, with whichever of "removed" and "left and ignored" the probe allowed. The schema question of the iMessage link is answered in `docs/imessage.md` from the operator's report, and the kind is built or left out accordingly; left out, the sync adds numbers only, which open question 4 accepted.
+
+**Proof:** over the fakes and the synthetic stores: each row of "What a hard link does" and of "Confirming a candidate"; no addition to a card that is not marked, not adopted or not in the pinned container; an identity the operator removed is never written again, and only after two reads; a run killed between the record's intent and the save, and between the save and the gate's write, each settled by the next run with no second card and no card the record does not know; a second tie recorded for an ID on two cards and no label changed; the caps of a run; a candidate card holds exactly the permitted fields and no name; the hint is written only where it passes the label rule, with the hostile corpus in both name columns, and is in no output, log, record or database; no name column is selected in a run that makes no candidate card; `card_label` never returns a hint; a card named only in the hint is not confirmed; somebody else's marked card in `Glovebox` that the record does not know is not labeled; every failure point of a save and the run after it; with `write_contacts` false nothing is written to Contacts. Every automated proof runs on the factory nodes with the commands of `AGENTS.md`, over fakes and the fictional cast, and never touches Contacts.
+
+**Acceptance:**
+
+- [ ] The suite, lint and type check pass.
+- [ ] `Operator-run:` in the test container, with synthetic stores and a scratch gate, after a mode-`0600` backup of the gate's database: a LID whose number changed adds the number to its marked card; a two-way fictional chat becomes a candidate card with its hint; the operator names it and moves it, and the next run labels it and removes the hint; a second candidate is deleted and does not come back; the card counts are as expected and the production container's is unchanged.
+- [ ] **`Operator-run:` the first iCloud write**, after the backup, started by hand with `write_contacts` on: the counts of the run, one candidate seen on the phone, named there, and its label served by the gate.
+- [ ] The operator's reports are counts and yes or no, never a name, a number or an identifier.

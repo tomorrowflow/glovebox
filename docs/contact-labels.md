@@ -4,6 +4,8 @@ An operator label is the name an agent sees for a contact (`sender_label`) or an
 
 **Planned, not built (GLB-3.00, decided 2026-12-21):** Contacts on the Mac mini becomes the source of contact labels, read live by `label import`, `label suggest` and a new `contacts duplicates`, and the vCard export goes away. The spec is [`docs/prd/contacts-source-of-truth.md`](prd/contacts-source-of-truth.md). This guide describes what the code does today, and each ticket of that spec changes the part it ships.
 
+**Planned, not built (GLB-4.00, decided 2026-12-25):** the address book leads without a command. A sync started every 15 minutes applies renames and bounded removals from Contacts to the labels, adds a number or address that a store ties to a person to their marked card, and makes a card in a group `Glovebox: to confirm` for somebody you had a two-way exchange with, which you confirm by typing the name and moving the card into `Glovebox`. The spec is [`docs/prd/contacts-sync.md`](prd/contacts-sync.md). Nothing of it is built: today every change below is confirmed on your terminal, and no card that exists is ever changed.
+
 ```sh
 glovebox label add --contact ella@example.test --label "Ella"   # one contact, typed by hand
 glovebox label remove --contact ella@example.test
