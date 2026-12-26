@@ -18,14 +18,7 @@ from urllib.parse import urlsplit
 from glovebox import answered_stats, classification_stats, davcalendar, imapmail, label_diagnose
 from glovebox.access import OPERATIONS, Access, AccessError, Reconciled
 from glovebox.config import ConfigError, Settings
-from glovebox.contacts.book import (
-    YES_REFUSED,
-    BookEmpty,
-    BookRefused,
-    BookUnreadable,
-    LiveBook,
-    Refusal,
-)
+from glovebox.contacts.book import FILE_REFUSED, YES_REFUSED, BookRefused, LiveBook, Refusal
 from glovebox.contacts.check import check as check_contacts
 from glovebox.contacts.config import ContactsConfig, load_contacts_config
 from glovebox.contacts.duplicates_command import duplicates as contacts_duplicates
@@ -38,10 +31,8 @@ from glovebox.contacts.live import (
 )
 from glovebox.contacts.newcards import CardMaker, WriterFactory
 from glovebox.contacts.reconcile import reconcile
-from glovebox.contacts.vcard_book import VCardBook
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
 from glovebox.formats import minute
-from glovebox.label_import import plan_import, write_labels
 from glovebox.sources import (
     BEARER_KINDS,
     CALDAV_KINDS,
@@ -58,6 +49,7 @@ from glovebox.suggest.events import SuggestError
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+CONFIG_REQUIRED = "label suggest needs --config: the sidecar's config file (mode 0600)"
 FIXTURE_ACCOUNT = "fixture"
 FIXTURE_TOKEN_VAR = "GLOVEBOX_FIXTURE_TOKEN"
 FIXTURE_URL_VAR = "GLOVEBOX_STANDIN_MAILBOX_MAIL"
@@ -176,36 +168,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     contact_import = contact_commands.add_parser(
         "import",
-        help="label contacts from an exported vCard file; shows the plan, writes on confirmation",
+        help=(
+            "reconcile the labels with the cards of Contacts; shows the plan, writes on "
+            "confirmation on a terminal"
+        ),
     )
+    contact_import.add_argument("file", type=Path, nargs="?", help="refused: Contacts is read")
     contact_import.add_argument(
-        "file", type=Path, nargs="?", help="the .vcf file (vCard 3.0 or 4.0)"
-    )
-    contact_import.add_argument(
-        "--yes", action="store_true", help="write without asking after showing the plan"
-    )
-    contact_import.add_argument(
-        "--contacts",
-        action="store_true",
-        help="reconcile the labels with the cards of Contacts instead of a file",
+        "--yes", action="store_true", help="refused: every change is confirmed on a terminal"
     )
     contact_import.add_argument(
         "--config",
         type=Path,
         help=(
-            "with --contacts: the sidecar's config file (mode 0600), with `gate_db` and a "
-            "`contacts` section that pins the container"
+            "the sidecar's config file (mode 0600), with `gate_db` and a `contacts` section "
+            "that pins the container"
         ),
     )
     contact_import.add_argument(
         "--default-region",
         metavar="CC",
-        help="with --contacts: read a number without a country code as dialed in this region",
+        help="read a number without a country code as dialed in this region",
     )
     contact_import.add_argument(
         "--fewer-cards",
         action="store_true",
-        help="with --contacts: show removals even if the read has fewer cards than last time",
+        help="show removals even if the read has fewer cards than last time",
     )
 
     contact_commands.add_parser(
@@ -219,24 +207,18 @@ def build_parser() -> argparse.ArgumentParser:
     contact_suggest = contact_commands.add_parser(
         "suggest",
         help=(
-            "propose the people you talk to most, from a vCard file or (--contacts) Contacts, "
-            "and your message sources; shows the plan, writes on confirmation"
+            "propose the people of Contacts you talk to most, from your message sources; "
+            "shows the plan, writes on confirmation"
         ),
     )
+    contact_suggest.add_argument("file", type=Path, nargs="?", help="refused: Contacts is read")
     contact_suggest.add_argument(
-        "file", type=Path, nargs="?", help="the .vcf file (vCard 3.0 or 4.0)"
-    )
-    contact_suggest.add_argument(
-        "--contacts",
-        action="store_true",
+        "--config",
+        type=Path,
         help=(
-            "take the people from Contacts instead of a file: the config needs a `contacts` "
-            "section that pins the container; every change is confirmed on a terminal, and "
-            "--yes is refused"
+            "required: the sidecar's config file (mode 0600), whose `contacts` section pins the "
+            "container the people are read from (checked after `--yes` and a file are refused)"
         ),
-    )
-    contact_suggest.add_argument(
-        "--config", type=Path, required=True, help="the sidecar's config file (mode 0600)"
     )
     contact_suggest.add_argument(
         "--top",
@@ -265,8 +247,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="TEXT",
         help=(
             "list only the lines of those two sections whose name, ID or number, or the name of "
-            "a card that holds the number, has TEXT in it; it changes nothing that --top and "
-            "--yes write"
+            "a card that holds the number, has TEXT in it; it changes nothing that --top writes"
         ),
     )
     contact_suggest.add_argument(
@@ -275,12 +256,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "also list the mail senders on no card whose address looks like a newsletter or a "
             "no-reply address (hidden by default, and counted), so that a person with such an "
-            "address can be found with --find and labeled; it changes nothing that --top and "
-            "--yes write"
+            "address can be found with --find and labeled; it changes nothing that --top writes"
         ),
     )
     contact_suggest.add_argument(
-        "--yes", action="store_true", help="write without asking after showing the plan"
+        "--yes", action="store_true", help="refused: every change is confirmed on a terminal"
     )
 
     classification = commands.add_parser("classification", help="how the classifier is doing")
@@ -383,19 +363,15 @@ def run(
                 terminal=stdin.isatty() and out.isatty(),
                 out=out,
             )
-        if args.command == "label" and args.action == "import" and args.contacts:
+        if args.command == "label" and args.action == "import":
             return _reconcile_contact_labels(args, env, out, stdin, book, framework, writer, now)
         if args.command == "label" and args.action == "suggest":
             # Not through `Access(GLOVEBOX_DB)`: the sidecar names the gate's database itself.
             live, region, cards = _live_suggest_book(args, book, framework, writer)
-            if live is None and args.file is None:
-                raise AccessError("give the .vcf file, or --contacts")
             return suggest.run(
-                args.file,
                 args.config,
                 top=args.top,
                 region=region,
-                yes=args.yes,
                 now=now or Settings.from_env(env).clock()(),
                 out=out,
                 stdin=stdin,
@@ -420,7 +396,7 @@ def run(
         if args.command == "account":
             return _account(args, access, out)
         if args.command == "label":
-            return _contact_labels(args, access, out, stdin)
+            return _contact_labels(args, access, out)
         return _token(args, access, out, err)
     except (AccessError, CredentialsError, ConfigError, SuggestError, BookRefused) as error:
         print(f"glovebox: {error}", file=err)
@@ -528,20 +504,13 @@ def _account(args: argparse.Namespace, access: Access, out: TextIO) -> int:
     return 0
 
 
-def _contact_labels(
-    args: argparse.Namespace,
-    access: Access,
-    out: TextIO,
-    stdin: TextIO,
-) -> int:
+def _contact_labels(args: argparse.Namespace, access: Access, out: TextIO) -> int:
     if args.action == "add":
         access.set_contact_label(args.contact, args.text)
         print("labeled it", file=out)
     elif args.action == "remove":
         removed = access.remove_contact_label(args.contact)
         print("took its label away" if removed else "it had no label", file=out)
-    elif args.action == "import":
-        return _import_contact_labels(args, access, out, stdin)
     elif args.origins:
         for identity, text, origin in access.contact_label_origins():
             print(f"{identity}\t{text}\t{origin}", file=out)
@@ -578,10 +547,7 @@ def _reconcile_contact_labels(
     opened, so that nothing of it is touched. A config is also what lets a confirmed `new card`
     line make its card (GLB-3.07): it names the container, the test mark and the form of the mark
     `added by Glovebox`."""
-    if args.yes:
-        raise AccessError(YES_REFUSED)
-    if args.file is not None:
-        raise AccessError("give a file or --contacts, not both")
+    _refuse_yes_and_file(args)
     settings = Settings.from_env(env)
     config = None if args.config is None else load_contacts_config(args.config)
     if config is not None and config.gate_db is None:
@@ -603,6 +569,15 @@ def _reconcile_contact_labels(
     )
 
 
+def _refuse_yes_and_file(args: argparse.Namespace) -> None:
+    """The commands that read Contacts take no `--yes` and no file: one fixed line each, before
+    anything is read."""
+    if args.yes:
+        raise AccessError(YES_REFUSED)
+    if args.file is not None:
+        raise AccessError(FILE_REFUSED)
+
+
 def _contacts_duplicates(
     args: argparse.Namespace,
     env: Mapping[str, str],
@@ -612,7 +587,7 @@ def _contacts_duplicates(
 ) -> int:
     """`contacts duplicates` (GLB-3.08). The pin and the guard of a test config come first: a
     test config over a live gate database is refused before that database is opened. As with
-    `label import --contacts`, the sidecar names the gate's database itself (never `GLOVEBOX_DB`,
+    `label import`, the sidecar names the gate's database itself (never `GLOVEBOX_DB`,
     so that a test config cannot fall to the service's). It is opened read-only, for the ties and
     labels, and `--cleanup` opens none. The lock that lets one run at a time change the groups of
     a container is a file in the temporary directory (`TMPDIR`, as the system names it)."""
@@ -636,56 +611,19 @@ def _live_suggest_book(
     book: LiveBook | None,
     framework: FrameworkFactory | None,
     writer: WriterFactory | None,
-) -> tuple[LiveBook | None, str | None, CardMaker | None]:
-    """The live reader of `label suggest --contacts`, the default region (GLB-3.06) and the maker
-    of the cards of people confirmed on no card (GLB-3.07), or nothing and `--default-region` for
-    a vCard file. `--yes` is refused before anything is read, and the reader is opened first, so
-    that a test config over a live gate database is refused before the sources or that database
-    are touched."""
-    if not args.contacts:
-        return None, args.default_region, None
-    if args.yes:
-        raise AccessError(YES_REFUSED)
-    if args.file is not None:
-        raise AccessError("give a file or --contacts, not both")
+) -> tuple[LiveBook, str | None, CardMaker]:
+    """The live reader of `label suggest`, the default region (GLB-3.06) and the maker of the
+    cards of people confirmed on no card (GLB-3.07). `--yes` and a file are refused before
+    anything is read, and the reader is opened first, so that a test config over a live gate
+    database is refused before the sources or that database are touched."""
+    _refuse_yes_and_file(args)
+    if args.config is None:
+        raise AccessError(CONFIG_REQUIRED)
     config = load_contacts_config(args.config)
     if book is None:
         book = open_live_book(config, framework)
     cards = CardMaker(config, book, writer or pyobjc_writer)
     return book, args.default_region or config.default_region, cards
-
-
-def _import_contact_labels(
-    args: argparse.Namespace, access: Access, out: TextIO, stdin: TextIO
-) -> int:
-    """Show what a vCard file would label and write it only once the operator confirms: the
-    labels are the operator's because the operator chose the file and confirmed the plan."""
-    if args.file is None:
-        raise AccessError("give the .vcf file to import, or --contacts")
-    if args.default_region is not None or args.fewer_cards or args.config is not None:
-        raise AccessError("--default-region, --fewer-cards and --config are for --contacts")
-    try:
-        cards = VCardBook(args.file).cards()
-    except BookUnreadable as error:
-        raise AccessError(f"cannot read {args.file} as a UTF-8 text file: {error}") from None
-    except BookEmpty:
-        raise AccessError(f"{args.file} holds no vCard") from None
-    plan = plan_import(cards, dict(access.contact_labels()))
-    for line in plan.lines():
-        print(line, file=out)
-    selected = plan.selection()
-    count = sum(len(identities) for _, identities in selected)
-    if not count:
-        print("nothing to write", file=out)
-        return 0
-    if not args.yes:
-        out.write(f"write {count} label(s)? [y/N] ")
-        out.flush()
-        if stdin.readline().strip().lower() not in ("y", "yes"):
-            print("nothing written", file=out)
-            return 1
-    print(f"wrote {write_labels(access, selected)} label(s)", file=out)
-    return 0
 
 
 def _checked_login(source: str, secret: Secret, calendar: bool) -> None:

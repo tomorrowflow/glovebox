@@ -1,4 +1,4 @@
-"""`glovebox contacts check` and `glovebox label import --contacts --config` over the live reader
+"""`glovebox contacts check` and `glovebox label import --config` over the live reader
 (GLB-3.05), through the command line and a fake framework: what each prints, what it refuses
 before it touches anything, and that nothing is written to Contacts (the framework has no call
 that writes) or to a database the config did not name. Every name, address and number is
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from glovebox.contacts.book import Refusal
+from glovebox.contacts.book import FILE_REFUSED, YES_REFUSED, Refusal
 from glovebox.contacts.card import Card
 from tests.fake_framework import FakeContainer, FakeFramework, factory_of
 from tests.reconcile_world import (
@@ -225,7 +225,7 @@ def test_check_opens_no_database_and_writes_nothing(world: World, tmp_path: Path
     assert not (tmp_path / "never.db").exists()
 
 
-# -- label import --contacts --config
+# -- label import --config
 
 
 def a_scratch_with_bob(tmp_path: Path) -> tuple[World, Path]:
@@ -245,7 +245,7 @@ def test_a_test_container_run_reads_only_it_and_asks_nothing_it_may_not(
     )
 
     result = world.cli(
-        ["label", "import", "--contacts", "--config", str(path)],
+        ["label", "import", "--config", str(path)],
         framework=factory_of(framework),
         stdin=Terminal("n\n"),
         out=Terminal(),
@@ -268,7 +268,7 @@ def test_the_run_uses_the_database_of_the_config_and_never_the_environments(
     framework = FakeFramework(FakeContainer(MINE, "local", cards=[ROBERT]))
 
     result = world.cli(
-        ["label", "import", "--contacts", "--config", str(path)],
+        ["label", "import", "--config", str(path)],
         framework=factory_of(framework),
         stdin=Terminal("y\nn\n"),
         out=Terminal(),
@@ -283,9 +283,7 @@ def test_a_pipe_gets_counts_and_no_name_and_changes_nothing(world: World, tmp_pa
     cast, path = a_scratch_with_bob(tmp_path)
     framework = FakeFramework(FakeContainer(MINE, "local", cards=[ROBERT]))
 
-    result = world.cli(
-        ["label", "import", "--contacts", "--config", str(path)], framework=factory_of(framework)
-    )
+    result = world.cli(["label", "import", "--config", str(path)], framework=factory_of(framework))
 
     assert result.status == 0
     assert "Robert" not in result.out and "Bob" not in result.out and BOB not in result.out
@@ -300,11 +298,9 @@ def test_a_production_config_reads_the_whole_book_with_the_default_region_of_the
     path = config_file(tmp_path, {"container": CLOUD, "default_region": "DE"}, cast.db)
     framework = book(ROBERT)
 
-    result = world.cli(
-        ["label", "import", "--contacts", "--config", str(path)], framework=factory_of(framework)
-    )
+    result = world.cli(["label", "import", "--config", str(path)], framework=factory_of(framework))
     flag = world.cli(
-        ["label", "import", "--contacts", "--config", str(path), "--default-region", "AT"],
+        ["label", "import", "--config", str(path), "--default-region", "AT"],
         framework=factory_of(framework),
     )
 
@@ -323,7 +319,7 @@ def test_a_test_config_with_a_live_gate_database_is_refused_before_anything_open
     constructed: list[str] = []
 
     result = world.cli(
-        ["label", "import", "--contacts", "--config", str(path)],
+        ["label", "import", "--config", str(path)],
         framework=factory_of(book(ROBERT), constructed),
         stdin=Terminal("y\n"),
         out=Terminal(),
@@ -338,9 +334,7 @@ def test_without_a_config_the_live_reader_has_no_pin_and_reads_nothing(world: Wo
     world.label(BOB, "Bob Sample")
     constructed: list[str] = []
 
-    result = world.cli(
-        ["label", "import", "--contacts"], framework=factory_of(book(ROBERT), constructed)
-    )
+    result = world.cli(["label", "import"], framework=factory_of(book(ROBERT), constructed))
 
     assert result.status == 1 and result.out == ""
     assert result.err == f"glovebox: {Refusal.NO_PIN.value}\n"
@@ -352,9 +346,7 @@ def test_without_the_framework_the_command_says_so_and_writes_nothing(
 ) -> None:
     cast, path = a_scratch_with_bob(tmp_path)
 
-    result = world.cli(
-        ["label", "import", "--contacts", "--config", str(path)], framework=factory_of(None)
-    )
+    result = world.cli(["label", "import", "--config", str(path)], framework=factory_of(None))
 
     assert result.status == 1 and result.out == ""
     assert result.err == f"glovebox: {Refusal.NO_READER.value}\n"
@@ -368,7 +360,7 @@ def test_a_denied_permission_proposes_nothing_and_writes_nothing(
     framework = FakeFramework(FakeContainer(MINE, "local", cards=[ROBERT]), status="denied")
 
     result = world.cli(
-        ["label", "import", "--contacts", "--config", str(path)],
+        ["label", "import", "--config", str(path)],
         framework=factory_of(framework),
         stdin=Terminal("y\n"),
         out=Terminal(),
@@ -383,7 +375,7 @@ def test_the_config_must_name_the_gate_database(world: World, tmp_path: Path) ->
     path = config_file(tmp_path, {"container": MINE, "test": True}, None)
 
     result = world.cli(
-        ["label", "import", "--contacts", "--config", str(path)],
+        ["label", "import", "--config", str(path)],
         framework=factory_of(book(ROBERT)),
     )
 
@@ -393,16 +385,20 @@ def test_the_config_must_name_the_gate_database(world: World, tmp_path: Path) ->
 
 def test_yes_is_still_refused_before_the_config_is_read(world: World, tmp_path: Path) -> None:
     result = world.cli(
-        ["label", "import", "--contacts", "--yes", "--config", str(tmp_path / "missing.json")],
+        ["label", "import", "--yes", "--config", str(tmp_path / "missing.json")],
         framework=factory_of(book(ROBERT)),
     )
 
     assert result.status == 1
-    assert "--yes is not accepted with --contacts" in result.err
+    assert YES_REFUSED in result.err
 
 
-def test_the_config_flag_is_for_the_reconciliation_only(world: World, tmp_path: Path) -> None:
-    result = world.cli(["label", "import", "x.vcf", "--config", str(tmp_path / "c.json")])
+def test_a_file_is_refused_with_one_fixed_line_whatever_else_is_given(
+    world: World, tmp_path: Path
+) -> None:
+    config = str(tmp_path / "c.json")
 
-    assert result.status == 1
-    assert "for --contacts" in result.err
+    result = world.cli(["label", "import", "contacts-export.txt", "--config", config])
+
+    assert (result.status, result.out) == (1, "")
+    assert result.err == f"glovebox: {FILE_REFUSED}\n"

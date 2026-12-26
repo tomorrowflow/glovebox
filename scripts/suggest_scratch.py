@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make the synthetic stores and the scratch gate database of the `label suggest --contacts` run in
+"""Make the synthetic stores and the scratch gate database of the `label suggest` run in
 the test container (GLB-3.06, `docs/environments.md`, "Suggesting from Contacts").
 
 Everything it writes is fictional: a Messages database and a wacli store with the cast below, a

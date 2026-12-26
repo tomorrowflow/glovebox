@@ -1,6 +1,6 @@
 """The reconciliation plan over the fake book (GLB-3.04, `docs/prd/contacts-source-of-truth.md`).
 
-`glovebox label import --contacts` reads a book and the gate's labels, shows what would change
+`glovebox label import` reads a book and the gate's labels, shows what would change
 and writes only what the operator confirms on a terminal. These tests drive the command in this
 process, over a `FakeBook` of the fictional cast and a real gate database, and read the result
 back as the operator does: one test for each kind of line, each row of the table of joins that

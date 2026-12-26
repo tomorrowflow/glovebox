@@ -1,4 +1,4 @@
-"""The people of a vCard address book and the identities that stand for each.
+"""The people of the address book (the cards of Contacts) and the identities that stand for each.
 
 One person is one card. Its identities are every mail address and phone number on it, in the
 canonical spelling the labels use (`labels.contact_identity`, so the same on both sides of a

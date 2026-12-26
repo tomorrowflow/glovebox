@@ -1,4 +1,4 @@
-"""The ties `label suggest --contacts` records with a label (GLB-3.06,
+"""The ties `label suggest` records with a label (GLB-3.06,
 `docs/prd/contacts-source-of-truth.md`, "Ties, and people who are only an ID").
 
 A **tie** is a fact a store recorded: a messenger-only identity (a LID, a Signal service ID, any

@@ -1,4 +1,4 @@
-"""New cards from `glovebox label import --contacts` (GLB-3.07): a confirmed `new card` line makes
+"""New cards from `glovebox label import` (GLB-3.07): a confirmed `new card` line makes
 a card in Contacts, and only then writes the gate.
 
 The commands run in this process over the `FakeBook` of the fictional cast, the `FakeWriter` that

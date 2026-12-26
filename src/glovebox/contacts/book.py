@@ -1,8 +1,8 @@
-"""The `Book` seam: where the commands get their people from.
+"""The `LiveBook` seam: where the commands get their people from.
 
-A book reads every card it holds and hands them over as plain records. It has no way to change
-or delete a card; the writes of later tickets are separate, and each is confined to what that
-ticket needs.
+A live book reads every card of the pinned container and hands them over as plain records. It
+has no way to change or delete a card; the writes are separate, and each is confined to what
+its command needs.
 """
 
 from dataclasses import dataclass
@@ -12,21 +12,11 @@ from typing import Protocol
 from glovebox.contacts.card import Card
 from glovebox.contacts.guard import MAX_TEST_CARDS
 
-YES_REFUSED = "--yes is not accepted with --contacts: every change is confirmed on a terminal"
-
-
-class BookUnreadable(Exception):
-    """The book is there but cannot be read; the message is the reason."""
-
-
-class BookEmpty(Exception):
-    """The book was read and holds no card."""
-
-
-class Book(Protocol):
-    def cards(self) -> list[Card]:
-        """Every card of the book, in its order, read now."""
-        ...
+YES_REFUSED = "--yes is not accepted: every change is confirmed on a terminal"
+FILE_REFUSED = (
+    "a file is not accepted: the people are read from Contacts, "
+    "so give --config with a `contacts` section that pins the container"
+)
 
 
 class Refusal(Enum):

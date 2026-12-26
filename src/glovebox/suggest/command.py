@@ -1,12 +1,11 @@
-"""`glovebox label suggest`: read the sources, rank the address book, show the plan, and write
-the labels the operator confirms.
+"""`glovebox label suggest`: read the sources, rank the cards of Contacts, show the plan, and
+write the labels the operator confirms.
 
 The plan goes to the operator's terminal and nowhere else: names, addresses and numbers appear
 only there. The existing labels are read from the gate's database opened read-only. The list
-within `--top` is written after an interactive "yes" or `--yes`; the identities on no card are
-asked about one line at a time, on a terminal only, and everything confirmed is written at the
-end through `label_import.write_label_identities` (the write path of `label import`), in one
-transaction that only adds.
+within `--top` is written after an interactive "yes"; the identities on no card are asked about
+one line at a time, on a terminal only, and everything confirmed is written at the end through
+`Access.write_contact_labels_with_ties`, in one transaction that only adds.
 """
 
 import shlex
@@ -22,13 +21,11 @@ from string import ascii_lowercase
 from typing import TextIO
 
 from glovebox.access import Access, LabelTie
-from glovebox.contacts.book import YES_REFUSED, Book, BookEmpty, BookUnreadable, LiveBook
-from glovebox.contacts.card import Card
+from glovebox.contacts.book import LiveBook
 from glovebox.contacts.newcards import CardMaker, add_or_report, gate_write_after_cards
 from glovebox.contacts.plan import Plan, lines_of
 from glovebox.contacts.reconcile import STALE, plan_of
-from glovebox.contacts.vcard_book import VCardBook
-from glovebox.label_import import shown, write_label_identities
+from glovebox.label_import import shown
 from glovebox.suggest import imap, imessage, label_matches, o365, signal_desktop, whatsapp
 from glovebox.suggest.ask import STOP, Question, ask
 from glovebox.suggest.cards import CardPlan, Offer, ask_cards
@@ -83,34 +80,25 @@ CHECKS: dict[str, Callable[[SourceConfig], object]] = {
 
 
 def run(
-    contacts: Path | None,
     config_path: Path,
     *,
     top: int,
     region: str | None,
-    yes: bool,
     now: datetime,
     out: TextIO,
     stdin: TextIO,
+    live: LiveBook,
     more: int = DEFAULT_MORE,
     find: str | None = None,
     include_bulk: bool = False,
-    book: Book | None = None,
-    live: LiveBook | None = None,
     card_maker: CardMaker | None = None,
 ) -> int:
-    """`contacts` is the vCard file the operator exported; `book` replaces the reader of that
-    file as the source of the people, and the file is then only named in the cleanup hint.
-
-    With `live` (`--contacts`, GLB-3.06) the people come from the live book instead and
-    `contacts` is None: the counts of the reconciliation are printed first, the ties found
-    beside a label are written with it, and `--yes` is refused, as it is for `label import`.
-    With `card_maker` too (GLB-3.07) a person confirmed on no card, who has a number or address,
-    can be given a card in Contacts before the labels are written (`suggest/cards.py`)."""
-    if live is not None and yes:
-        raise SuggestError(YES_REFUSED)
-    if contacts is not None:
-        contacts = contacts.expanduser()  # a quoted `~/…` reaches us unexpanded, as in the docs
+    """The people come from the live book `live` (GLB-3.06): the counts of the reconciliation are
+    printed first and the ties found beside a label are written with it. Every change is
+    confirmed on a terminal or by an answer on the input, and the command takes no `--yes`
+    (`cli.run` refuses it before anything is read). With `card_maker` (GLB-3.07) a person
+    confirmed on no card, who has a number or address, can be given a card in Contacts before
+    the labels are written (`suggest/cards.py`)."""
     config = load_config(config_path)
     for source in config.sources:
         if source.kind not in CHECKS:
@@ -130,15 +118,8 @@ def run(
     if more > MAX_MORE:
         print(f"--more is capped at {MAX_MORE}", file=out)
         more = MAX_MORE
-    if live is not None:
-        book_read = live.read()
-        cards = list(book_read.cards)
-    else:
-        if book is None:
-            if contacts is None:
-                raise SuggestError("give the .vcf file, or --contacts")
-            book = VCardBook(contacts)
-        cards = _cards_of(book)
+    book_read = live.read()
+    cards = list(book_read.cards)
     labels = _existing_labels(config.gate_db)
     window = timedelta(days=365 * config.window_years)
     people, skipped = people_of(cards, code)
@@ -150,7 +131,7 @@ def run(
     )
     # A name a messenger holds is read, shown and found by only where a person is typing and
     # reading: otherwise the stores are asked whether a name is held, never what it is.
-    terminal = not yes and _is_terminal(stdin, out)
+    terminal = _is_terminal(stdin, out)
     readers = _readers(gate_logins, terminal)
     reads = [_read(readers, source, now - window) for source in config.sources]
 
@@ -181,23 +162,21 @@ def run(
     found = find_unmatched(
         unowned, links, labels, on_cards, card_names(cards, code), now, held_names, include_bulk
     )
-    tie_plan = None
     card_plan = None
-    if live is not None:
-        access = Access(config.gate_db)
-        reconciliation = plan_of(access, book_read, region, code, False)
-        for line in _reconciliation_lines(reconciliation, config_path):
-            print(line, file=out)
-        tie_plan = _tie_plan(ranked, chosen, found, links, labels, access.contact_ties())
-        if card_maker is not None:
-            card_plan = CardPlan(
-                card_maker,
-                {candidate.identities: candidate for candidate in found.candidates},
-                shown(book_read.container),
-                now.astimezone(UTC).date(),
-                code,
-                lambda: plan_of(access, live.read(), region, code, False) == reconciliation,
-            )
+    access = Access(config.gate_db)
+    reconciliation = plan_of(access, book_read, region, code, False)
+    for line in _reconciliation_lines(reconciliation, config_path):
+        print(line, file=out)
+    tie_plan = _tie_plan(ranked, chosen, found, links, labels, access.contact_ties())
+    if card_maker is not None:
+        card_plan = CardPlan(
+            card_maker,
+            {candidate.identities: candidate for candidate in found.candidates},
+            shown(book_read.container),
+            now.astimezone(UTC).date(),
+            code,
+            lambda: plan_of(access, live.read(), region, code, False) == reconciliation,
+        )
 
     for line in _plan_lines(chosen, proposals, top, already, tie_plan):
         print(line, file=out)
@@ -221,7 +200,7 @@ def run(
     print("", file=out)
     if all(read.failure is not None for read in reads):
         print("no source could be read: nothing written", file=out)
-        _print_cleanup(contacts, config.sources, gate_logins, out)
+        _print_cleanup(config.sources, gate_logins, out)
         return 1
 
     unproposed = in_order(
@@ -230,35 +209,34 @@ def run(
             *find_shared(unowned, links, labels, on_cards, resolution.shared, now),
         ]
     )
-    ties = {} if tie_plan is None else tie_plan.fresh
+    ties = tie_plan.fresh
     listed = [
         *_print_section(ON_A_CARD, unproposed, more, find, code, ties, out),
         *_print_section(NOT_ON_A_CARD, found.candidates, more, find, code, ties, out),
     ]
-    if tie_plan is not None:
-        _print_ties_asked(tie_plan.asked, out)
+    _print_ties_asked(tie_plan.asked, out)
     if find is not None and (matching := sum(c.matches(find, code) for c in found.hidden_bulk)):
         print(
             f'hidden mail senders matching "{shown(find.strip())}": {matching} '
             "(--include-bulk lists them)",
             file=out,
         )
-    if (listed or (tie_plan and tie_plan.asked)) and not terminal:
-        print("no question is asked: one is asked on a terminal, and not with --yes", file=out)
+    if (listed or tie_plan.asked) and not terminal:
+        print("no question is asked: one is asked on a terminal only", file=out)
     selected = [(entry.person.label, entry.identities) for entry in chosen]
     questions = listed if terminal else []
-    if tie_plan is not None and not terminal:
+    if not terminal:
         tie_plan = replace(tie_plan, asked=())
     status = _confirm_and_write(
-        config.gate_db, selected, questions, labels, links, yes, out, stdin, tie_plan, card_plan
+        config.gate_db, selected, questions, labels, links, out, stdin, tie_plan, card_plan
     )
-    _print_cleanup(contacts, config.sources, gate_logins, out)
+    _print_cleanup(config.sources, gate_logins, out)
     return status
 
 
 @dataclass(frozen=True)
 class TiePlan:
-    """The ties of a `--contacts` run (`suggest/ties.py`): `fresh` is each messenger-only
+    """The ties of a run (`suggest/ties.py`): `fresh` is each messenger-only
     identity that may be written with its card identity, written with the confirmation of the
     line its label is confirmed on; `carried` the ties a store newly gives for the people
     within `--top`, written with the bulk answer; `asked` those of the other people, a question
@@ -291,12 +269,12 @@ def _by_person(line: TieLine) -> tuple[str, tuple[str, ...]]:
 
 
 def _reconciliation_lines(plan: Plan, config_path: Path) -> list[str]:
-    """What `label import --contacts` would do now, as counts and no name, ahead of this
+    """What `label import` would do now, as counts and no name, ahead of this
     command's own plan; this command changes no label that exists (GLB-3.06)."""
     lines = [*lines_of(plan, names=False), ""]
     if not plan.empty:
         lines.append(
-            "run `glovebox label import --contacts --config "
+            "run `glovebox label import --config "
             f"{shlex.quote(str(config_path))}` to apply these: label suggest only adds labels"
         )
         lines.append("")
@@ -334,16 +312,10 @@ def _mail_counts(found: Unmatched, include_bulk: bool) -> list[tuple[str, int | 
 
 
 def _print_cleanup(
-    contacts: Path | None,
-    sources: Sequence[SourceConfig],
-    gate_logins: Sequence[Path],
-    out: TextIO,
+    sources: Sequence[SourceConfig], gate_logins: Sequence[Path], out: TextIO
 ) -> None:
-    """What the operator is left to delete: the address book they exported (none when the
-    people came from Contacts) and each Office 365 login made for the run, but never a file
-    that is one of the gate's own logins."""
-    if contacts is not None:
-        print(f"to delete the address book you exported: rm {shlex.quote(str(contacts))}", file=out)
+    """What the operator is left to delete: each Office 365 login made for the run, but never a
+    file that is one of the gate's own logins."""
     for source in sources:
         if source.kind == "o365":
             login = source.path("credentials")
@@ -362,24 +334,20 @@ def _confirm_and_write(
     questions: Sequence[Question],
     labels: Mapping[str, str],
     links: Links,
-    yes: bool,
     out: TextIO,
     stdin: TextIO,
-    tie_plan: TiePlan | None = None,
+    tie_plan: TiePlan,
     card_plan: CardPlan | None = None,
 ) -> int:
     """Ask what is to be asked, then write everything confirmed in one transaction. `selected`
-    is the list within `--top`, which the bulk question (or `--yes`) confirms; `questions` are
-    the lines of the plan that are asked one at a time. The status is 1 when the operator was
-    asked and confirmed nothing, and when they interrupt, which writes nothing; 0 when something
-    was written or there was nothing to propose. At a label question the end of the input stops
-    the questions as `q` does, and keeps what was confirmed. With a `tie_plan` (`--contacts`) the
-    ties go in the same transaction: those found beside a label with that label's confirmation,
-    and the ones a store newly gives with the line they are on. There `q` at a label question,
-    and the end of the input at the bulk question or a label question, also end every question
-    after it, the label and tie questions (a `q` at a tie question is an answer of no, as any
-    answer but `y` is); a vCard run asks its label questions after the bulk question whatever
-    the answer to it.
+    is the list within `--top`, which the bulk question confirms; `questions` are the lines of
+    the plan that are asked one at a time. The status is 1 when the operator was asked and
+    confirmed nothing, and when they interrupt, which writes nothing; 0 when something was
+    written or there was nothing to propose. The ties go in the same transaction: those found
+    beside a label with that label's confirmation, and the ones a store newly gives with the
+    line they are on. `q` at a label question, and the end of the input at the bulk question or
+    a label question, end every question after it, the label and tie questions (a `q` at a tie
+    question is an answer of no, as any answer but `y` is), and keep what was confirmed.
 
     With a `card_plan` (GLB-3.07) a last question follows the others, unless they were stopped:
     whether to add a card for the people just confirmed on no card. Contacts comes first: the
@@ -393,19 +361,15 @@ def _confirm_and_write(
     stopped = False
     try:
         identities = _identity_count(selected)
-        if identities and yes:
-            confirmed = list(selected)
-        elif identities:
+        if identities:
             out.write(f"write {identities} label(s) for {len(selected)} contact(s)? [y/N] ")
             out.flush()
             asked = True
             answer = stdin.readline()
-            # The end of the input here ends every question after it, for `--contacts`; a vCard
-            # run goes on to its label questions as it always did.
-            stopped = tie_plan is not None and not answer
+            stopped = not answer  # the end of the input ends every question after it
             if answer.strip().lower() in ("y", "yes"):
                 confirmed = list(selected)
-        if tie_plan is not None and confirmed:
+        if confirmed:
             # The people within `--top` are confirmed together with the ties on their lines.
             tied += [tie for line in tie_plan.carried for tie in line.ties]
         if questions and not stopped:
@@ -422,7 +386,7 @@ def _confirm_and_write(
             if confirmed:
                 summary = f"{_identity_count(confirmed)} label(s) for {len(confirmed)} contact(s)"
                 print(f"confirmed: {summary}", file=out)
-        if tie_plan is not None and tie_plan.asked and not stopped:
+        if tie_plan.asked and not stopped:
             print("", file=out)
             asked = True
             tied += _ask_ties(tie_plan.asked, out, stdin)
@@ -451,23 +415,18 @@ def _confirm_and_write(
         # (the number a LID is tied to): it is labeled with the person, as the card names it.
         for offer in added.made_of(chosen_cards):
             confirmed = [*confirmed, *offer.also_labeled()]
-    if tie_plan is None:
-        inserted = write_label_identities(Access(gate_db), confirmed, insert_only=True)
-        new_ties = 0
-    else:
-        pairs = [(i, label) for label, identities in confirmed for i in identities]
-        found = [*ties_for(confirmed, tie_plan.fresh), *tied]
-        with gate_write_after_cards(made, out):
-            inserted, new_ties = Access(gate_db).write_contact_labels_with_ties(
-                pairs, found, insert_only=True
-            )
+    pairs = [(i, label) for label, identities in confirmed for i in identities]
+    found = [*ties_for(confirmed, tie_plan.fresh), *tied]
+    with gate_write_after_cards(made, out):
+        inserted, new_ties = Access(gate_db).write_contact_labels_with_ties(
+            pairs, found, insert_only=True
+        )
     count = _identity_count(confirmed)
-    if count or tie_plan is None:
+    if count:
         print(f"wrote {len(inserted)} label(s)", file=out)
     if len(inserted) < count:
         print(f"{count - len(inserted)} already labeled meanwhile, left as they are", file=out)
-    if tie_plan is not None:
-        print(f"wrote {new_ties} tie(s)", file=out)
+    print(f"wrote {new_ties} tie(s)", file=out)
     try:
         report = label_matches.lines(label_matches.read_matches(gate_db, inserted))
     except SuggestError as error:  # the labels are written: a count that fails changes nothing
@@ -691,10 +650,10 @@ def _plan_lines(
     proposals: Sequence[Ranked],
     top: int,
     labeled: Sequence[Ranked],
-    tie_plan: TiePlan | None = None,
+    tie_plan: TiePlan,
 ) -> list[str]:
     lines = []
-    carried = {} if tie_plan is None else {line.key: line for line in tie_plan.carried}
+    carried = {line.key: line for line in tie_plan.carried}
     for position, entry in enumerate(chosen, start=1):
         fields = [
             str(position),
@@ -712,12 +671,11 @@ def _plan_lines(
             fields.append(f"whatsapp: {', '.join(derived)}")
         if entry.chat_ids:
             fields.append(f"chat IDs: {', '.join(shown(i) for i in entry.chat_ids)}")
-        if tie_plan is not None:
-            texts = [_tie_text(i, tie_plan.fresh[i]) for i in entry.chat_ids if i in tie_plan.fresh]
-            if (line := carried.get(entry.person.matching)) is not None:
-                texts += [_tie_text(t.identity, t.card_identity) for t in line.ties]
-            if texts:
-                fields.append(f"ties: {', '.join(texts)}")
+        texts = [_tie_text(i, tie_plan.fresh[i]) for i in entry.chat_ids if i in tie_plan.fresh]
+        if (line := carried.get(entry.person.matching)) is not None:
+            texts += [_tie_text(t.identity, t.card_identity) for t in line.ties]
+        if texts:
+            fields.append(f"ties: {', '.join(texts)}")
         lines.append("\t".join(fields))
     if len(proposals) > len(chosen):
         lines.append(
@@ -783,15 +741,6 @@ def _source_line(
         f"{who}: {held}, scanned {since.date()} to {until.date()}{chats}, "
         f"read in {read.seconds:.1f} s"
     )
-
-
-def _cards_of(book: Book) -> list[Card]:
-    try:
-        return book.cards()
-    except BookUnreadable:
-        raise SuggestError("the vCard file cannot be read as a UTF-8 text file") from None
-    except BookEmpty:
-        raise SuggestError("the vCard file holds no vCard") from None
 
 
 def _existing_labels(gate_db: Path) -> dict[str, str]:

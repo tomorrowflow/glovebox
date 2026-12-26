@@ -1,4 +1,4 @@
-"""The write of `label suggest --contacts` (GLB-3.06): labels and the ties found beside them, in
+"""The write of `label suggest` (GLB-3.06): labels and the ties found beside them, in
 one transaction, with no reconciliation recorded. Nothing here reads Contacts; every identity and
 name is fictional.
 """

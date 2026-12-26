@@ -1,6 +1,6 @@
 """`scripts/suggest_scratch.py` (GLB-3.06): the synthetic stores and the scratch gate database of
 the operator's run in the test container. The tests build them in a temporary folder and run
-`label suggest --contacts` over them with the fake book of the cast; nothing touches Contacts.
+`label suggest` over them with the fake book of the cast; nothing touches Contacts.
 """
 
 import importlib.util
@@ -39,11 +39,9 @@ def test_the_scratch_run_finds_the_cast_and_ties_the_lid_to_bobs_number(
     out = Terminal()
 
     status = command.run(
-        None,
         config,
         top=100,
         region=None,
-        yes=False,
         now=NOW_AT,
         out=out,
         stdin=Terminal("y\nOnly An ID\n"),

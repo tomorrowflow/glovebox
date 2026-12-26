@@ -21,6 +21,7 @@ from glovebox.suggest.config import SourceConfig
 from glovebox.suggest.events import SourceRead, SuggestError
 from glovebox.suggest.names import Held
 from tests.conftest import operator
+from tests.fake_book import FakeBook
 from tests.hostile import CORPUS
 from tests.signal_desktop_fixtures import (
     ENCRYPTED_KEY,
@@ -34,11 +35,13 @@ from tests.signal_desktop_fixtures import (
 from tests.suggest_fixtures import (
     SENTINEL,
     Messages,
+    Run,
     address_book,
     at_age,
     card,
     converse,
     sidecar_config,
+    suggest_cli,
 )
 
 ELLA = "+491701111111"
@@ -185,9 +188,7 @@ def test_a_message_before_the_window_is_not_read(
     assert [e.when for e in read(desktop, monkeypatch).events] == [at_age(1)]
 
 
-def run_beside_a_working_source(
-    tmp_path: Path, desktop: SignalDesktop, scratch: Path
-) -> subprocess.CompletedProcess[str]:
+def run_beside_a_working_source(tmp_path: Path, desktop: SignalDesktop, scratch: Path) -> Run:
     """`suggest` over the Signal Desktop source, listed first, and an iMessage source that works."""
     db = tmp_path / "glovebox.db"
     operator(db, "label", "list")
@@ -199,11 +200,11 @@ def run_beside_a_working_source(
         {"kind": "signal_desktop", "path": str(desktop.home)},
         {"kind": "imessage", "path": str(messages.path)},
     )
-    contacts = address_book(tmp_path, card("Ella Aaltonen", numbers=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", numbers=(ELLA,)))
     return suggest(db, contacts, config, desktop, scratch)
 
 
-def assert_failed_alone(result: subprocess.CompletedProcess[str], message: str) -> None:
+def assert_failed_alone(result: Run, message: str) -> None:
     """The plan names the source and why it failed, the other source still proposes, and no key,
     password or message text is anywhere in what was printed."""
     assert result.returncode == 0, result.stderr
@@ -321,7 +322,7 @@ def test_the_key_is_never_in_an_argument_the_environment_or_the_output(
         desktop.message("ella", type="outgoing", age=age)
     desktop.message("ella", type="incoming", age=3)
     config = sidecar_config(tmp_path, db, {"kind": "signal_desktop", "path": str(desktop.home)})
-    contacts = address_book(tmp_path, card("Ella Aaltonen", numbers=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", numbers=(ELLA,)))
 
     result = suggest(db, contacts, config, desktop, scratch)
 
@@ -349,7 +350,7 @@ def test_no_message_text_is_in_the_events_the_output_or_the_temporary_folder(
         desktop.message("ella", type="outgoing", age=age)
     desktop.message("ella", type="incoming", age=3)
     config = sidecar_config(tmp_path, db, {"kind": "signal_desktop", "path": str(desktop.home)})
-    contacts = address_book(tmp_path, card("Ella Aaltonen", numbers=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", numbers=(ELLA,)))
 
     events = read(desktop, monkeypatch)
     assert len(events.events) == 4 and SENTINEL not in repr(events)
@@ -429,7 +430,7 @@ def test_a_config_that_does_not_list_the_source_never_touches_signal_desktop(
     messages = Messages(tmp_path / "chat.db")
     converse(messages, ELLA, sent=[0, 1, 2], received=[3])
     config = sidecar_config(tmp_path, db, {"kind": "imessage", "path": str(messages.path)})
-    contacts = address_book(tmp_path, card("Ella Aaltonen", numbers=(ELLA,)))
+    contacts = address_book(card("Ella Aaltonen", numbers=(ELLA,)))
 
     result = suggest(db, contacts, config, desktop, scratch)
 
@@ -454,7 +455,6 @@ def test_signal_days_add_to_the_ranking_and_the_summary_reports_the_counts_only(
     desktop.message("hidden", type="incoming", age=3)
     config = sidecar_config(tmp_path, db, {"kind": "signal_desktop", "path": str(desktop.home)})
     contacts = address_book(
-        tmp_path,
         card("Ella Aaltonen", numbers=(ELLA,)),
         card("Tom Berg", numbers=(TOM,)),
     )
@@ -470,16 +470,15 @@ def test_signal_days_add_to_the_ranking_and_the_summary_reports_the_counts_only(
 
 
 def suggest(
-    db: Path, contacts: Path, config: Path, desktop: SignalDesktop, scratch: Path, *args: str
-) -> subprocess.CompletedProcess[str]:
-    return operator(
+    db: Path, contacts: FakeBook, config: Path, desktop: SignalDesktop, scratch: Path, *args: str
+) -> Run:
+    """`suggest` over the fake book with the bulk question answered yes, the tools in front of
+    `PATH` and the temporary folder in `scratch`."""
+    return suggest_cli(
         db,
-        "label",
-        "suggest",
-        str(contacts),
-        "--config",
-        str(config),
-        "--yes",
+        contacts,
+        config,
         *args,
+        stdin="y\n",
         **desktop.environment(TMPDIR=str(scratch)),
     )

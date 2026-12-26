@@ -26,11 +26,8 @@ from tests.hostile import (
 )
 from tests.signal_desktop_fixtures import CANNED_SIGNAL, canned_signal, millis
 from tests.suggest_fixtures import SENTINEL, card, converse, sidecar_config, snapshot
-from tests.suggest_world import World, book_source, make_world, section, suggest  # noqa: F401
+from tests.suggest_world import World, make_world, section, suggest
 from tests.test_gate import write_fixture
-
-# Every test of this module runs through the vCard and through the live book (GLB-3.06).
-pytestmark = pytest.mark.usefixtures("book_source")
 
 BOB = "+4915550101"
 BOB_JID = "4915550101@s.whatsapp.net"
@@ -135,7 +132,7 @@ def test_skipping_every_line_writes_no_name_anywhere(world: World) -> None:
     assert (world.db.read_bytes(), snapshot(world.tmp_path)) == before
 
 
-def test_the_bulk_answer_and_yes_never_take_a_held_name(world: World) -> None:
+def test_the_bulk_answer_never_takes_a_held_name(world: World) -> None:
     converse(world.messages, BOB, sent=[0, 1, 2], received=[3])
     bob_card = card("Bob Sample", numbers=(BOB,))
     chat(world, "4915550102@s.whatsapp.net")
@@ -146,9 +143,17 @@ def test_the_bulk_answer_and_yes_never_take_a_held_name(world: World) -> None:
     assert world.labels() == [f"{BOB}\tBob Sample"]
     assert "Carol Sample" in output and "Caz" in output  # offered, and not taken by the `y`
 
-    yes_status, yes_output = suggest(world, world.contacts(bob_card), terminal=True, yes=True)
-    assert yes_status == 0
-    assert "Carol Sample" not in yes_output and "Caz" not in yes_output
+
+def test_the_bulk_answer_off_a_terminal_never_takes_or_shows_a_held_name(world: World) -> None:
+    converse(world.messages, BOB, sent=[0, 1, 2], received=[3])
+    bob_card = card("Bob Sample", numbers=(BOB,))
+    chat(world, "4915550102@s.whatsapp.net")
+    world.wacli.contact("4915550102@s.whatsapp.net", full_name="Carol Sample", push_name="Caz")
+
+    status, output = suggest(world, world.contacts(bob_card), typed="y\n")
+
+    assert status == 0
+    assert "Carol Sample" not in output and "Caz" not in output
     assert world.labels() == [f"{BOB}\tBob Sample"]
 
 
@@ -170,16 +175,6 @@ def test_without_a_terminal_the_plan_says_that_a_name_is_held_and_never_what_it_
     ]
     assert "Bob Sample" not in output and "Bobby" not in output
     assert output.count("a name is held") == 1
-
-
-def test_yes_on_a_terminal_is_no_terminal_for_a_name(world: World) -> None:
-    bob(world)
-
-    status, output = suggest(world, world.contacts(), terminal=True, yes=True)
-
-    assert status == 0
-    assert HELD_ON_A_TERMINAL_ONLY in output.splitlines()
-    assert "Bob Sample" not in output and "Bobby" not in output and "label?" not in output
 
 
 def test_find_looks_in_the_names_that_may_be_shown_and_only_on_a_terminal(world: World) -> None:
@@ -362,7 +357,7 @@ def test_no_name_is_in_a_log_a_history_a_subprocess_or_a_file(
 
     suggest(world, contacts, terminal=True, typed="\n")
     suggest(world, contacts)
-    suggest(world, contacts, terminal=True, yes=True)
+    suggest(world, contacts, typed="y\n")
 
     assert (world.db.read_bytes(), snapshot(world.tmp_path)) == before
     captured = capsys.readouterr()
