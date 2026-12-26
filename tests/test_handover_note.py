@@ -11,6 +11,7 @@ application, by arguments, leaving its note, photo and postal address as they we
 framework and application are the operator's run.
 """
 
+import io
 import json
 import sys
 import types
@@ -443,8 +444,6 @@ def test_a_second_run_over_the_same_cards_fetches_no_note_and_offers_nothing(sce
 def test_the_pipe_never_sees_the_notes_text_and_nothing_is_asked_of_the_application(
     scene: Scene,
 ) -> None:
-    import io
-
     piped = scene.world.cli(
         ["contacts", "handover", "--config", str(scene.config)],
         stdin=io.StringIO("y\ny\n"),

@@ -890,7 +890,7 @@ def test_an_interrupt_during_the_memberships_leaves_the_group_and_marks_nothing(
     scene.updater.group_fails.clear()
     again = scene.run(typed="y\ny\n")
 
-    assert scene.updater.saves == [scene.updater.saves[0]] and len(scene.updater.saves) == 1
+    assert len(scene.updater.saves) == 1
     assert "set 1 made as Glovebox: duplicates 2" in again.out
     assert again.out.endswith("marked 1 of 1 card\n")
 

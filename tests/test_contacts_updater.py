@@ -13,15 +13,12 @@ process printed or failed with is never shown. The real application is the opera
 
 import inspect
 import re
-import subprocess
-import sys
 from datetime import date
 from pathlib import Path
 
 import pytest
 
 from glovebox.contacts import updater as updater_module
-from glovebox.contacts.framework_api import FrameworkFailed
 from glovebox.contacts.marker import MARKER_WORDS
 from glovebox.contacts.updater import SCRIPT, ContactsAppUpdater
 from glovebox.contacts.updater_api import CardUpdater, UpdaterFailed
@@ -327,11 +324,6 @@ def test_every_proof_of_a_container_is_the_frameworks_and_it_reads_no_field_of_a
 
     assert scene.framework.read_calls() == []
     assert set(scene.framework.calls) == {f"card_identifiers:{MINE}", f"groups:{MINE}"}
-
-
-def test_a_failing_framework_is_the_only_exception_the_updater_turns_into_a_failure() -> None:
-    assert issubclass(FrameworkFailed, Exception) and sys.version_info >= (3, 12)
-    assert issubclass(subprocess.TimeoutExpired, subprocess.SubprocessError)
 
 
 def adapter_as_updater(adapter: ContactsAppUpdater) -> CardUpdater:
