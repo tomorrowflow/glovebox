@@ -13,6 +13,7 @@ from glovebox import cli
 from glovebox.access import GATE_ORIGIN, Access, LabelChange, LabelTie, Reconciled
 from glovebox.contacts.card import Card
 from glovebox.contacts.live import FrameworkFactory
+from glovebox.contacts.marking import UpdaterFactory
 from glovebox.contacts.newcards import WriterFactory
 from tests.conftest import clean_environment
 from tests.fake_book import FakeBook
@@ -90,13 +91,14 @@ class World:
         out: io.StringIO | None = None,
         framework: FrameworkFactory | None = None,
         writer: WriterFactory | None = None,
+        updater: UpdaterFactory | None = None,
         environment: dict[str, str] | None = None,
         now: datetime = NOW,
     ) -> Result:
         """Any command over the world's database. `book` replaces the live reader of Contacts,
         `framework` the framework under the real one (GLB-3.05), `writer` the writer of new
-        cards (GLB-3.07), `environment` adds to the variables the command sees and `now` is
-        the clock."""
+        cards (GLB-3.07), `updater` the updater that marks a card (GLB-4.03), `environment` adds
+        to the variables the command sees and `now` is the clock."""
         out = out or io.StringIO()
         err = io.StringIO()
         status = cli.run(
@@ -108,6 +110,7 @@ class World:
             book=book,
             framework=framework,
             writer=writer,
+            updater=updater,
             now=now,
         )
         return Result(status, out.getvalue(), err.getvalue())

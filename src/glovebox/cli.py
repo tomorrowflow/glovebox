@@ -10,7 +10,7 @@ import argparse
 import os
 import sys
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
 from urllib.parse import urlsplit
@@ -23,13 +23,17 @@ from glovebox.contacts.check import check as check_contacts
 from glovebox.contacts.config import ContactsConfig, load_contacts_config
 from glovebox.contacts.duplicates_command import duplicates as contacts_duplicates
 from glovebox.contacts.group_book import GroupBook
+from glovebox.contacts.handover_command import handover as contacts_handover
 from glovebox.contacts.live import (
     FrameworkFactory,
     open_live_book,
     pyobjc_framework,
+    pyobjc_updater,
     pyobjc_writer,
 )
 from glovebox.contacts.lock import container_lock
+from glovebox.contacts.marker import NOTE
+from glovebox.contacts.marking import CardMarker, UpdaterFactory
 from glovebox.contacts.newcards import CardMaker, WriterFactory
 from glovebox.contacts.reconcile import reconcile
 from glovebox.contacts.sync import status, status_lines, sync
@@ -105,7 +109,8 @@ def build_parser() -> argparse.ArgumentParser:
         "contacts",
         help=(
             "read Apple's Contacts on this Mac; `duplicates` also makes and removes its own "
-            "groups of cards to merge (never changes a card)"
+            "groups of cards to merge, and `handover` marks your adopted cards (it adds one "
+            "date to a card and changes nothing else of it)"
         ),
     )
     contacts_commands = contacts.add_subparsers(dest="action", required=True)
@@ -176,6 +181,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--cleanup",
         action="store_true",
         help="remove the groups of earlier runs and make none",
+    )
+    contacts_handover_parser = contacts_commands.add_parser(
+        "handover",
+        help=(
+            "hand your adopted cards over to Glovebox, on this terminal and by your answer: mark "
+            "those of the pinned container as writable and group the duplicates among the marked "
+            "ones; changes nothing of a card but that one date"
+        ),
+    )
+    contacts_handover_parser.add_argument(
+        "--config",
+        type=Path,
+        required=True,
+        help="the sidecar's config file (mode 0600), with `gate_db` and a `contacts` section",
     )
 
     label_parser = commands.add_parser(
@@ -379,17 +398,20 @@ def run(
     book: LiveBook | None = None,
     framework: FrameworkFactory | None = None,
     writer: WriterFactory | None = None,
+    updater: UpdaterFactory | None = None,
     now: datetime | None = None,
 ) -> int:
     """Run one operator command; the exit status. `serve` is not run here. `book` replaces the
-    live reader of Contacts, `framework` the framework under it, `writer` the writer of new cards
-    and `now` the clock, for tests."""
+    live reader of Contacts, `framework` the framework under it, `writer` the writer of new cards,
+    `updater` the updater that marks a card and `now` the clock, for tests."""
     args = build_parser().parse_args(argv)
     try:
         if args.command == "o365-login":
             return _o365_login(args, out, err)
         if args.command == "contacts" and args.action == "duplicates":
             return _contacts_duplicates(args, env, out, stdin, framework)
+        if args.command == "contacts" and args.action == "handover":
+            return _contacts_handover(args, env, out, stdin, framework, updater, now)
         if args.command == "contacts" and args.action == "sync":
             return _contacts_sync(args, env, out, book, framework, now)
         if args.command == "contacts" and args.action == "status":
@@ -713,6 +735,39 @@ def _contacts_duplicates(
         None if args.cleanup else config.gate_db,
         region=config.default_region,
         cleanup=args.cleanup,
+        out=out,
+        stdin=stdin,
+    )
+
+
+def _contacts_handover(
+    args: argparse.Namespace,
+    env: Mapping[str, str],
+    out: TextIO,
+    stdin: TextIO,
+    framework: FrameworkFactory | None,
+    updater: UpdaterFactory | None,
+    now: datetime | None,
+) -> int:
+    """`contacts handover` (GLB-4.03). As with `contacts duplicates`, the pin and the guard of a
+    test config come first (`GroupBook` refuses a test config over a live gate database before
+    that database is opened) and the sidecar names the gate's database itself, never
+    `GLOVEBOX_DB`. It is opened read-only, for the labels and ties. The lock that lets one command
+    at a time change the container is beside it, where the sync takes it too. The mark is a date
+    field: a config that reads it as a note is refused, since a date would never be seen."""
+    config = load_contacts_config(args.config)
+    if config.gate_db is None:
+        raise AccessError("the config file needs `gate_db`, the path of the gate's database")
+    book = GroupBook(config, framework, config.gate_db.parent)
+    if config.marker == NOTE:
+        raise BookRefused(Refusal.MARK_FORM)
+    when = now or Settings.from_env(env).clock()()
+    return contacts_handover(
+        book,
+        CardMarker(config, book, updater or pyobjc_updater),
+        config.gate_db,
+        region=config.default_region,
+        day=when.astimezone(UTC).date(),
         out=out,
         stdin=stdin,
     )

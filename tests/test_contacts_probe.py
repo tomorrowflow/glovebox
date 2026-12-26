@@ -899,6 +899,7 @@ def test_the_commands_load_the_book_seam_but_never_the_probe_or_the_framework() 
         "glovebox.contacts.probe_commands",
         "glovebox.contacts.probe_framework",
         "glovebox.contacts.probe_writes",
+        "glovebox.contacts.updater",
         "Contacts",
         "objc",
     }

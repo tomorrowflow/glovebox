@@ -76,6 +76,14 @@ class Refusal(Enum):
         "the lock that lets one `contacts duplicates` run at a time change the groups cannot be "
         "made: nothing was written"
     )
+    MARKS_STOPPED = (
+        "the marking stopped at a card that could not be marked or read back as marked: the cards "
+        "before it stay marked, and a run again offers the cards that are left"
+    )
+    MARK_FORM = (
+        "the handover adds the mark as a date field, and this config reads it as a note: "
+        'set `"marker": "date_field"`, or leave it out'
+    )
     GROUPS_BUSY = (
         "another command is changing this container or its labels (`contacts sync`, "
         "`contacts duplicates`, `label import` or `label suggest`): wait for it, then run again"
