@@ -107,10 +107,15 @@ class Scene:
             now=now,
         )
 
-    def write_config(self, **sync: object) -> None:
+    def write_config(self, contacts: dict[str, object] | None = None, **sync: object) -> None:
         document = {
             "gate_db": str(self.world.db),
-            "contacts": {"container": PIN, "test": True, "default_region": "DE"},
+            "contacts": {
+                "container": PIN,
+                "test": True,
+                "default_region": "DE",
+                **(contacts or {}),
+            },
             "sync": {"write_contacts": True, **sync},
             "sources": [
                 {"kind": "whatsapp", "path": str(self.wacli.path)},

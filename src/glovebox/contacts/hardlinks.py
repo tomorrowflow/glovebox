@@ -27,7 +27,8 @@ store ties it to (`Fact`). The cases of the spec's table are decided by `plan_li
 4. the same, and the card is adopted but not marked, or is in another container: nothing is written
    to Contacts (counted as `not writable`);
 5. `I` belongs to one card and `K` is on another: no label changes, the second tie is recorded and
-   the two cards are a conflict, for a duplicates group;
+   the two cards are a conflict, for a duplicates group (and so is an `I` the gate has tied to two
+   cards already, which makes the group again if the operator deleted it while the conflict stands);
 6. `K` was added before: a record of any state but `intended` says so and it is never added again.
 
 An identity that two stores tie to different numbers, or that a store records for more than one
@@ -146,7 +147,11 @@ def plan_links(
                 if (identity, number) not in ties:
                     second.append((identity, number))
                 conflicts.append(frozenset(readable[p].identifier for p in owners | {place}))
-        elif not belongs and identity not in labels and len(owners) == 1:
+        elif belongs:
+            # Tied to two cards already (the second tie is recorded): still a conflict, so that a
+            # group the operator deleted while it stands is made again.
+            conflicts.append(frozenset(readable[p].identifier for p in belongs))
+        elif identity not in labels and len(owners) == 1:
             [place] = owners
             label = _label_of(readable[place])
             if place in adopted and label is not None:
