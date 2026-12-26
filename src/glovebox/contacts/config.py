@@ -13,6 +13,11 @@ field with that label, which the framework reads without an entitlement) or `not
 Apple's entitlement, `docs/prd/contacts-source-of-truth.md`, "The marker"; use it only if the probe
 found it readable). The file is the one `label suggest` reads (mode 0600); a key this section does
 not know is refused, so that a slip in `test` cannot leave a production config behind.
+
+The file's `sync` section (GLB-4.04) is the Contacts sync's own: `{"sync": {"write_contacts":
+false}}`. `write_contacts` is false unless the operator switches it on, and until then the sync
+writes nothing to Contacts (no addition to a card, no candidate card, no group, no hint removed);
+an unknown key of the section is refused as in `contacts`. The thresholds are fixed in the code.
 """
 
 import os
@@ -25,6 +30,7 @@ from glovebox.suggest.events import SuggestError
 from glovebox.suggest.numbers import COUNTRY_CODES
 
 KEYS = frozenset({"container", "test", "default_region", "marker"})
+SYNC_KEYS = frozenset({"write_contacts"})
 
 
 @dataclass(frozen=True)
@@ -34,6 +40,7 @@ class ContactsConfig:
     test: bool
     default_region: str | None
     marker: str
+    write_contacts: bool = False  # the sync writes to Contacts only where the operator says so
 
 
 def load_contacts_config(path: Path) -> ContactsConfig:
@@ -65,7 +72,20 @@ def load_contacts_config(path: Path) -> ContactsConfig:
         test=test,
         default_region=_region(section.get("default_region")),
         marker=marker,
+        write_contacts=_write_contacts(document.get("sync", {})),
     )
+
+
+def _write_contacts(section: object) -> bool:
+    if not isinstance(section, dict):
+        raise SuggestError("`sync` is an object")
+    unknown = set(section) - SYNC_KEYS
+    if unknown:
+        raise SuggestError(f"unknown key in `sync`; the keys are {', '.join(sorted(SYNC_KEYS))}")
+    write = section.get("write_contacts", False)
+    if not isinstance(write, bool):
+        raise SuggestError("`write_contacts` is true or false")
+    return write
 
 
 def _region(value: object) -> str | None:

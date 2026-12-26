@@ -65,9 +65,13 @@ class GroupRead:
     pinned: str
     cards: tuple[StoredCard, ...]
     earlier: tuple[GroupRecord, ...]
-    # The identifiers of the cards each group of `earlier` holds, by the group's identifier: read
-    # only for the handover (GLB-4.03), which does not offer a group for a set that has one.
+    # The identifiers of the cards each group of `earlier` (and of `named`) holds, by the group's
+    # identifier: read for the handover (GLB-4.03), which does not offer a group for a set that has
+    # one, and for the sync (GLB-4.04), which reads who is in `Glovebox` and `Glovebox: to confirm`.
     members: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # The groups of the pinned container that carry one of the names the caller asked for (the
+    # sync asks for `Glovebox` and `Glovebox: to confirm`): none, one or several of each name.
+    named: tuple[GroupRecord, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -118,9 +122,17 @@ class GroupBook:
         self._factory = factory or pyobjc_framework
         self._lock_dir = lock_dir or Path(tempfile.gettempdir())
 
-    def read(self, *, with_cards: bool = True, with_members: bool = False) -> GroupRead:
+    def read(
+        self,
+        *,
+        with_cards: bool = True,
+        with_members: bool = False,
+        with_named: Collection[str] = (),
+    ) -> GroupRead:
         """The groups of the pinned container and, unless `with_cards` is False, every card (a
-        test container's alone), and with `with_members` the cards of each group."""
+        test container's alone), and with `with_members` the cards of each group. `with_named`
+        also lists the groups of those exact names, with their members (the sync reads who is in
+        `Glovebox` and `Glovebox: to confirm`)."""
         framework = connect(self._factory, self._config.marker)
         try:
             open_access(framework)
@@ -137,20 +149,24 @@ class GroupBook:
                 for group in framework.groups(pinned.identifier)
                 if RESERVED_GROUP.fullmatch(group.name)
             ]
-            members = (
-                {group.identifier: framework.group_members(group.identifier) for group in earlier}
-                if with_members
-                else {}
-            )
+            named = [
+                group for group in framework.groups(pinned.identifier) if group.name in with_named
+            ]
+            listed = [*earlier, *named] if with_members else named
+            members = {
+                group.identifier: framework.group_members(group.identifier) for group in listed
+            }
         except FrameworkFailed:
             raise BookRefused(Refusal.ENUMERATION) from None
         earlier.sort(key=lambda group: (group.name, group.identifier))
+        named.sort(key=lambda group: (group.name, group.identifier))
         return GroupRead(
             describe(pinned, test=self._config.test),
             pinned.identifier,
             tuple(cards),
             tuple(earlier),
             members,
+            tuple(named),
         )
 
     @contextmanager

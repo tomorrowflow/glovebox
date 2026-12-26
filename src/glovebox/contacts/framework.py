@@ -174,9 +174,14 @@ class PyObjCFramework:
             found = str(contact.identifier())
             if found not in wanted:
                 return None
-            return found if any(
-                str(relation.label() or "") == HINT_LABEL for relation in contact.contactRelations()
-            ) else None
+            return (
+                found
+                if any(
+                    str(relation.label() or "") == HINT_LABEL
+                    for relation in contact.contactRelations()
+                )
+                else None
+            )
 
         found = self._enumerate(
             self._in_container(container), [self._c.CNContactRelationsKey], False, hinted
