@@ -648,10 +648,10 @@ def _contacts_sync(
     now: datetime | None,
 ) -> int:
     """`contacts sync` (GLB-4.02, GLB-4.04): one run, under the lock of the container, which sits
-    beside the gate's database. As with `label import`, the sidecar names the gate's database itself and
-    the live reader is opened first, so that a test config over a live gate database is refused
-    before that database is opened; a container that is not pinned is the one refusal that is
-    recorded before there is a book. A run that finds the lock held writes nothing at all."""
+    beside the gate's database. As with `label import`, the sidecar names the gate's database
+    itself and the live reader is opened first, so that a test config over a live gate database is
+    refused before that database is opened; a container that is not pinned is the one refusal that
+    is recorded before there is a book. A run that finds the lock held writes nothing at all."""
     config = load_contacts_config(args.config)
     if config.gate_db is None:
         raise AccessError("the config file needs `gate_db`, the path of the gate's database")
