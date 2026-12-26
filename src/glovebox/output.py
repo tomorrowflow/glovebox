@@ -20,6 +20,7 @@ from glovebox.fields import (
     Amount,
     BusyStatus,
     ClassificationStatus,
+    ContactsSyncState,
     Count,
     Currency,
     Cursor,
@@ -143,6 +144,30 @@ class MailItem(BaseModel):
 
 class TopicsOutput(Output):
     topics: list[TopicId] = Field(default=[], max_length=MAX_TOPICS)
+
+
+class ContactsSyncOutput(Output):
+    """How the sync of the address book with the gate's labels is doing: a fixed word, two
+    minutes and three counts, and nothing of any contact or label."""
+
+    state: ContactsSyncState = Field(
+        default="never",
+        description="ok; held (removals or renames wait for an answer); incomplete_read (the "
+        "last read was not complete, so no removal was applied); permission_lost; blocked "
+        "(a container, a framework or a write failed); stopped (the scheduled sync has not run "
+        "for over 45 minutes); never (no run yet).",
+    )
+    last_complete_run: Minute | None = Field(
+        default=None, description="Minute of the last run that read a complete book; null if none."
+    )
+    held_since: Minute | None = Field(
+        default=None, description="Minute the present hold began; null if nothing is held."
+    )
+    held_removals: Count = Field(default="0", description="Labels waiting to be removed.")
+    held_renames: Count = Field(default="0", description="Cards whose rename waits.")
+    waiting_candidates: Count = Field(
+        default="0", description="Candidate cards that wait to be named."
+    )
 
 
 class AccountEntry(BaseModel):

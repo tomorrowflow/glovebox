@@ -13,6 +13,7 @@ from pydantic import BaseModel, ValidationError
 
 from glovebox.access import (
     AVAILABILITY_OPERATION,
+    CONTACTS_SYNC_OPERATION,
     COUNT_OPERATION,
     GROUP_OPERATION,
     LIST_ACCOUNTS_OPERATION,
@@ -30,12 +31,13 @@ from glovebox.background import BackgroundClassifier
 from glovebox.calendars import open_calendar
 from glovebox.classification import QuarantinedClassifier
 from glovebox.classifier_config import ClassifierConfig
-from glovebox.formats import LOOK_AHEAD_DAYS
+from glovebox.formats import LOOK_AHEAD_DAYS, minute
 from glovebox.imapmail import DEFAULT_READ_DEADLINE
 from glovebox.output import (
     AccountsOutput,
     AvailabilityOutput,
     CommitmentsOutput,
+    ContactsSyncOutput,
     CountOutput,
     EventsOutput,
     GroupOutput,
@@ -50,6 +52,7 @@ from glovebox.output import (
 from glovebox.query import (
     AccountsInput,
     CommitmentsInput,
+    ContactsSyncInput,
     CountInput,
     EventsInput,
     Filters,
@@ -69,7 +72,8 @@ from glovebox.sources import (
     SourceMailbox,
     open_source,
 )
-from glovebox.store import Store, window_start
+from glovebox.store import Store, spell_count, window_start
+from glovebox.sync_record import Counts, state_of
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +87,7 @@ TOPICS_TOOL = LIST_TOPICS_OPERATION
 AVAILABILITY_TOOL = AVAILABILITY_OPERATION
 EVENTS_TOOL = LIST_EVENTS_OPERATION
 OVERLAPS_TOOL = LIST_OVERLAPS_OPERATION
+CONTACTS_SYNC_TOOL = CONTACTS_SYNC_OPERATION
 
 READ_ONLY = types.ToolAnnotations(
     read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
@@ -267,6 +272,21 @@ SPECS: dict[str, ToolSpec] = {
         RangeInput,
         EventsOutput,
     ),
+    CONTACTS_SYNC_TOOL: ToolSpec(
+        _definition(
+            CONTACTS_SYNC_TOOL,
+            "Tells how the sync of the address book with the gate's labels is doing: a state "
+            "(ok, held, incomplete_read, permission_lost, blocked, stopped or never), the minute "
+            "of the last run that read a complete book, the minute the present hold began, and "
+            "counts of the removals and renames that are held and of candidate cards that wait. "
+            "Counts and fixed words only: no name, number, address, label or card. Takes no "
+            "arguments, reads no source and changes nothing.",
+            ContactsSyncInput,
+            ContactsSyncOutput,
+        ),
+        ContactsSyncInput,
+        ContactsSyncOutput,
+    ),
 }
 
 
@@ -404,6 +424,8 @@ class ReadTool:
             return error_result("invalid_arguments", spec.output)
         if isinstance(request, TopicsInput):
             return success_result({"topics": self._topic_ids})
+        if isinstance(request, ContactsSyncInput):
+            return success_result(self._contacts_sync())
         if isinstance(request, AccountsInput):
             handles = [account.handle for account in grant.accounts]
             return success_result({"accounts": self._store.account_sync(handles)})
@@ -460,6 +482,23 @@ class ReadTool:
             return success_result(
                 {"accounts": accounts, "count": self._store.count_items(handles, now, filters)}
             )
+
+    def _contacts_sync(self) -> dict[str, object]:
+        """The record of the last run of the Contacts sync as counts, a state and two minutes,
+        with `stopped` derived here from the clock: a sync that died cannot report its own
+        absence. Nothing of any contact is in it."""
+        record = self._access.sync_record()
+        counts = record.counts if record else Counts()
+        return {
+            "state": state_of(record, self._clock()),
+            "last_complete_run": minute(record.last_complete_run)
+            if record and record.last_complete_run
+            else None,
+            "held_since": minute(record.held_since) if record and record.held_since else None,
+            "held_removals": spell_count(counts.held_removals),
+            "held_renames": spell_count(counts.held_renames),
+            "waiting_candidates": spell_count(counts.waiting_candidates),
+        }
 
     def _respond_commitments(
         self, name: str, spec: ToolSpec, request: CommitmentsInput, grant: Grant

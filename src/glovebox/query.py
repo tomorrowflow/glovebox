@@ -260,6 +260,12 @@ class TopicsInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class ContactsSyncInput(BaseModel):
+    """`get_contacts_sync` takes no arguments."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
 class GroupInput(Filters):
     group_by: GroupBy = Field(description="What to count the matching items by. Largest first.")
     limit: int = Field(default=MAX_ITEMS, ge=1, le=MAX_ITEMS, description=LIMIT_TEXT)
