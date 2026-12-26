@@ -77,8 +77,9 @@ class Refusal(Enum):
         "made: nothing was written"
     )
     MARKS_STOPPED = (
-        "the marking stopped at a card that could not be marked or read back as marked: the cards "
-        "before it stay marked, and a run again offers the cards that are left"
+        "the marking stopped at a card that is gone, is no longer adopted or could not be marked "
+        "or read back as marked: the cards before it stay marked, and a run again offers the "
+        "cards that are left"
     )
     MARK_FORM = (
         "the handover adds the mark as a date field, and this config reads it as a note: "

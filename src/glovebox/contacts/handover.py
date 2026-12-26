@@ -26,6 +26,7 @@ address or identifier of a card leaves the terminal.
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from glovebox.contacts.card import card_label, card_name
 from glovebox.contacts.duplicates import DuplicateSet, Fate, find_duplicates, member_name
@@ -80,15 +81,22 @@ class HandoverPlan:
         return not (self.to_mark or self.offered)
 
 
+class _Split(NamedTuple):
+    readable: list[StoredCard]
+    adoption: Adoption
+    to_mark: list[ToMark]  # adopted, in the pinned container, unmarked
+    marked: int  # adopted cards that carry the mark
+    elsewhere: int  # adopted, unmarked, in another container
+
+
 def _split_adopted(
     read: GroupRead,
     labeled: Collection[str],
     ties: Sequence[tuple[str, str]],
     country_code: str | None,
-) -> tuple[list[StoredCard], Adoption, list[ToMark], int, int]:
-    """The readable cards of `read`, their adoption, the adopted cards of the pinned container that
-    carry no mark, how many adopted cards carry the mark and how many unmarked ones are in another
-    container: the one place that says which cards may be marked."""
+) -> _Split:
+    """The readable cards of `read`, their adoption and which of the adopted cards may be marked:
+    the one place that says so."""
     readable = [stored for stored in read.cards if stored.card.problem is None]
     adoption = find_adoption([stored.card for stored in readable], labeled, ties, country_code)
     to_mark: list[ToMark] = []
@@ -101,7 +109,7 @@ def _split_adopted(
             to_mark.append(ToMark(stored.identifier, card_name(stored.card) or ""))
         else:
             elsewhere += 1
-    return readable, adoption, to_mark, marked, elsewhere
+    return _Split(readable, adoption, to_mark, marked, elsewhere)
 
 
 def cards_to_mark(
@@ -113,7 +121,7 @@ def cards_to_mark(
     """The cards that may be marked as `read` shows them now: adopted, in the pinned container,
     readable and unmarked. The marking run asks it again on every fresh read, so that a card that
     stopped qualifying since the plan was shown is not marked (`marking.CardMarker.mark`)."""
-    return tuple(_split_adopted(read, labeled, ties, country_code)[2])
+    return tuple(_split_adopted(read, labeled, ties, country_code).to_mark)
 
 
 def plan_handover(

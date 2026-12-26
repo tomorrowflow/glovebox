@@ -419,6 +419,25 @@ def test_a_card_whose_identity_a_card_elsewhere_takes_during_the_run_is_not_mark
     assert scene.marked() == ["Bob Sample"] and scene.marked(scene.cloud) == []
 
 
+def test_a_card_that_stops_being_adopted_during_the_group_save_is_not_marked(
+    tmp_path: Path,
+) -> None:
+    scene = pair(tmp_path)
+
+    class Moving(FakeFramework):
+        def add_group(self, container: str, name: str, members: Any) -> None:
+            super().add_group(container, name, members)
+            scene.mine.cards[2] = replace(scene.mine.cards[2], numbers=("+4915559998",))
+
+    moving = Moving(scene.mine, scene.cloud)
+
+    result = scene.run(typed="y\ny\n", framework=moving)
+
+    assert result.err == f"glovebox: {Refusal.MARKS_STOPPED.value}\n"
+    assert "created 1 group" in result.out and "marked 0 of 1 card" in result.out
+    assert scene.updater.saves == [] and scene.marked() == ["Gina Sample"]
+
+
 def test_a_card_that_is_gone_when_its_turn_comes_stops_the_run(scene: Scene) -> None:
     def merged_by_hand() -> None:
         scene.mine.merge(scene.mine.ids[1], scene.mine.ids[2], person("Ella", "Merged"))

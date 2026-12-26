@@ -69,11 +69,9 @@ class PyObjCUpdater:
         # An empty container identifier would mean the default container.
         if not container or not card:
             raise UpdaterFailed
-        # The card is fetched where the probe of GLB-4.01 fetched the card it updated, which
-        # worked on a card with a note, a photo and a postal address: in the one container, as
-        # stored, with the dates key and the identifier, and picked by its identifier. A fetch of
-        # the card by its identifier alone is not made (the operator's run of GLB-4.03 had every
-        # save of a card with a note refused, error 134092).
+        # Fetched as the probe of GLB-4.01 fetched the card it updated (which worked on a card
+        # with a note): the container's cards as stored, with the dates key, picked by identifier.
+        # Never a fetch of the card by its identifier alone.
         in_container = self._c.CNContact.predicateForContactsInContainerWithIdentifier_(container)
         found = [
             contact

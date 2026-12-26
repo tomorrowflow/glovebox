@@ -118,12 +118,9 @@ class GroupBook:
         self._factory = factory or pyobjc_framework
         self._lock_dir = lock_dir or Path(tempfile.gettempdir())
 
-    def read(
-        self, *, with_cards: bool = True, pinned_only: bool = False, with_members: bool = False
-    ) -> GroupRead:
-        """The groups of the pinned container and, unless `with_cards` is False, every card (the
-        pinned container's alone with `pinned_only`, which a test container always is), and with
-        `with_members` the cards of each group."""
+    def read(self, *, with_cards: bool = True, with_members: bool = False) -> GroupRead:
+        """The groups of the pinned container and, unless `with_cards` is False, every card (a
+        test container's alone), and with `with_members` the cards of each group."""
         framework = connect(self._factory, self._config.marker)
         try:
             open_access(framework)
@@ -132,7 +129,7 @@ class GroupBook:
             cards: list[StoredCard] = []
             if with_cards:
                 # A test container is the only thing read: no card of the book is fetched.
-                wanted = [pinned] if self._config.test or pinned_only else containers
+                wanted = [pinned] if self._config.test else containers
                 for container in wanted:
                     cards += framework.stored_cards(container.identifier)
             earlier = [

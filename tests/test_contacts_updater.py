@@ -468,8 +468,16 @@ def test_a_card_that_the_named_container_does_not_hold_is_refused_and_never_save
         updater.add_marker(container, card, DAY)
 
     assert Store.saved == []
-    # An empty identifier is refused before anything is asked of the framework.
-    assert (Store.requests == []) == (not container or not card)
+
+
+@pytest.mark.parametrize(("container", "card"), [("", "a"), ("mine", "")])
+def test_an_empty_identifier_is_refused_before_anything_is_asked_of_the_framework(
+    updater: PyObjCUpdater, container: str, card: str
+) -> None:
+    with pytest.raises(UpdaterFailed):
+        updater.add_marker(container, card, DAY)
+
+    assert Store.requests == [] and Store.saved == []
 
 
 def test_a_save_the_framework_refuses_is_not_ok_and_the_card_is_as_it_was(

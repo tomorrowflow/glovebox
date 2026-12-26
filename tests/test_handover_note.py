@@ -129,6 +129,18 @@ class GroupStore(Store):
     def enumerateContactsWithFetchRequest_error_usingBlock_(  # noqa: N802
         self, request: Request, error: Any, block: Callable[[Contact, Any], None]
     ) -> tuple[bool, Any]:
+        if request.predicate[0] == "identifiers":
+            # The hypothesis about the operator's run: a card fetched by its identifier alone
+            # comes back unified, carrying the note whatever keys were asked for, and a save of it
+            # is refused. A run that fetched so would end in 134092 here as it did on the mini.
+            def unified(contact: Contact, stop: Any) -> None:
+                if "note" in contact._stored.fields:
+                    contact._keys.add(NOTE_KEY)
+                block(contact, stop)
+
+            return super().enumerateContactsWithFetchRequest_error_usingBlock_(
+                request, error, unified
+            )
         if request.predicate[0] != "group":
             return super().enumerateContactsWithFetchRequest_error_usingBlock_(
                 request, error, block
@@ -209,7 +221,7 @@ def with_note(container: str, identifier: str, given: str, number: str) -> Store
 
 
 class Scene:
-    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, test: bool) -> None:
         foundation = types.ModuleType("Foundation")
         foundation.NSDateComponents = Day  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "Contacts", note_contacts())
@@ -236,7 +248,7 @@ class Scene:
         self.config = tmp_path / "sidecar.json"
         document = {
             "gate_db": str(self.world.db),
-            "contacts": {"container": "mine", "test": True, "default_region": "DE"},
+            "contacts": {"container": "mine", "test": test, "default_region": "DE"},
         }
         self.config.write_text(json.dumps(document), encoding="utf-8")
         self.config.chmod(0o600)
@@ -254,9 +266,10 @@ class Scene:
         return dict(next(s for s in Store.cards if s.identifier == identifier).fields)
 
 
-@pytest.fixture
-def scene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Scene:
-    return Scene(tmp_path, monkeypatch)
+@pytest.fixture(params=[True, False], ids=["test container", "pinned live container"])
+def scene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Scene:
+    # The second reads every container, as the first iCloud write does.
+    return Scene(tmp_path, monkeypatch, test=request.param)
 
 
 def test_the_whole_run_over_cards_with_a_note_marks_and_groups_and_changes_nothing_else(
@@ -321,6 +334,27 @@ def test_the_fake_refuses_a_save_of_an_object_fetched_with_the_note(scene: Scene
 
     assert not ok and error.code() == REFUSED_CODE
     assert [d.label() for d in scene.fields("a")["dates"]] == ["anniversary"]
+
+
+def test_a_card_fetched_by_its_identifier_alone_is_refused_as_the_mini_refused_it(
+    scene: Scene,
+) -> None:
+    # What the updater did in the run that failed: the fake carries the note into such a fetch, so
+    # that the by-identifier path cannot come back unnoticed.
+    contacts = sys.modules["Contacts"]
+    fetch = contacts.CNContactFetchRequest.alloc().initWithKeysToFetch_(["identifier", "dates"])
+    fetch.setPredicate_(contacts.CNContact.predicateForContactsWithIdentifiers_(["a"]))
+    fetch.setUnifyResults_(False)
+    found: list[Contact] = []
+    GroupStore().enumerateContactsWithFetchRequest_error_usingBlock_(
+        fetch, None, lambda contact, stop: found.append(contact)
+    )
+    request = GroupSaving()
+    request.updateContact_(found[0].mutableCopy())
+
+    ok, error = GroupStore().executeSaveRequest_error_(request, None)
+
+    assert not ok and error.code() == REFUSED_CODE
 
 
 def test_a_second_run_over_the_same_cards_fetches_no_note_either(scene: Scene) -> None:
