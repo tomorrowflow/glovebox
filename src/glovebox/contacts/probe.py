@@ -128,11 +128,13 @@ def _targets(operation: Operation) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The cards and groups that already exist and that an operation deletes, changes or takes
     a member out of: the ones that need proof that the probe made them."""
     match operation:
-        case DeleteCard(identifier=card) | AppendPhone(identifier=card):
-            return (card,), ()
-        case AppendDate(identifier=card) | AddRelation(identifier=card):
-            return (card,), ()
-        case RemoveRelations(identifier=card):
+        case (
+            DeleteCard(identifier=card)
+            | AppendPhone(identifier=card)
+            | AppendDate(identifier=card)
+            | AddRelation(identifier=card)
+            | RemoveRelations(identifier=card)
+        ):
             return (card,), ()
         case DeleteGroup(identifier=group):
             return (), (group,)
@@ -178,12 +180,13 @@ class Writer:
 
     def save(self, operations: Sequence[Operation]) -> SaveOutcome:
         self.verify()
-        owned = self.owned() if any(_targets(o) != ((), ()) for o in operations) else None
+        owned: Artifacts | None = None
         for operation in operations:
             cards, groups = _targets(operation)
-            if owned is not None and not (
-                set(cards) <= set(owned.cards) and set(groups) <= set(owned.groups)
-            ):
+            if not (cards or groups):
+                continue
+            owned = owned or self.owned()
+            if not (set(cards) <= set(owned.cards) and set(groups) <= set(owned.groups)):
                 deleting = isinstance(operation, DeleteCard | DeleteGroup)
                 raise GuardRefused("delete_not_proven_ours" if deleting else "not_proven_ours")
         return self.backend.save(SaveRequest(self.container, tuple(operations)))

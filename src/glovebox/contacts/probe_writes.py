@@ -27,6 +27,7 @@ from glovebox.contacts.probe import (
 )
 from glovebox.contacts.probe_model import (
     HINT_LABEL,
+    HINT_NAME,
     AddCard,
     AddGroup,
     AddMember,
@@ -42,7 +43,6 @@ from glovebox.contacts.probe_model import (
     date_markers,
 )
 
-HINT_NAME = "Probe Hint"
 # What a card the probe makes already holds, so that "only the change" is a count that can differ:
 # a number, an address, a date and a related name of the operator's own.
 OTHER_DATE = "probe date"
@@ -70,6 +70,7 @@ def _update(
 ) -> bool:
     """One save that changes a card, read before and after. True if it saved and the counts
     changed as `expected` says and in no other way."""
+    expected = {field: change for field, change in expected.items() if change}
     backend, container = writer.backend, writer.container
     before = backend.field_counts(container, identifier)
     if before is None:
@@ -151,7 +152,7 @@ def _probe_hint(writer: Writer, report: Report, identifier: str, prefix: str) ->
         identifier,
         AddRelation(identifier, RelationField(HINT_LABEL, HINT_NAME)),
         fetched="relations",
-        expected={"relations": 1, "hints": 1},
+        expected={"relations": 1, "hints": 1, "hints_named": 1},
     )
     present = writer.backend.field_counts(writer.container, identifier)
     if present is None or present.hints == 0:
@@ -164,7 +165,11 @@ def _probe_hint(writer: Writer, report: Report, identifier: str, prefix: str) ->
         identifier,
         RemoveRelations(identifier, HINT_LABEL),
         fetched="relations",
-        expected={"relations": -present.hints, "hints": -present.hints},
+        expected={
+            "relations": -present.hints,
+            "hints": -present.hints,
+            "hints_named": -present.hints_named,
+        },
     )
     final = writer.backend.field_counts(writer.container, identifier)
     report.line(f"{prefix}_hint_card_as_before", final == original)

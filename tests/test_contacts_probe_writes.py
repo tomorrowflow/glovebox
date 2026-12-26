@@ -209,6 +209,17 @@ def test_an_update_that_loses_the_postal_address_or_the_photo_is_not_change_only
     assert result.lines["hand_number_readback"] == readback
 
 
+def test_a_hint_that_comes_back_with_its_label_but_not_its_name_is_not_change_only() -> None:
+    backend = world(update_policy="drops_hint_name")
+
+    result = write_run(backend)
+
+    assert result.lines["plain_hint_write_save"] == "yes"
+    assert result.lines["plain_hint_write_readback"] == "wrong_change"
+    assert result.lines["plain_hint_remove_save"] == "yes"
+    assert result.lines["plain_hint_card_as_before"] == "yes"
+
+
 def test_an_update_that_saves_and_changes_nothing_is_said_so() -> None:
     backend = world(update_policy="noop")
 

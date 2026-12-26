@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from glovebox.contacts.guard import ContainerRecord
 from glovebox.contacts.probe_model import (
     HINT_LABEL,
+    HINT_NAME,
     AccessAnswer,
     AddCard,
     AddGroup,
@@ -237,6 +238,9 @@ class FakeBackend:
             dates=len(card.dates),
             relations=len(card.relations),
             hints=sum(found.label == HINT_LABEL for found in card.relations),
+            hints_named=sum(
+                found.label == HINT_LABEL and found.name == HINT_NAME for found in card.relations
+            ),
             postal_addresses=card.postal_addresses,
             images=card.images,
         )
@@ -352,7 +356,10 @@ class FakeBackend:
         elif isinstance(operation, AppendDate):
             card.dates = (*card.dates, operation.field)
         elif isinstance(operation, AddRelation):
-            card.relations.append(operation.relation)
+            relation = operation.relation
+            if self.update_policy == "drops_hint_name":
+                relation = RelationField(relation.label, "")
+            card.relations.append(relation)
         else:
             card.relations = [r for r in card.relations if r.label != operation.label]
         if self.update_policy == "drops_postal":

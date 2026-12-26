@@ -20,6 +20,7 @@ from glovebox.contacts.framework import CONTAINER_KINDS, STATUS_WORDS
 from glovebox.contacts.guard import ContainerRecord
 from glovebox.contacts.probe_model import (
     HINT_LABEL,
+    HINT_NAME,
     AccessAnswer,
     AddCard,
     AddGroup,
@@ -236,17 +237,19 @@ class FrameworkBackend:
             c.CNContactImageDataAvailableKey,
         ]
         held = self._fetch(self._in_container(container), keys, unified=False)
-        found = [card for card in held if str(card.identifier()) == identifier]
-        if not found:
+        matching = [card for card in held if str(card.identifier()) == identifier]
+        if not matching:
             return None
-        card = found[0]
+        card = matching[0]
         relations = list(card.contactRelations())
+        hints = [r for r in relations if str(r.label() or "") == HINT_LABEL]
         return FieldCounts(
             phones=len(card.phoneNumbers()),
             emails=len(card.emailAddresses()),
             dates=len(card.dates()),
             relations=len(relations),
-            hints=sum(str(found.label() or "") == HINT_LABEL for found in relations),
+            hints=len(hints),
+            hints_named=sum(str(r.value().name() or "") == HINT_NAME for r in hints),
             postal_addresses=len(card.postalAddresses()),
             images=int(bool(card.imageDataAvailable())),
         )

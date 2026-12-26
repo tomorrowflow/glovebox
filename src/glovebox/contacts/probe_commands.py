@@ -75,6 +75,12 @@ def _verify(report: Report, writer: Writer) -> ContainerRecord | None:
     return container
 
 
+def _guard_changed(report: Report, refused: GuardRefused) -> None:
+    """The guard refused in the middle of a run: the container changed under the probe."""
+    report.line("guard_changed", True)
+    report.line("guard_reason", refused.reason)
+
+
 def _start(
     backend: Backend, report: Report, args: argparse.Namespace, context: Context
 ) -> tuple[Run, ContainerRecord] | None:
@@ -166,8 +172,7 @@ def _scratch_run(
     try:
         steps(run)
     except GuardRefused as refused:
-        report.line("guard_changed", True)
-        report.line("guard_reason", refused.reason)
+        _guard_changed(report, refused)
     finally:
         run.remove_created()
     report.line("cards_before", container.cards)
@@ -282,8 +287,7 @@ def cmd_write_check(
             lambda: probe_updates(writer, report, found[0].identifier, prefix, context.today),
         )
     except GuardRefused as refused:
-        report.line("guard_changed", True)
-        report.line("guard_reason", refused.reason)
+        _guard_changed(report, refused)
         return 1
     report.line("next_step", "look_at_the_card_in_contacts_then_run_cleanup")
     return 0

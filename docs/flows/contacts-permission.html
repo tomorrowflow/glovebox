@@ -118,7 +118,7 @@
   <tr><td>Badge that never clears</td><td class="pass">PASS</td><td>No badge.</td></tr>
   <tr><td>Measuring dialog-grant rate as success</td><td class="pass">PASS</td><td>Success is a grant that is still there after the next start, a logout, a reboot, a locked screen and a rebuilt virtualenv, not the first Allow.</td></tr>
   <tr><td>Same push to all timezones at HQ time</td><td class="pass">PASS</td><td>No push.</td></tr>
-  <tr><td>Stacking two OS dialogs back-to-back</td><td class="pass">PASS</td><td>One permission (Contacts), asked once; the write part of the probe runs later in Terminal and asks nothing.</td></tr>
+  <tr><td>Stacking two OS dialogs back-to-back</td><td class="pass">PASS</td><td>One permission (Contacts) is asked of the agent, once. The reset of step 1 also clears Terminal's grant, so Terminal asks again when it next reads (the write part); that is a later moment, reported as Terminal's, not stacked on the agent's.</td></tr>
   <tr><td>Notification deep-links to the app home screen</td><td class="pass">PASS</td><td>No notification.</td></tr>
   <tr><td>Preference changes applied client-side only</td><td class="pass">PASS</td><td>No preferences.</td></tr>
 </table></div>

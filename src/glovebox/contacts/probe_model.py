@@ -27,6 +27,7 @@ from glovebox.contacts.marker import MARKER_WORDS, is_marker_line, real_date
 PROBE_WORDS = "Glovebox probe"
 # The label of the hint, exactly (docs/prd/contacts-sync.md, "The hint").
 HINT_LABEL = "name chosen by sender (Glovebox hint)"
+HINT_NAME = "Probe Hint"  # a fictional name: what the probe writes as the hint
 
 _OWNER = re.compile(rf"{PROBE_WORDS} ([0-9a-f]{{8}})\Z")
 _GROUP = re.compile(rf"{PROBE_WORDS} ([0-9a-f]{{8}}) [0-9]+\Z")
@@ -83,13 +84,16 @@ class CardRecord:
 @dataclass(frozen=True)
 class FieldCounts:
     """How many of each field a card holds, never what is in them. `hints` is the part of
-    `relations` that carries the hint's label. The image is 1 if the card has a photo."""
+    `relations` that carries the hint's label, `hints_named` the part of those that also carries
+    the name the probe wrote (a read-back of the name, as a count). The image is 1 if the card
+    has a photo."""
 
     phones: int = 0
     emails: int = 0
     dates: int = 0
     relations: int = 0
     hints: int = 0
+    hints_named: int = 0
     postal_addresses: int = 0
     images: int = 0
 

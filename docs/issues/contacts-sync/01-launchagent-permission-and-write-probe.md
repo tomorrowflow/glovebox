@@ -21,9 +21,9 @@
 - [ ] `Operator-run:` on the mini, the write part, in the test container only: each new write on a fictional card, on a card with a hand-added note, photo and postal address, and on a card merged by hand, with the answers above for each.
 - [ ] The answers are entered in this file as a table: fixed words, yes or no, and counts, never a name, a number or an identifier.
 - [ ] No write to iCloud in this ticket.
-
-(The runbook for both operator-run parts is `docs/environments.md`, "The LaunchAgent probe and the write probe (GLB-4.01)"; the permission flow is `docs/flows/contacts-permission.html`. What is built here is `probe_commands.py` (`agent`, `write-run`, `write-setup`, `write-check`), `probe_writes.py` and `deploy/launchd/glovebox.contacts-probe.plist`.)
 - [ ] **If the permission part fails, tickets 02 to 05 do not start** and the runtime is grilled again. If an update of a card with a note, or of a merged card, fails, ticket 03 does not start and the handover is grilled again.
+
+The runbook for both operator-run parts is `docs/environments.md`, "The LaunchAgent probe and the write probe (GLB-4.01)"; the permission flow is `docs/flows/contacts-permission.html`. What is built here is `probe_commands.py` (`agent`, `write-run`, `write-setup`, `write-check`), `probe_writes.py` and `deploy/launchd/glovebox.contacts-probe.plist`.
 
 ## Answers (the operator's, entered here)
 
