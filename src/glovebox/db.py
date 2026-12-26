@@ -5,9 +5,10 @@ statement or transaction needs.
 
 A release that adds a table migrates the database when it first opens it (`prepare`, `create
 table if not exists`): the tables of the Contacts sync (GLB-4.02: `contacts_sync`,
-`contacts_baseline`, `contacts_missing`, `contacts_removals`) are new and additive, change no
-column of an older table and are ignored by an older release, so a rollback is the backup the
-operator made first (`docs/environments.md`, "Migrating the gate's database").
+`contacts_baseline`, `contacts_missing`, `contacts_removals`; GLB-4.04: `contacts_written`, the
+keyed digests the sync wrote to Contacts) are new and additive, change no column of an older table
+and are ignored by an older release, so a rollback is the backup the operator made first
+(`docs/environments.md`, "Migrating the gate's database").
 """
 
 import os
@@ -86,6 +87,13 @@ create table if not exists contacts_missing (
 create table if not exists contacts_removals (
     applied text not null,
     lines integer not null
+);
+create table if not exists contacts_written (
+    digest text primary key,
+    kind text not null check (kind in ('candidate', 'addition')),
+    state text not null check (
+        state in ('intended', 'waiting', 'added', 'confirmed', 'closed', 'declined')
+    )
 );
 create table if not exists tokens (
     id text primary key,

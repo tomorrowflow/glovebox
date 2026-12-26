@@ -24,7 +24,13 @@ from tests.reconcile_world import BOB, ELLA, World, fillers, person
 from tests.sync_world import Scene, at
 
 SCHEMA_BEFORE = Path(__file__).with_name("schema_before_contacts_sync.sql")
-NEW_TABLES = {"contacts_sync", "contacts_baseline", "contacts_missing", "contacts_removals"}
+NEW_TABLES = {
+    "contacts_sync",
+    "contacts_baseline",
+    "contacts_missing",
+    "contacts_removals",
+    "contacts_written",  # GLB-4.04: added by the release after this one
+}
 KEY = bytes(range(32))
 
 
@@ -84,7 +90,7 @@ def old(tmp_path: Path) -> Path:
     return path
 
 
-def test_opening_an_old_database_adds_the_four_tables_and_changes_nothing_that_was_there(
+def test_opening_an_old_database_adds_the_new_tables_and_changes_nothing_that_was_there(
     old: Path,
 ) -> None:
     before_names = tables(old)
