@@ -29,8 +29,9 @@ from dataclasses import dataclass
 
 from glovebox.contacts.card import card_label, card_name
 from glovebox.contacts.duplicates import DuplicateSet, Fate, find_duplicates, member_name
+from glovebox.contacts.framework_api import StoredCard
 from glovebox.contacts.group_book import GroupRead
-from glovebox.contacts.plan import find_adoption
+from glovebox.contacts.plan import Adoption, find_adoption
 from glovebox.label_import import shown
 
 
@@ -79,16 +80,15 @@ class HandoverPlan:
         return not (self.to_mark or self.offered)
 
 
-def plan_handover(
+def _split_adopted(
     read: GroupRead,
     labeled: Collection[str],
     ties: Sequence[tuple[str, str]],
     country_code: str | None,
-    region: str | None,
-) -> HandoverPlan:
-    """What the handover offers for the cards of `read` (read with its groups' members). `labeled`
-    are the identities the gate holds a label for and `ties` its ties. `region` is only the word
-    the plan shows; `country_code` is what joins a number in national form."""
+) -> tuple[list[StoredCard], Adoption, list[ToMark], int, int]:
+    """The readable cards of `read`, their adoption, the adopted cards of the pinned container that
+    carry no mark, how many adopted cards carry the mark and how many unmarked ones are in another
+    container: the one place that says which cards may be marked."""
     readable = [stored for stored in read.cards if stored.card.problem is None]
     adoption = find_adoption([stored.card for stored in readable], labeled, ties, country_code)
     to_mark: list[ToMark] = []
@@ -101,7 +101,34 @@ def plan_handover(
             to_mark.append(ToMark(stored.identifier, card_name(stored.card) or ""))
         else:
             elsewhere += 1
+    return readable, adoption, to_mark, marked, elsewhere
 
+
+def cards_to_mark(
+    read: GroupRead,
+    labeled: Collection[str],
+    ties: Sequence[tuple[str, str]],
+    country_code: str | None,
+) -> tuple[ToMark, ...]:
+    """The cards that may be marked as `read` shows them now: adopted, in the pinned container,
+    readable and unmarked. The marking run asks it again on every fresh read, so that a card that
+    stopped qualifying since the plan was shown is not marked (`marking.CardMarker.mark`)."""
+    return tuple(_split_adopted(read, labeled, ties, country_code)[2])
+
+
+def plan_handover(
+    read: GroupRead,
+    labeled: Collection[str],
+    ties: Sequence[tuple[str, str]],
+    country_code: str | None,
+    region: str | None,
+) -> HandoverPlan:
+    """What the handover offers for the cards of `read` (read with its groups' members). `labeled`
+    are the identities the gate holds a label for and `ties` its ties. `region` is only the word
+    the plan shows; `country_code` is what joins a number in national form."""
+    readable, adoption, to_mark, marked, elsewhere = _split_adopted(
+        read, labeled, ties, country_code
+    )
     found = find_duplicates(read, labeled, ties, country_code)
     carrying = [each for each in found.sets if any(member.marked for member in each.members)]
     sets = tuple(each for each in carrying if each.fate is Fate.GROUP)

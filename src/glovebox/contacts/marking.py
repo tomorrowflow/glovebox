@@ -6,10 +6,14 @@ mark `added by Glovebox` (`CardUpdater.add_marker`). Everything that decides is 
 updater and the book and so over fakes in the tests, and **no save is assumed all or nothing**
 (GLB-3.07):
 
-1. the book is read afresh, the pinned container's cards alone, and a card that carries the mark
-   already is never marked again, whoever put it there;
-2. each card is **one save of its own**, and before it the guard of a test container is checked on
-   a fresh listing (`live.pinned_container`), so that every save is made for the pinned container;
+1. the book is read afresh, and a card that carries the mark already is never marked again,
+   whoever put it there;
+2. each card is **one save of its own**, and before it the card must still be **due**: adopted, in
+   the pinned container and unmarked on the read just made, by the rule of the plan
+   (`handover.cards_to_mark`, over every container read, since an identity another container's
+   card shares adopts neither), so that a card that stopped qualifying since the plan was shown is
+   not marked; the guard of a test container is checked on a fresh listing
+   (`live.pinned_container`), so that every save is made for the pinned container;
 3. the book is read again, and the card is looked for by its identifier: it is marked when it now
    carries the mark and is, in every field the reader sees, the card it was before. **What is there
    decides and never what a save answered**: a save that answered no and did it counts, a save
@@ -23,7 +27,7 @@ next run offers again: nothing is remembered but what the cards say. Taking a ca
 operator's, by deleting its date in Contacts.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import date
@@ -31,7 +35,7 @@ from datetime import date
 from glovebox.contacts.book import BookRefused, Refusal
 from glovebox.contacts.config import ContactsConfig
 from glovebox.contacts.framework_api import NotInstalled, StoredCard
-from glovebox.contacts.group_book import GroupBook
+from glovebox.contacts.group_book import GroupBook, GroupRead
 from glovebox.contacts.handover import ToMark
 from glovebox.contacts.live import pinned_container
 from glovebox.contacts.updater_api import CardUpdater, UpdaterFailed
@@ -56,22 +60,30 @@ class CardMarker:
         self._book = book
         self._factory = factory
 
-    def mark(self, cards: Sequence[ToMark], *, day: date) -> Marked:
-        """Mark `cards`, one save each, in the pinned container, and read each back. A refusal of
+    def mark(
+        self, cards: Sequence[ToMark], *, day: date, due: Callable[[GroupRead], Collection[ToMark]]
+    ) -> Marked:
+        """Mark `cards`, one save each, in the pinned container, and read each back. `due` says,
+        for a read, which cards may be marked now (`handover.cards_to_mark`: adopted, in the
+        pinned container, unmarked); a card that is not among them on the read before its save is
+        not marked and stops the run, so that a card that stopped being adopted since the plan was
+        shown (an earlier save, or the operator, changed the book) is never marked. A refusal of
         the read itself (the permission, the pin) is raised before anything is saved."""
         try:
             updater = self._factory()
         except NotInstalled:
             raise BookRefused(Refusal.NO_READER) from None
-        held = self._held()
+        read = self._book.read()
         marked = skipped = 0
         for card in cards:
-            before = held.get(card.identifier)
+            before = _held(read).get(card.identifier)
             if before is None:
                 return Marked(marked, len(cards), skipped, Refusal.MARKS_STOPPED)
             if before.card.marked:
                 skipped += 1
                 continue
+            if card.identifier not in {each.identifier for each in due(read)}:
+                return Marked(marked, len(cards), skipped, Refusal.MARKS_STOPPED)
             try:
                 pinned = pinned_container(updater.containers(), self._config)
                 # The answer of the save, and an error of the framework, are not looked at: the
@@ -79,17 +91,18 @@ class CardMarker:
                 # failure, and one that said yes and did not is.
                 with suppress(UpdaterFailed):
                     updater.add_marker(pinned.identifier, card.identifier, day)
-                held = self._held()
+                read = self._book.read()
             except UpdaterFailed:
                 return Marked(marked, len(cards), skipped, Refusal.ENUMERATION)
             except BookRefused as refused:
                 return Marked(marked, len(cards), skipped, refused.reason)
-            after = held.get(card.identifier)
+            after = _held(read).get(card.identifier)
             if after is None or after.card != replace(before.card, marked=True):
                 return Marked(marked, len(cards), skipped, Refusal.MARKS_STOPPED)
             marked += 1
         return Marked(marked, len(cards), skipped)
 
-    def _held(self) -> dict[str, StoredCard]:
-        """The cards of the pinned container as stored, by identifier, read now."""
-        return {stored.identifier: stored for stored in self._book.read(pinned_only=True).cards}
+
+def _held(read: GroupRead) -> dict[str, StoredCard]:
+    """The cards of the pinned container as stored, by identifier."""
+    return {stored.identifier: stored for stored in read.cards if stored.container == read.pinned}

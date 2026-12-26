@@ -386,6 +386,39 @@ def test_the_guard_of_a_test_container_is_checked_on_a_fresh_listing_before_each
     assert drifting.calls == ["containers", "save:1", "containers"]
 
 
+def test_a_card_that_stops_being_adopted_during_the_run_is_not_marked(scene: Scene) -> None:
+    def loses_its_number() -> None:
+        scene.mine.cards[1] = replace(scene.mine.cards[1], numbers=("+4915559998",), emails=())
+
+    scene.updater.before_save[1] = loses_its_number
+
+    result = scene.run(typed="y\n")
+
+    assert result.err == f"glovebox: {Refusal.MARKS_STOPPED.value}\n"
+    assert "marked 1 of 3 cards" in result.out
+    assert scene.updater.saved_cards() == [scene.mine.ids[0]]
+    assert scene.marked() == ["Bob Sample"]
+
+
+def test_a_card_whose_identity_a_card_elsewhere_takes_during_the_run_is_not_marked(
+    tmp_path: Path,
+) -> None:
+    scene = Scene(tmp_path, BOB_CARD, ELLA_CARD, CARA_CARD, test=False)
+    scene.write_config(container=MINE, test=False)
+
+    def shared_by_a_card_elsewhere() -> None:
+        scene.cloud.add(person("Elle", "Twin", numbers=(ELLA,), emails=(ELLA_MAIL,)))
+
+    scene.updater.before_save[1] = shared_by_a_card_elsewhere
+
+    result = scene.run(typed="y\n")
+
+    # An identity that two cards hold adopts neither: Ella's card is not marked, and the run stops.
+    assert "marked 1 of 3 cards" in result.out
+    assert scene.updater.saved_cards() == [scene.mine.ids[0]]
+    assert scene.marked() == ["Bob Sample"] and scene.marked(scene.cloud) == []
+
+
 def test_a_card_that_is_gone_when_its_turn_comes_stops_the_run(scene: Scene) -> None:
     def merged_by_hand() -> None:
         scene.mine.merge(scene.mine.ids[1], scene.mine.ids[2], person("Ella", "Merged"))

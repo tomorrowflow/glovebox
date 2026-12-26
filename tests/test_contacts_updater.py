@@ -380,22 +380,21 @@ def test_the_fake_refuses_a_property_that_was_not_fetched_and_a_setter_of_it() -
         contact.mutableCopy().setDates_([])
 
 
-def test_the_card_is_found_in_the_container_by_its_identifier_and_its_dates_are_fetched_alone(
+def test_the_card_is_fetched_as_stored_in_its_container_with_its_dates_and_picked_by_identifier(
     updater: PyObjCUpdater,
 ) -> None:
     updater.add_marker("mine", "a", DAY)
 
-    [found, fetched] = Store.requests
-    assert (found.keys, found.predicate, found.unify) == (
-        ["identifier"],
+    # One fetch, the probe's: the container's cards as stored (never unified), the identifier
+    # and the dates key and no other, and never a fetch of a card by its identifier alone, which
+    # the operator's run of GLB-4.03 had refused (error 134092) on a card with a note.
+    [fetched] = Store.requests
+    assert (fetched.keys, fetched.predicate, fetched.unify) == (
+        ["identifier", "dates"],
         ("container", "mine"),
         False,
     )
-    assert (fetched.keys, fetched.predicate, fetched.unify) == (
-        ["identifier", "dates"],
-        ("identifiers", ["a"]),
-        False,
-    )
+    assert "note" not in fetched.keys
 
 
 def test_one_save_request_updates_one_card_and_sets_only_its_dates(updater: PyObjCUpdater) -> None:
@@ -462,14 +461,15 @@ def test_a_card_that_has_the_mark_is_refused_and_nothing_is_saved(updater: PyObj
         ("no-such-container", "a"),
     ],
 )
-def test_a_card_that_the_named_container_does_not_hold_is_refused_before_it_is_fetched_or_saved(
+def test_a_card_that_the_named_container_does_not_hold_is_refused_and_never_saved(
     updater: PyObjCUpdater, container: str, card: str
 ) -> None:
     with pytest.raises(UpdaterFailed):
         updater.add_marker(container, card, DAY)
 
     assert Store.saved == []
-    assert all("dates" not in request.keys for request in Store.requests)
+    # An empty identifier is refused before anything is asked of the framework.
+    assert (Store.requests == []) == (not container or not card)
 
 
 def test_a_save_the_framework_refuses_is_not_ok_and_the_card_is_as_it_was(

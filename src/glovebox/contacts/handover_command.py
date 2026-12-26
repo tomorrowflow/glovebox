@@ -24,6 +24,7 @@ groups say. Names are on a terminal only; what is printed after a write is count
 database is opened read-only, for its labels and ties, and never written.
 """
 
+from collections.abc import Callable, Collection
 from datetime import date
 from pathlib import Path
 from typing import TextIO
@@ -39,8 +40,14 @@ from glovebox.contacts.duplicates_command import (
     counted,
     gate_ties,
 )
-from glovebox.contacts.group_book import GroupBook
-from glovebox.contacts.handover import HandoverPlan, ToMark, lines_of, plan_handover
+from glovebox.contacts.group_book import GroupBook, GroupRead
+from glovebox.contacts.handover import (
+    HandoverPlan,
+    ToMark,
+    cards_to_mark,
+    lines_of,
+    plan_handover,
+)
 from glovebox.contacts.marking import CardMarker
 from glovebox.label_import import shown
 from glovebox.suggest.numbers import country_code
@@ -83,7 +90,9 @@ def handover(
         if groups:
             _make_groups(book, first, groups, out)
         if cards:
-            _mark(marker, cards, day, out)
+            labeled, ties = gate_ties(gate_db)
+            # The same rule of adoption as the plan, over each fresh read of the run.
+            _mark(marker, cards, day, lambda read: cards_to_mark(read, labeled, ties, code), out)
     return 0
 
 
@@ -155,8 +164,14 @@ def _make_groups(book: GroupBook, plan: HandoverPlan, chosen: list[int], out: Te
     raise BookRefused(Refusal.GROUP_WRITE)
 
 
-def _mark(marker: CardMarker, cards: list[ToMark], day: date, out: TextIO) -> None:
-    done = marker.mark(cards, day=day)
+def _mark(
+    marker: CardMarker,
+    cards: list[ToMark],
+    day: date,
+    due: Callable[[GroupRead], Collection[ToMark]],
+    out: TextIO,
+) -> None:
+    done = marker.mark(cards, day=day, due=due)
     line = f"marked {done.marked} of {counted(done.wanted, 'card')}"
     print(f"{line}, {done.skipped} already marked" if done.skipped else line, file=out)
     if done.stopped is not None:

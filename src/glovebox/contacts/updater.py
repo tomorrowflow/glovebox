@@ -8,8 +8,9 @@ the gate loads reaches it (`live.pyobjc_updater` imports it only when a card is 
 
 It holds no decision. It executes the one operation of `updater_api.py`, add the marker, and no
 other: it looks the card up in the container it is given (an empty identifier, which would mean the
-default container, is refused first), fetches the card's identifier and its labeled dates and no
-other key, refuses a card that already has the mark, and saves a mutable copy whose dates are the
+default container, is refused first), fetches the container's cards as stored, with the identifier
+and the labeled dates and no other key (never the note, and never a unified card), refuses a card
+that already has the mark, and saves a mutable copy whose dates are the
 ones the card had and one more. A property that was not fetched cannot be changed (Apple's
 documentation of `CNMutableContact`), so the name, the numbers, the addresses, the photo, the note,
 the postal addresses and every other field of the card are not in the object that is saved. It
@@ -18,7 +19,7 @@ What the framework did with the request is not taken from its answer: the caller
 back (`contacts/marking.py`).
 
 It cannot run on the factory nodes (Linux). Its shape comes from Apple's documentation
-(`CNSaveRequest.update`, `CNContact.predicateForContacts(withIdentifiers:)`), the PyObjC bridge's
+(`CNSaveRequest.update`), the PyObjC bridge's
 rules (a method's trailing `NSError **` is passed as `None` and comes back in the result tuple) and
 what the probe (GLB-3.01) used; `tests/test_contacts_updater.py` runs it over a fake of the
 framework's modules that refuses a property that was not fetched, and the real one is the operator's
@@ -68,14 +69,17 @@ class PyObjCUpdater:
         # An empty container identifier would mean the default container.
         if not container or not card:
             raise UpdaterFailed
-        # Only the identifier is fetched: the card is found in the container by it alone.
+        # The card is fetched where the probe of GLB-4.01 fetched the card it updated, which
+        # worked on a card with a note, a photo and a postal address: in the one container, as
+        # stored, with the dates key and the identifier, and picked by its identifier. A fetch of
+        # the card by its identifier alone is not made (the operator's run of GLB-4.03 had every
+        # save of a card with a note refused, error 134092).
         in_container = self._c.CNContact.predicateForContactsInContainerWithIdentifier_(container)
-        if card not in {str(contact.identifier()) for contact in self._fetch(in_container, [])}:
-            raise UpdaterFailed
-        found = self._fetch(
-            self._c.CNContact.predicateForContactsWithIdentifiers_([card]),
-            [self._c.CNContactDatesKey],
-        )
+        found = [
+            contact
+            for contact in self._fetch(in_container, [self._c.CNContactDatesKey])
+            if str(contact.identifier()) == card
+        ]
         if len(found) != 1:
             raise UpdaterFailed
         contact = found[0]
