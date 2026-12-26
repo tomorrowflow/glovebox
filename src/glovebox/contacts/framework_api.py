@@ -6,7 +6,9 @@ interface of its own, wrote groups to a test container before): add a group of t
 `Glovebox: duplicates N` with members, delete a group of that name, and take the cards out of
 one (the step before a deletion that the framework refused). There is no method that changes or
 deletes a card, merges or links, and none that deletes any other group or a container; the card
-writer of new cards is GLB-3.07's own interface (`writer_api.py`). `contacts/framework.py` is the
+writer of new cards is GLB-3.07's own interface (`writer_api.py`), and the one change to a card that
+exists, the marker's date, is GLB-4.03's (`updater_api.py`). Its one read of a group's cards is
+`group_members` (GLB-4.03). `contacts/framework.py` is the
 PyObjC implementation, the one file that imports the framework; everything that decides anything
 (the permission states, the pin, the guard, whether a read is whole, which groups are the
 sidecar's) is in `contacts/live.py` and `contacts/group_book.py`, over this protocol, where a fake

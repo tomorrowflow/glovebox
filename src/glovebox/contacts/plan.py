@@ -118,7 +118,7 @@ class Plan:
         )
 
 
-@dataclass(frozen=True)
+@dataclass
 class Adoption:
     """Which of `cards` are adopted, and what joins the gate's labeled identities to them: the
     one rule of the reconciliation (here) and of the handover (`contacts/handover.py`). A card
@@ -173,22 +173,21 @@ def find_adoption(
         if identity in stored:
             tied.setdefault(identity, set()).add(join_key(card_identity) or card_identity)
 
-    found_adoption = Adoption(on_card, owners, rows, messenger_only, tied, {}, [], [])
+    adoption = Adoption(on_card, owners, rows, messenger_only, tied, {}, [], [])
     for identity in messenger_only:
-        places = found_adoption.tied_cards(identity)
+        places = adoption.tied_cards(identity)
         if len(places) == 1:
-            found_adoption.followers.setdefault(next(iter(places)), []).append(identity)
+            adoption.followers.setdefault(next(iter(places)), []).append(identity)
         elif places:
-            found_adoption.tied_to_two.append(
+            adoption.tied_to_two.append(
                 Shared(tuple(card_name(cards[place]) or "" for place in sorted(places)))
             )
-    found_adoption.adopted.extend(
+    adoption.adopted.extend(
         place
         for place in range(len(cards))
-        if any(rows.get(key) for key in found_adoption.owned(place))
-        or place in found_adoption.followers
+        if any(rows.get(key) for key in adoption.owned(place)) or place in adoption.followers
     )
-    return found_adoption
+    return adoption
 
 
 def plan_reconciliation(

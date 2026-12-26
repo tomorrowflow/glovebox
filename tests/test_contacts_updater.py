@@ -494,6 +494,24 @@ def test_a_read_that_fails_is_a_failure_with_no_text_of_the_framework(
     assert str(failed.value) == "" and Store.saved == []
 
 
+@pytest.mark.parametrize("raising", ["mutableCopy", "execute"])
+def test_an_exception_of_the_framework_is_a_failure_with_none_of_its_text(
+    updater: PyObjCUpdater, monkeypatch: pytest.MonkeyPatch, raising: str
+) -> None:
+    def boom(*args: Any) -> Any:
+        raise RuntimeError(ERROR_TEXT)
+
+    if raising == "mutableCopy":
+        monkeypatch.setattr(Contact, "mutableCopy", boom)
+    else:
+        monkeypatch.setattr(Store, "executeSaveRequest_error_", boom)
+
+    with pytest.raises(UpdaterFailed) as failed:
+        updater.add_marker("mine", "a", DAY)
+
+    assert str(failed.value) == "" and failed.value.__cause__ is None
+
+
 def test_the_listing_is_the_readers_with_counts_and_no_card_field(updater: PyObjCUpdater) -> None:
     found = updater.containers()
 

@@ -4,9 +4,9 @@ around it.
 The adapter cannot run on the factory nodes, so two kinds of test stand for it. Structural ones
 read what the code can do: the interface of the reader has no call that changes or deletes a card
 and saves nothing but a reserved group and its removal, the adapter's source names no card-changing
-call and no key beyond the ones the spec allows, the framework is imported by the three backends
-only (the reader's, the probe's and the writer's of GLB-3.07), and no module the gate loads reaches
-it. And a fake of the
+call and no key beyond the ones the spec allows, the framework is imported by the four backends
+only (the reader's, the probe's, the writer's of GLB-3.07 and the updater's of GLB-4.03), and no
+module the gate loads reaches it. And a fake of the
 framework's own module (`Contacts`, built from Apple's documentation: a contact refuses a property
 that was not fetched, an enumeration reports its error in the result tuple) runs the adapter's
 code: what it fetches, how it unifies, what it turns a contact into and how it fails. The real

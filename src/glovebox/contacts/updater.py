@@ -55,6 +55,16 @@ class PyObjCUpdater:
             raise UpdaterFailed from None
 
     def add_marker(self, container: str, card: str, day: date) -> Saved:
+        try:
+            return self._add_marker(container, card, day)
+        except UpdaterFailed:
+            raise
+        except Exception:
+            # Only that it failed: the framework's message can quote what it was asked about, and
+            # the caller reads the card back to see what, if anything, was done.
+            raise UpdaterFailed from None
+
+    def _add_marker(self, container: str, card: str, day: date) -> Saved:
         # An empty container identifier would mean the default container.
         if not container or not card:
             raise UpdaterFailed

@@ -133,7 +133,8 @@ def gate_ties(gate_db: Path | None) -> tuple[set[str], list[tuple[str, str]]]:
 
 
 class Asker:
-    """Questions on the terminal. The end of the input and anything but `y` are a no."""
+    """Questions on the terminal. Anything but `y` is a no, and the end of the input is answered
+    `q`, which the questions that have a stop (the handover's `p`) take as one."""
 
     def __init__(self, out: TextIO, stdin: TextIO) -> None:
         self._out = out
