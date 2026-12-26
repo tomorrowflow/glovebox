@@ -153,6 +153,37 @@ Finds the cards that are probably one person and puts each set into a temporary 
 
 **Operator-run:** the first writes to Contacts, in a test container and then in iCloud, are the operator's steps (`docs/environments.md`, "Grouping duplicates (GLB-3.08)"). The first step of that run, and of any other that can write to the gate or to Contacts, is a mode-`0600` backup of the gate's database.
 
+### The handover: `glovebox contacts handover` (GLB-4.03)
+
+```sh
+glovebox contacts handover --config ~/Documents/glovebox-sidecar/sidecar.json
+```
+
+Hands your own **adopted** cards over to Glovebox, on the terminal and by your answer, so that the sync of a later release may add numbers and addresses to them (`docs/prd/contacts-sync.md`, "The handover"). **It never runs by itself**: the sync never marks a card, and "one-time" is read as "never by itself", so it can be run again, and it always asks. It has no `--yes`, and off a terminal (input or output not a terminal) it prints its counts and writes nothing. **It changes nothing of a card but one date**: the mark `added by Glovebox`, dated the day of the run, is added to the card's dates. The name, numbers, addresses, notes, photo, postal addresses, birthday and every other date of the card stay as they are, and no card is deleted, merged or linked.
+
+- **What the mark now means.** Until now it said "Glovebox made this card". From the handover on it says "Glovebox may add numbers and addresses to this card". It is still no authority for a label. **Taking a card back is deleting that date in Contacts**: the sync then adds nothing to it, and the next handover offers the card again, which is what `p` is for.
+- **Which cards.** The adopted cards of the pinned container that carry no mark (an adopted card is one with an identity that only it holds and that the gate has a label for, or one a messenger-only ID is tied to alone: the rule of `label import`, never a name). An adopted card of another container is counted and never marked, because every write is made in the one pinned container; a card that carries the mark is not marked twice, and a card that is not adopted is never marked.
+- **The plan.** On a terminal, the counts and then the names:
+
+  ```
+  contacts: the default CardDAV container, 1608 cards read, region DE
+  adopted cards: 145 (33 carry the mark, 112 do not)
+  duplicates groups for marked cards that share a number or address with another card (11 sets, 0 have a group)
+   to mark as writable by Glovebox (112)
+   in another container, not marked (0)
+  kept as they are: 6 numbers or addresses in the gate only
+  same label on a marked card and another adopted card, not joined (2)
+  ```
+
+  The numbers and addresses in the gate only are left as they are: no card is made and no label changes. **The same label on a marked card and another adopted card** is a count for your eye, with the label on the terminal: two cards for one person, one with the number and one with the address, share nothing a store tied together, so nothing is joined by it, and merging them is yours. Off a terminal the plan is those seven lines, with no name, number, address or identifier.
+- **The groups, asked first.** `create 11 groups in the default CardDAV container? [y/N/p]` makes `Glovebox: duplicates N` for the sets of `contacts duplicates` (a shared number, a shared address, a tie to both) in which a card carries the mark when the run begins, under free numbers. It **never removes a group**, and never makes one for a set that has one: a group of a reserved name that already holds at least two of its cards. The set limits of `contacts duplicates` hold (more than 5 cards is a shared identity, fewer than two cards in the pinned container is not grouped), and the sets that are left out for them are counted. `p` asks each set. After you merge a pair, the merged card carries the mark and is writable.
+- **The marks.** `mark 112 cards in the default CardDAV container as writable by Glovebox? [y/N/p]`. Each card is one save of its own, the book is read before and after it, and **what is there decides, never what a save answered**: a card is counted as marked when it carries the mark and is, in every field the command reads, the card it was. The first failure stops the run and says how many are marked (`marked 3 of 5 cards`); the cards that are marked stay, and a run again offers the ones that are left. `p` asks card by card (`y` marks it, anything else skips it, `q` or the end of the input stops asking), which is how the first five cards are marked, looked at in Contacts and on the phone, and followed by the rest.
+- **Reruns.** Nothing is remembered but what the cards and the groups say. A second run after a whole first one offers nothing (`nothing to change`), and one after an interrupted first one offers what is left: the cards that carry no mark, and the sets that have no group. Anything but `y` or `p` writes nothing, and the exit status is 1 when you were asked and confirmed nothing.
+- **One run at a time, and a plan that moved.** After your last answer the book is read again and the plan computed again, under the lock of the pinned container that `contacts duplicates` and the sync take too: if the plan differs, or another command holds the lock, nothing is written. The groups are made first; if one is not, the counts are printed and no card is marked.
+- **Read and written.** The cards of every container are read (a test container's alone), with the fields `label import` reads and each card's identifier; the gate's database is opened read-only, for the labels and ties, and never written (a config that names none is refused). What is written to Contacts is the groups above and, for a card to mark, its dates: the framework is asked for the card's identifier and its labeled dates and for nothing else, so that nothing else of the card is in the object that is saved. A config whose `marker` is `note` is refused: the handover adds a date field, which that config would never read back.
+
+**Operator-run:** the first writes to Contacts of this command are the operator's steps, in a test container and then in iCloud (`docs/environments.md`, "Handing the adopted cards over (GLB-4.03)"), and begin with a mode-`0600` backup of the gate's database and, for iCloud, a Contacts archive. Reports are counts and yes or no, never a name, a number or an identifier.
+
 ### Suggesting from Contacts: `label suggest` (GLB-3.06)
 
 ```sh

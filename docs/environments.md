@@ -362,6 +362,45 @@ If a state is `held` or `incomplete_read`, nothing was lost: read `contacts stat
 
 **A sync taken out of the scheduler on purpose** (GLB-4.05 and later) reads `stopped` once its last scheduled run is 45 minutes old. `glovebox contacts status --unscheduled` forgets that run and nothing else.
 
+## Handing the adopted cards over: the operator's run (GLB-4.03)
+
+`glovebox contacts handover --config PATH` (`docs/contact-labels.md`, "The handover") is the first command of the sidecar that **changes a card that exists**, and what it changes is one date: the mark `added by Glovebox`, added to the dates of an adopted card of the pinned container. It also makes duplicates groups (`Glovebox: duplicates N`) and removes none. It is **operator-run**, in Terminal.app on the mini, from the checkout, with the `contacts` extra installed, and never started by the sync. It reads the gate's database and never writes it. It changes more cards in one answer than anything before it, so the first iCloud write goes in steps. Report counts and yes or no, never a name, a number or an identifier.
+
+**Backup first.** Every step below that can write to Contacts starts from a backup of the gate's database, mode `0600`, beside it, made before the run (the commands of step 1 of "Grouping duplicates", `GLOVEBOX_DB` set to the database the config's `gate_db` names). The command does not write the gate, and the backup is what lets you say so afterwards. **Before this ticket is merged, a run on the service database is answered `n` to every write question**; the `y` answers on the iCloud container wait for the merged checkout. For the first iCloud write add **a Contacts archive** (Contacts.app, File, Export, Contacts Archive), your own step: it is the one way to get a card back if a save did something the read-back cannot see.
+
+**A. In the test container, with a scratch gate** (`scratch/gate.db` and a `test.json` over it, as in "Suggesting from Contacts"; nothing here touches the service database or iCloud):
+
+1. **Back up the scratch gate, mode `0600`, beside it**, with `GLOVEBOX_DB` set to **the database the config's `gate_db` names**:
+
+   ```sh
+   umask 077
+   BACKUP="$GLOVEBOX_DB.backup-$(date +%Y%m%dT%H%M%S)"
+   sqlite3 "$GLOVEBOX_DB" ".backup '$BACKUP'"
+   chmod 600 "$BACKUP"
+   stat -f '%Lp' "$BACKUP"   # prints 600
+   sqlite3 "$BACKUP" "pragma integrity_check"   # prints ok
+   ```
+
+   Report that the mode is `600` and the check says `ok`.
+2. **The cast, by hand.** In the test container (at most 50 cards, not the default): two fictional cards, **A** and **B**, each with a phone number, a note, a photo and a postal address, all typed or picked by hand; a card **C** with a number the gate has no label for; and a pair **D1** and **D2** that share a phone number, **D1** with a date field you add by hand, labeled `added by Glovebox`. Label the numbers of A, B and D with `label add` against the scratch gate. `.venv/bin/glovebox contacts check --config ~/Documents/glovebox-sidecar/test.json`: note the card count and the group count.
+3. `.venv/bin/glovebox contacts handover --config ~/Documents/glovebox-sidecar/test.json`, answered `n`. Report the counts (`adopted cards`, how many carry the mark, `to mark`, `sets`) and that it asked `create 1 group` and then `mark 2 cards ... [y/N/p]`. Run it once more with its output piped (`| cat`): it must print the plan's counts and nothing else, no name (yes or no), and `contacts check` shows the same card and group counts (yes or no).
+4. The same command, answered `y` to both questions. Report `created 1 group` and `marked 2 of 2 cards`, from `contacts check` that the card count is unchanged and the group count rose by 1, and, **by sight in Contacts**, that A and B each show a date `added by Glovebox` with today's date, **and their note, photo and postal address are as you left them** (yes or no each), and that C is not marked (yes or no).
+5. **A second run changes nothing.** The command again, answered `y`: `nothing to change` and the card count is the same (yes or no).
+6. **Merge the pair by hand.** In Contacts select the cards of `Glovebox: duplicates 1` and choose Card, Merge Selected Cards. `contacts check`: the card count is **one fewer** (the merge is the only change of it), and **the merged card still shows the date** `added by Glovebox` (yes or no). The command again, answered `n`: the merged card is counted as carrying the mark, and the set no longer has two cards (counts).
+7. **Taking a card back.** Delete the date of A in Contacts by hand. The command again, answered `p`, `y` for A (the one card it asks about), then it ends: `marked 1 of 1 card`; the card count is unchanged (yes or no).
+8. **The gate is as it was.** `sqlite3 "$GLOVEBOX_DB" "select count(*) from contact_labels"` against the scratch database and its backup: the same count.
+
+**B. The first iCloud write** (`sidecar.json` of the GLB-3.05 run: the service's `gate_db`, `"container"` the iCloud container's identifier, no `"test"`). Not before A has passed, and not before this ticket is merged for the `y` answers:
+
+1. **Back up the service's gate database, mode `0600`, beside it**, with the gate's own environment (`set -a; . ~/.config/glovebox/gate.env; set +a`), by the commands of step 1 of A. Report mode `600`, `ok`, and that the three counts of "Deploying a release that migrates the database" (labels, accounts, tokens) are the same in the backup and the live file. **Then the Contacts archive**, and report that the file is there (yes or no).
+2. `.venv/bin/glovebox contacts check --config ~/Documents/glovebox-sidecar/sidecar.json`: report the iCloud container's **card count and group count before**.
+3. `.venv/bin/glovebox contacts handover --config ~/Documents/glovebox-sidecar/sidecar.json`, answered `n`. Read the plan on the terminal (names stay there) and report its counts: `adopted cards` and how many carry the mark, `to mark`, `in another container`, `sets` and how many have a group, `kept as they are`, `same label`. **Before the ticket is merged, stop here**: this is the run answered `n`.
+4. After the merge, from the merged checkout: the command, answered `y` to the groups and `p` to the marks, then `y` for the **first five cards** and `q`. Report `marked 5 of 5 cards` and the groups made. **Look at those five in Contacts on the Mac and on the phone** and report, for each of the two, that the card shows the date `added by Glovebox` with today's date and that its name, numbers, photo and notes are unchanged (yes or no). `contacts check`: the card count is unchanged.
+5. The command again, answered `y` to the marks: the rest. Report the counts it printed, that the card count is unchanged, and `contacts check`'s group count.
+6. **A second run.** The command again: report its counts. `to mark (0)` is expected; the groups it offers now are the duplicate sets among the cards you just made writable (a number, not a name). Answer `n` to anything you have not looked at. Compare the service database's three counts with the backup's, and `glovebox label list --origins` with what it showed before: the same.
+
+If a run stops (`the marking stopped at a card that could not be marked or read back as marked`), the cards before it stay marked and **a run again offers the ones that are left**; nothing is promised beyond what the counts say. If anything looks wrong on a card, the Contacts archive is the way back for that card (the command never deletes, merges or links one), and a mark you do not want is deleted in Contacts, which is how a card is taken back.
+
 ## Production runbook
 
 The operator does this as `frogger` on the Mac mini. Tickets and agents never administer production: no ticket installs, configures or restarts it, and no agent issues tokens or reads its host. An agent may use production only through the gate, with a scoped, operator-issued agent token (today the `main` agent, see "Publishing production to the tailnet"); that token reads permitted fields of the accounts it is issued for and nothing else. Production secrets and upstream credentials exist only on the production host in files that the agents' users cannot read (ADR 0004).
