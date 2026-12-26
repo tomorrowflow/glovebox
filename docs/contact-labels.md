@@ -2,7 +2,7 @@
 
 An operator label is the name an agent sees for a contact (`sender_label`) or an account (`account_label`); the rules and the reason they are permitted are in the addendum to [ADR 0001](adr/0001-guarantee-and-non-claims.md). You set them on the gate host, never through MCP.
 
-**Planned, not built (GLB-4.00, decided 2026-12-25):** the address book leads without a command. A sync started every 15 minutes applies renames and bounded removals from Contacts to the labels, adds a number or address that a store ties to a person to their marked card, and makes a card in a group `Glovebox: to confirm` for somebody you had a two-way exchange with, which you confirm by typing the name and moving the card into `Glovebox`. The spec is [`docs/prd/contacts-sync.md`](prd/contacts-sync.md). **Built so far (GLB-4.02):** the half that goes from Contacts to the gate's labels, started by hand (`glovebox contacts sync`, "The Contacts sync" below); no schedule, nothing is written to Contacts and no card that exists is ever changed. Everything else of the plan is still confirmed on your terminal.
+**Planned, not built (GLB-4.00, decided 2026-12-25):** the address book leads without a command. A sync started every 15 minutes applies renames and bounded removals from Contacts to the labels, adds a number or address that a store ties to a person to their marked card, and makes a card in a group `Glovebox: to confirm` for somebody you had a two-way exchange with, which you confirm by typing the name and moving the card into `Glovebox`. The spec is [`docs/prd/contacts-sync.md`](prd/contacts-sync.md). **Built so far (GLB-4.02, GLB-4.04):** the half that goes from Contacts to the gate's labels, started by hand (`glovebox contacts sync`, "The Contacts sync" below); no schedule. Since GLB-4.04 the same command also writes to Contacts, but only where your config says `"sync": {"write_contacts": true}` (off by default): numbers added to a marked card and candidate cards you name and move ("The Contacts sync writes to Contacts" below). With it off nothing is written to Contacts. Everything else of the plan is still confirmed on your terminal.
 
 ```sh
 glovebox label add --contact ella@example.test --label "Ella"   # one contact, typed by hand
@@ -101,7 +101,7 @@ glovebox contacts sync   --config ~/Documents/glovebox-sidecar/sidecar.json [--s
 glovebox contacts status [--config ...] [--unscheduled]
 ```
 
-One run applies a change you made in Contacts to the gate's labels **without a question**, holds what is not safe to apply, and records its state. It reads Contacts as `label import` does (the same read, the same refusals) and **writes nothing to Contacts**; the only thing it writes is the gate's database. Until the LaunchAgent of GLB-4.05 you start it by hand in Terminal.app. It asks nothing, takes no `--yes`, and prints **counts and fixed words only**, on a terminal too: no name, number, address or identifier is in its output, its record or its log.
+One run applies a change you made in Contacts to the gate's labels **without a question**, holds what is not safe to apply, and records its state. It reads Contacts as `label import` does (the same read, the same refusals) and **writes nothing to Contacts** unless `write_contacts` is on (GLB-4.04, the next section); the only thing it writes otherwise is the gate's database. Until the LaunchAgent of GLB-4.05 you start it by hand in Terminal.app. It asks nothing, takes no `--yes`, and prints **counts and fixed words only**, on a terminal too: no name, number, address or identifier is in its output, its record or its log.
 
 ```
 contacts sync: the default CardDAV container, 1608 cards read, complete
@@ -128,7 +128,7 @@ state: ok
 
 **The state** is a closed list; where more than one holds, the first of these is the state: `stopped` (a *scheduled* run has been and the last one is more than 45 minutes old; derived from the clock by whoever reads it, and never after runs by hand only), `permission_lost` (any status but full access), `blocked` (the pin, the container, the framework or the gate's write failed), `incomplete_read`, `held`, `ok`, `never`. `glovebox contacts status` prints it with the minutes of the last run, the last scheduled run and the last complete run, the counts of the last run, what is held and since when, and the removals applied in the last 24 hours (`--config` names the gate database, else `GLOVEBOX_DB`; `--unscheduled` forgets the last scheduled run and nothing else, the way back from a sync taken out of the scheduler on purpose). `label list --origins` ends with `last complete contacts sync` once there is one. Run by hand, without `--scheduled`, the sync never makes itself look stopped.
 
-**The tool.** An agent reads the state as counts through `get_contacts_sync` (a read operation of its own, which a token can be limited to; a token issued before this release must be reissued to name it): the state, the minute of the last complete run, the minute the present hold began, and the counts of held removals, held renames and waiting candidates (always `0` until GLB-4.04). No name, identity, label or card, and no argument; `stopped` is derived by the gate from its clock. An OpenClaw automation that polls it and tells you when the state is not `ok` is yours to set up (GLB-4.05).
+**The tool.** An agent reads the state as counts through `get_contacts_sync` (a read operation of its own, which a token can be limited to; a token issued before this release must be reissued to name it): the state, the minute of the last complete run, the minute the present hold began, and the counts of held removals, held renames and waiting candidates (`0` unless `write_contacts` is on, GLB-4.04). No name, identity, label or card, and no argument; `stopped` is derived by the gate from its clock. An OpenClaw automation that polls it and tells you when the state is not `ok` is yours to set up (GLB-4.05).
 
 **Operator-run:** the first runs, in a test container and then on the book, are the operator's steps (`docs/environments.md`, "The Contacts sync: the operator's run (GLB-4.02)"), and begin with a mode-`0600` backup of the gate's database. This release migrates the database (four tables of the record): the backup of "Deploying a release that migrates the database" comes first.
 
@@ -184,6 +184,62 @@ Hands your own **adopted** cards over to Glovebox, on the terminal and by your a
 - **A precondition: Terminal may control Contacts.** The first call shows one macOS dialog (System Settings, Privacy & Security, Automation, Terminal, Contacts); until it is allowed every mark and every membership fails and the run stops with the counts and a line that says so. It is a permission of Terminal, not of the gate, and a LaunchAgent would need its own (GLB-4.04 probes that first).
 
 **Operator-run:** the first writes to Contacts of this command are the operator's steps, in a test container and then in iCloud (`docs/environments.md`, "Handing the adopted cards over: the operator's run (GLB-4.03)"), and begin with a mode-`0600` backup of the gate's database and, for iCloud, a Contacts archive. Reports are counts and yes or no, never a name, a number or an identifier.
+
+### The Contacts sync writes to Contacts (GLB-4.04)
+
+Until GLB-4.04 the sync only moved what you changed in Contacts to the gate. With one switch in the config it also writes to Contacts, so that a person you wrote with becomes a card you can name. **It is off by default**: add this to the sidecar's config (mode `0600`) and nothing is written to Contacts until you do.
+
+```json
+"sync": {"write_contacts": true}
+```
+
+With `write_contacts` false or missing, `glovebox contacts sync` behaves as in GLB-4.02. An unknown key in `sync` is refused. It is your choice per config, so the test container's scratch config can have it on while the production one has not. It is switched on for the first iCloud write only after the operator's run (`docs/environments.md`, "The gate to Contacts: the operator's run (GLB-4.04)"), which starts with a backup of the gate's database. Until GLB-4.05 you start the sync by hand.
+
+**What it writes, only after a read of the whole book, only in the pinned container, and only from `imessage` and `whatsapp`** (no mail, no Signal Desktop):
+
+- **A number added to a marked card.** Where a store's own record ties a number to a person whose card carries the mark `added by Glovebox`, and that number is on no card, the sync appends it to that card. The ties are a closed list of facts a store recorded: a tie the gate holds, a WhatsApp LID joined to a number by the LID map, the sender IDs of one WhatsApp one-to-one chat, and a number that an ID spells (`15550101@s.whatsapp.net` is `+15550101`). Never a name. One save for one card, only appended (nothing of the card is changed or removed), the book read before and after, and what is there decides. At most 10 existing cards change in a run, the rest wait for the next. A number that already has a different label is not written (Glovebox does not decide which name is right) and is counted as a conflict; a card that is not marked, or is in another container, is counted as `not writable`. A number that a store ties to a person on **another** card changes no label: the second tie is recorded and both cards go into a group `Glovebox: duplicates N` for you to merge or leave. The group stays until you remove it with `contacts duplicates --cleanup`, and the sync makes it again if you delete it while the conflict stands.
+- **A candidate card.** A number or address that is on no card and has no label, with which you had a **two-way exchange** in the last 90 days (you wrote on at least one day and at least one message came back), and that the sync has not offered before. Best score first, at most 3 new candidate cards in a run and at most 20 waiting at once. The card is in the group `Glovebox: to confirm` and holds **no name**, so that Contacts shows it by its number or address; the number in E.164 or the canonical address; the mark, dated by the day of the run in UTC; the hint if there is one; and nothing else.
+- **The hint.** For a WhatsApp number the sync may read the name the sender chose for themselves (WhatsApp's `push_name`, else `business_name`). If it is 1 to 40 letters, digits, spaces and `-_.'` in Unicode normal form C, it is written to one related name of the card, labeled exactly `name chosen by sender (Glovebox hint)`; a name that fails the rule is not written at all and the card has no hint. It is there to tell you who the number is. It is **never the name**, and nothing reads it as one: a card that is named only in its hint is not confirmed. It is text the sender chose, on your card and on your phone, so read it as such. It is in no output, log, file or database of Glovebox. In a run that makes no candidate card no name column is read at all.
+- **The label, after you name it,** and the removal of the hint (below).
+
+**Name it and move it, on the Mac or the phone.** A candidate card waits in `Glovebox: to confirm`, which is empty most of the time and that is normal.
+
+1. Open the card and type the name: the given name, and the family name if you like. It must be a valid label (1 to 40 letters, digits, spaces and `-_.'`).
+2. Put the card into the group `Glovebox`.
+3. Within one run (15 minutes once GLB-4.05 schedules it, by hand until then) the sync labels the card's numbers and addresses with that name, origin `contacts`, takes the card out of `Glovebox: to confirm` and removes the hint (the related names with exactly that label; every other related name of the card stays). The card is an ordinary card from then on.
+
+| What you did | What the sync does |
+|---|---|
+| Typed a name, did not move the card | waits, counted as `waiting` |
+| Moved the card, typed no name or a name that is no valid label | waits, counted as `named with no valid label`; the name is never trimmed or rewritten |
+| Typed a name and moved the card | labels it |
+| Merged it into the card of somebody you already have (an adopted card) | the number is labeled as a new identity of that card and the hint is removed |
+| Merged it into a card that is not adopted | waits until you move that card into `Glovebox`, then labels every number and address it holds |
+| Labeled that number on the terminal meanwhile (`label add`, `label suggest`) | closed: the label is the terminal's and the hint is removed |
+| Did nothing | the card waits as long as you like; it counts toward the 20 |
+
+The record, not the mark, is what decides. The sync labels a card only when the gate's own record says the sync offered it and it is still waiting. A marked card in `Glovebox` that the record does not know, however it got there, is never labeled; the mark's words on somebody else's card buy nothing. You adopt such a card on the terminal, as before.
+
+**Declining.** Delete the candidate card, or take its number off it. After two complete reads in a row at least 10 minutes apart both miss it, the record says `declined` and the sync **never offers that number or address again**, and removes the hint where one is left. An incomplete read declines nothing. A declined person can still be named on the terminal with `label suggest` or `label add`.
+
+**What is never written twice.** The sync keeps, in the gate's database, a keyed digest, a kind (`candidate` or `addition`) and a state for every number or address it wrote to Contacts (the table `contacts_written`; no name, no card, nothing served to an agent). A number it added to a card and you took off again, and a candidate you deleted, are not written again. The intent is recorded before the save, so a run that dies between the two leaves a record the next run settles: never a second card and never a card the record does not know. The record is also what shows that a nameless card is Glovebox's own after a restart, from what is on the card and in the record alone; a card or a group that only looks like it is not touched by the cleanup of the test container.
+
+**Where the counts are.** The run prints counts and fixed words, no name, number, address or identifier. The lines of the spec's proposed shape, with invented counts:
+
+```
+candidates: 1 confirmed, 0 declined, 3 waiting, 0 named with no valid label
+to Contacts: 1 number or address added, 1 candidate card, 0 duplicates groups
+```
+
+`glovebox contacts status` shows the last run's counts, and `get_contacts_sync` serves the number of waiting candidates to an agent whose token names it (counts only). An empty `Glovebox: to confirm` and `0 waiting` mean that nothing is offered at the moment, not that something broke; a run that could not read the whole book, or lost the permission, says so in its state and writes no candidate.
+
+**Cards with a note, and the Automation permission.** The framework cannot save a card that carries a note (Core Data error 134092), and a card of yours may have one. So appending a number to a card, taking a card out of `Glovebox: to confirm` and removing the hint go through the Contacts application, with the one fixed script of the repository run by `osascript` (the handover's route), the card and the group as identifiers in the arguments. The candidate card itself has no note and is made by the framework. It needs Terminal allowed to control Contacts (System Settings, Privacy & Security, Automation: one dialog, the same as for the handover). The scheduled sync of GLB-4.05 is not Terminal: its process needs its own permission, which you probe first (`docs/environments.md`, "The Automation permission of the LaunchAgent (GLB-4.04)"). If it cannot get it, a card with a note is left as it is, counted, and asked about on the terminal, and never written some other way.
+
+**Numbers only, no mail address.** The iMessage link, a thread that joins a number and an address, is **not built**, because nothing shows that the Messages database records it as a fact of its own (`docs/imessage.md`, "The iMessage link of the Contacts sync (GLB-4.04)"). Every hard link that is built ends in a number, so the sync adds numbers to cards and never a mail address. A mail address becomes a card only by your own act on the terminal, as before.
+
+**What is still yours.** Candidate cards are offered only for people you wrote with and who answered; mail senders and Signal contacts stay with `label suggest`. Nothing is joined by a name. A card is never labeled because it is in the book. The notes of ADR 0001's addendum GLB-4.00 apply: the sync cannot tell your edit from another author's, and a hint is a stranger's text.
+
+**Operator-run:** the first runs, in a test container with synthetic stores and then in iCloud with `write_contacts` on, are your steps (`docs/environments.md`, "The gate to Contacts: the operator's run (GLB-4.04)"). They begin with a mode-`0600` backup of the gate's database and, for iCloud, a Contacts archive. This release migrates the database (one table, `contacts_written`): the backup of "Deploying a release that migrates the database" comes first. Reports are counts and yes or no, never a name, a number or an identifier.
 
 ### Suggesting from Contacts: `label suggest` (GLB-3.06)
 

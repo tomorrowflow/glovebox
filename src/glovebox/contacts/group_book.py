@@ -169,6 +169,17 @@ class GroupBook:
             tuple(named),
         )
 
+    def hinted(self, cards: Collection[str]) -> frozenset[str]:
+        """Which of the cards `cards` of the pinned container carry the hint (GLB-4.04): the
+        framework's yes or no for each, and nothing of a related name."""
+        framework = connect(self._factory, self._config.marker)
+        try:
+            open_access(framework)
+            pinned = pinned_container(framework.containers(), self._config)
+            return framework.hinted_cards(pinned.identifier, cards)
+        except FrameworkFailed:
+            raise BookRefused(Refusal.ENUMERATION) from None
+
     @contextmanager
     def exclusive(self) -> Iterator[None]:
         """Hold the lock of the pinned container (`contacts/lock.py`) while the plan is checked

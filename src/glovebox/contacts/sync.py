@@ -26,12 +26,14 @@ state of one.
 """
 
 import sqlite3
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TextIO
 
 from glovebox.access import Access, AccessError, LabelChange
 from glovebox.contacts.book import BookRefused, LiveBook, Refusal
+from glovebox.contacts.outward import STOPPED_WORDS, Contribution, Outward
 from glovebox.contacts.plan import Line, Plan
 from glovebox.contacts.reconcile import plan_of
 from glovebox.formats import minute
@@ -52,6 +54,7 @@ from glovebox.sync_record import (
     SyncRun,
     state_of,
 )
+from glovebox.written_record import WrittenChanges
 
 PERMISSION_REFUSALS = frozenset(
     {
@@ -129,10 +132,13 @@ def sync(
     region: str | None,
     scheduled: bool,
     out: TextIO,
+    outward: Outward | None = None,
 ) -> int:
     """One run, under the lock the caller holds; the exit status. A read the book refuses is
     recorded (`permission_lost` for the permission, `blocked` for anything else) and raised as its
-    fixed line, and so is a write the gate refuses (`blocked`): nothing else is changed."""
+    fixed line, and so is a write the gate refuses (`blocked`): nothing else is changed. With
+    `outward` (GLB-4.04) the run also settles the candidates the operator answered and, where the
+    config says `write_contacts`, writes to Contacts (`contacts/outward.py`)."""
     try:
         read = book.read()
     except BookRefused as refused:
@@ -143,21 +149,47 @@ def sync(
     plan = plan_of(access, read, region, code, False)
     memory = access.sync_memory([i for line in plan.removals for i in line.identities], now)
     decision = decide(plan, memory, now)
-    run = SyncRun(now, scheduled, decision.state, decision.complete, decision.counts)
+    contribution = Contribution(missing=() if decision.complete else None)
+    waiting = 0
     try:
+        if outward is not None:
+            written = access.written()
+            waiting = written.waiting()
+            if not decision.complete:
+                contribution = Contribution(missing=None, seen=outward.seen(written, read, code))
+            elif outward.wanted(written):
+                contribution = outward.contribute(
+                    access, written, now=now, country_code=code, changes=decision.changes
+                )
+                waiting = contribution.counts.waiting
+        counts = replace(decision.counts, waiting_candidates=waiting)
+        run = SyncRun(now, scheduled, decision.state, decision.complete, counts)
+        taken = {change.contact for change in decision.changes}
         access.apply_sync(
-            decision.changes,
+            [*decision.changes, *(c for c in contribution.changes if c.contact not in taken)],
             run,
             missing=decision.missing,
             seen=plan.present,
             removed_lines=decision.counts.removed,
             read=(plan.containers, plan.cards_read) if decision.complete else None,
+            ties=contribution.ties,
+            written=WrittenChanges(contribution.steps, contribution.missing, contribution.seen),
         )
+    except BookRefused:
+        _record_blocked(access, SyncRun(now, scheduled, BLOCKED))
+        raise
     except (AccessError, sqlite3.Error):
         _record_blocked(access, SyncRun(now, scheduled, BLOCKED))
         raise
+    tidied = 0
+    if outward is not None and outward.writes and contribution.active:
+        with suppress(BookRefused):
+            tidied = outward.tidy(access, country_code=code)
     for line in _lines(plan, decision):
         print(line, file=out)
+    if contribution.active:
+        for line in outward_lines(contribution, tidied):
+            print(line, file=out)
     return 0
 
 
@@ -191,6 +223,27 @@ def _lines(plan: Plan, decision: Decision) -> list[str]:
     if plan.withheld is not None:
         lines.append(f"removals are not applied: {plan.withheld}")
     lines += [f"to the gate: {_changed(counts)}", _held(counts), f"state: {decision.state}"]
+    return lines
+
+
+def outward_lines(contribution: Contribution, tidied: int) -> list[str]:
+    """What steps 4 and 5 did, as counts and fixed words: no name, number, address or ID."""
+    counts = contribution.counts
+    lines = [
+        f"candidates: {counts.confirmed} confirmed, {counts.declined} declined,"
+        f" {counts.waiting} waiting, {counts.no_valid_label} named with no valid label",
+        f"to Contacts: {counts.added} numbers added, {counts.candidate_cards} candidate cards,"
+        f" {counts.groups} duplicates groups",
+    ]
+    if counts.clashes or counts.not_writable:
+        lines.append(
+            f"left alone: {counts.clashes} numbers with another label,"
+            f" {counts.not_writable} cards not writable"
+        )
+    if counts.stopped is not None:
+        lines.append(f"a write to Contacts was stopped: {STOPPED_WORDS[counts.stopped]}")
+    if tidied:
+        lines.append(f"tidied after the gate was written: {tidied} changes")
     return lines
 
 

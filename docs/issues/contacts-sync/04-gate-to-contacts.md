@@ -6,7 +6,7 @@
 
 **Depends on:** 01, 02, 03; the answers to open questions 2, 3 and 4 of the spec (all closed 2026-12-26: no adoption through the group, no mail senders, numbers only is acceptable); and the operator's report of the Messages database's schema, which says whether the iMessage link is built (open question 4 settles what happens either way, so the report is an input and no new decision).
 
-**Status:** ready-for-agent
+**Status:** shipped (GLB-4.04)
 
 **Note from GLB-4.03 (operator's decision of 2026-12-26):** the framework refuses every save of a card that carries a note (Core Data error 134092: since macOS 13 the note needs a restricted entitlement a Python process cannot have, and a save is refused even when only other fields change). So `add identities` and `remove the hint` cannot be framework saves for such a card, and a card with a note is a card of the operator's, so the sync will meet it. This ticket completes a card **through the same route as the handover**: `CardUpdater` runs a fixed script of the repository with `osascript` (`contacts/updater.py`, `contacts/contacts_app.applescript`), identifiers in the arguments, the framework proving the card and the container first and reading the result back. The LaunchAgent is a different process from Terminal, so **the Automation permission (control Contacts) of the agent must be probed first**, as the permission to read Contacts was in GLB-4.01, before this ticket relies on it; if the agent cannot get it, a card with a note is left, counted and asked about on the terminal, never written some other way. The group `Glovebox: to confirm` and a candidate card (no note) are the framework's, as before.
 
