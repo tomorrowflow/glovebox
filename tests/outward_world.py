@@ -1,7 +1,7 @@
-"""A scene for the tests of the sync's gate to Contacts (GLB-4.04): a test container of the fictional
-cast over `FakeFramework`, a scratch gate database, synthetic message stores (`wacli.db`, the LID map
-of `session.db`, `chat.db`), the writer of candidate cards and the updater that runs the script of
-the Contacts application over a fake `osascript`. The command runs in this process through
+"""A scene for the tests of the sync's gate to Contacts (GLB-4.04): a test container of the
+fictional cast over `FakeFramework`, a scratch gate database, synthetic message stores (`wacli.db`,
+the LID map of `session.db`, `chat.db`), the writer of candidate cards and the updater that runs the
+script of the Contacts application over a fake `osascript`. The command runs in this process through
 `cli.run`, as the operator's does. Nothing here touches Contacts; every name, number and address is
 fictional.
 """
