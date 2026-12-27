@@ -36,7 +36,7 @@ from tests.fake_writer import PIN
 from tests.reconcile_world import BOB, NOW
 from tests.sync_world import BOB_CARD, Scene, at, make_scene
 
-LIMIT = 1.5  # seconds: long enough for a bare interpreter to start and take the lock
+LIMIT = 2.5  # seconds: long enough for a bare interpreter to start and take the lock, even loaded
 
 # Takes the lock the way the run does (a file lock of the operating system), starts a child of its
 # own that would outlive it, says where it is, and freezes.
@@ -124,6 +124,16 @@ def test_a_worker_that_a_signal_ends_is_recorded_as_blocked_too(scene: Scene) ->
     assert scene.status().out.startswith("contacts sync: blocked")
 
 
+def test_the_signal_handlers_of_the_caller_are_back_after_a_run(scene: Scene) -> None:
+    numbers = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    before = [signal.getsignal(number) for number in numbers]
+
+    supervised(scene, [sys.executable, "-c", "pass"])
+    supervised(scene, [sys.executable, "-c", "import time; time.sleep(60)"])
+
+    assert [signal.getsignal(number) for number in numbers] == before
+
+
 def test_a_worker_that_ends_in_time_is_not_touched_and_its_status_is_the_runs(
     scene: Scene,
 ) -> None:
@@ -193,8 +203,9 @@ def test_the_worker_command_is_the_same_sync_with_the_worker_flag() -> None:
     argv = ["contacts", "sync", "--config", "c.json", "--scheduled"]
     command = worker_command(argv)
 
-    assert command[:3] == [sys.executable, "-m", "glovebox"]
-    parsed = cli.build_parser().parse_args(command[3:])
+    # Unbuffered, so that what a killed worker had printed is in the log.
+    assert command[:4] == [sys.executable, "-u", "-m", "glovebox"]
+    parsed = cli.build_parser().parse_args(command[4:])
     assert (parsed.command, parsed.action, parsed.scheduled, parsed.worker) == (
         "contacts",
         "sync",
@@ -202,7 +213,7 @@ def test_the_worker_command_is_the_same_sync_with_the_worker_flag() -> None:
         True,
     )
     assert cli.build_parser().parse_args(argv).worker is False
-    assert is_supervised(command[3:]) is False
+    assert is_supervised(command[4:]) is False
 
 
 def test_the_entry_point_supervises_a_sync_and_runs_everything_else_itself(

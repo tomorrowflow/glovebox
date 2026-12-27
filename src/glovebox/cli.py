@@ -716,7 +716,11 @@ def supervised_sync(
     lock again (a command that holds it meanwhile has the say: nothing is written) and in one
     fixed line. `command` replaces the worker, for tests."""
     args = build_parser().parse_args(argv)
-    when = now or Settings.from_env(env).clock()()
+    try:
+        when = now or Settings.from_env(env).clock()()
+    except ConfigError as error:  # the worker would refuse the same environment
+        print(f"glovebox: {error}", file=err)
+        return 1
     outcome = supervise(command or worker_command(argv), limit=limit, env=env)
     if not (outcome.timed_out or outcome.died):
         return outcome.status

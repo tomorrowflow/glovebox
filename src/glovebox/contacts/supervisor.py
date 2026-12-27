@@ -54,7 +54,9 @@ class Supervised:
 def worker_command(argv: Sequence[str]) -> list[str]:
     """The command that runs the sync `argv` (its arguments after the program name) as the worker,
     with this interpreter: the same program, so what it has been allowed to do is the same."""
-    return [sys.executable, "-m", "glovebox", *argv, WORKER_FLAG]
+    # `-u`: the worker's output goes to a file, and what a killed worker had not yet flushed (the
+    # line that says when the run began) would be lost with it.
+    return [sys.executable, "-u", "-m", "glovebox", *argv, WORKER_FLAG]
 
 
 def is_supervised(argv: Sequence[str]) -> bool:
@@ -74,11 +76,13 @@ def supervise(
     seconds from now: its status, or, past the limit, the whole group killed. A termination or an
     interrupt that reaches the supervisor (launchd's `bootout`) kills the group too, so that no
     worker outlives the job."""
-    worker = subprocess.Popen(  # noqa: S603 - this interpreter and the program's own arguments
-        list(command), env=None if env is None else dict(env), start_new_session=True
-    )
-    earlier = _forward_termination(worker)
+    started: list[subprocess.Popen[bytes]] = []
+    earlier = _forward_termination(started)  # before the worker exists: no gap to orphan it in
     try:
+        worker = subprocess.Popen(  # noqa: S603 - this interpreter and the program's own arguments
+            list(command), env=None if env is None else dict(env), start_new_session=True
+        )
+        started.append(worker)
         try:
             status = worker.wait(timeout=limit)
         except subprocess.TimeoutExpired:
@@ -86,27 +90,36 @@ def supervise(
             return Supervised(1, timed_out=True)
         return Supervised(1 if status < 0 else status, died=status < 0)
     finally:
-        if worker.poll() is None:  # whatever ended this early, no worker outlives the job
-            _kill(worker)
+        for each in started:  # whatever ended this early, no worker outlives the job
+            _kill(each)
         for number, handler in earlier.items():
             signal.signal(number, handler)
 
 
 def _kill(worker: subprocess.Popen[bytes]) -> None:
-    """End the worker's process group, and reap the worker."""
-    with contextlib.suppress(ProcessLookupError, PermissionError):
+    """End the worker's process group and reap the worker, if it is still running: a worker that
+    is gone is not signalled again, since its number may be another process's by now."""
+    if worker.poll() is not None:
+        return
+    with contextlib.suppress(ProcessLookupError):
         os.killpg(worker.pid, signal.SIGKILL)
     worker.wait()
 
 
-def _forward_termination(worker: subprocess.Popen[bytes]) -> dict[int, Any]:
-    """On SIGTERM or SIGINT kill the worker's group and exit with the signal's conventional
-    status. Only the main thread can take a signal; elsewhere nothing is installed."""
+def _forward_termination(started: list[subprocess.Popen[bytes]]) -> dict[int, Any]:
+    """On SIGTERM, SIGINT or SIGHUP kill the worker's group and exit with the signal's
+    conventional status. A second signal while that is done is ignored, so that it cannot wait for
+    the worker twice. Only the main thread can take a signal; elsewhere nothing is installed."""
     if threading.current_thread() is not threading.main_thread():
         return {}
+    numbers = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
     def stop(number: int, frame: FrameType | None) -> None:
-        _kill(worker)
+        for each in numbers:
+            signal.signal(each, signal.SIG_IGN)
+        for worker in started:
+            _kill(worker)
         raise SystemExit(128 + number)
 
-    return {number: signal.signal(number, stop) for number in (signal.SIGTERM, signal.SIGINT)}
+    earlier = {number: signal.signal(number, stop) for number in numbers}
+    return {number: signal.SIG_DFL if old is None else old for number, old in earlier.items()}

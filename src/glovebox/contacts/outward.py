@@ -40,6 +40,7 @@ from glovebox.contacts.candidates import (
     Holder,
     Offer,
     Verdict,
+    all_covered,
     card_identities_of,
     holder_of,
     offers,
@@ -383,7 +384,7 @@ class Outward:
                 counts.confirmed += verdict is Verdict.LABELED
             elif verdict is Verdict.SETTLED:
                 steps[entry.digest] = Step(entry.digest, CANDIDATE, INTENDED, WAITING)
-            elif entry.state == INTENDED and not all(each.pinned and each.marked for each in held):
+            elif entry.state == INTENDED and not all_covered(held):
                 counts.unsettled += 1  # a card holds it that no mark says the sync made
             elif verdict is Verdict.NO_LABEL:
                 counts.no_valid_label += 1

@@ -136,6 +136,13 @@ class Holder:
     in_confirm: bool
 
 
+def all_covered(holders: Sequence[Holder]) -> bool:
+    """Every card is in the pinned container and carries the mark: the only cards a candidate's
+    record may be settled on. A card that is not is somebody else's, or one nothing says the sync
+    made."""
+    return all(each.pinned and each.marked for each in holders)
+
+
 def holder_of(
     identifier: str, card: Card, *, pinned: bool, in_glovebox: bool, in_confirm: bool
 ) -> Holder:
@@ -161,8 +168,8 @@ def settle(
         return (Verdict.LABELED if label_now[1] == CONTACTS_ORIGIN else Verdict.CLOSED), None
     if not holders:
         return (Verdict.RETRY if state == INTENDED else Verdict.MISSING), None
-    if not all(each.pinned and each.marked for each in holders):
-        return Verdict.WAIT, None  # somebody else's card, or one the mark does not cover
+    if not all_covered(holders):
+        return Verdict.WAIT, None
     if len(holders) != 1:
         # Two cards hold it: nobody's to name. A record that only waits to be settled is settled
         # all the same, since a card is there for it; the rest is the operator's to clear.
