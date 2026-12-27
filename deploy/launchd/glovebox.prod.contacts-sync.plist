@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The Contacts sync (GLB-4.05, docs/prd/contacts-sync.md "Runtime and permission"), for the
+  operator only: `glovebox contacts sync` with the flag for a scheduled run, started every 15
+  minutes and at load. Fill in the placeholders as docs/environments.md ("The Contacts sync: the
+  LaunchAgent") says, then install it as a LaunchAgent of the user frogger, in the GUI session:
+  ~/Library/LaunchAgents/glovebox.prod.contacts-sync.plist.
+  (An XML comment may not hold two hyphens in a row, so no flag is spelled out in this comment.)
+
+  @REPO@    the checkout on the mini; the virtualenv is @REPO@/.venv (installed with the contacts
+            extra)
+  @CONFIG@  the sidecar's own config, mode 0600 (e.g. ~/Documents/glovebox-sidecar/sidecar.json),
+            which names the gate's database and the container. It is read by the command, and no
+            secret is in this file: the command takes none from the environment.
+  @HOME@    frogger's home; the log is @HOME@/Library/Logs/glovebox/contacts-sync.log
+
+  It is an agent and limited to the Aqua session, not a daemon: a daemon has no login session and
+  no address book. It starts at load (so also at the login after a reboot) and every 15 minutes
+  (StartInterval 900). There is no KeepAlive: a run ends, and launchd starts no second run of a
+  job that is still running. The run ends itself after 5 minutes with the state blocked (the
+  command's own limit), so no launchd time limit is set. The log holds counts and fixed words
+  only, and Umask 63 (octal 077) makes it mode 0600.
+
+  The gate's agent, glovebox.prod.gate, is a different job and does not change. Take this one out
+  again with: launchctl bootout gui/$(id -u)/glovebox.prod.contacts-sync, and then tell the sync
+  so with the status command and its unscheduled flag (docs/environments.md).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>glovebox.prod.contacts-sync</string>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@REPO@/.venv/bin/glovebox</string>
+    <string>contacts</string>
+    <string>sync</string>
+    <string>--config</string>
+    <string>@CONFIG@</string>
+    <string>--scheduled</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@REPO@</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>900</integer>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>StandardOutPath</key>
+  <string>@HOME@/Library/Logs/glovebox/contacts-sync.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/Library/Logs/glovebox/contacts-sync.log</string>
+</dict>
+</plist>

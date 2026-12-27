@@ -664,6 +664,10 @@ def _contacts_sync(
         reader = refused
     when = now or Settings.from_env(env).clock()()
     with container_lock(config.gate_db.parent, config.container):
+        if args.scheduled:
+            # The log of the LaunchAgent has no times of its own: each run says when it began,
+            # first, so that a run that then fails is told apart from the one before it.
+            print(f"contacts sync: scheduled run at {minute(when)}", file=out)
         # Opened under the lock: opening makes and migrates the database, which a run that
         # finds the lock held must not do.
         access = Access(config.gate_db)
