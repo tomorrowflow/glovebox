@@ -57,6 +57,10 @@ class ContainerWriter:
     fails: dict[int, str] = field(default_factory=dict)
     # Save number -> something that happens as that save begins: the world moving under a run.
     before_save: dict[int, Callable[[], None]] = field(default_factory=dict)
+    # What a CardDAV container does to a card on its way through the server (GLB-4.06): the card as
+    # the next read shows it, and whether the hint is read back at all.
+    normalise: Callable[[Card], Card] | None = None
+    keeps_hint: bool = True
 
     def __post_init__(self) -> None:
         self.saves: list[SaveRequest] = []
@@ -108,16 +112,17 @@ class ContainerWriter:
     def _add_card(self, operation: AddCard, *, in_group: bool) -> None:
         card = operation.card
         self.made.append(card)
-        identifier = self.container.add(
-            Card(
-                given_name=card.given,
-                family_name=card.family,
-                emails=card.emails,
-                numbers=card.numbers,
-                marked=bool(card.marker.note or card.marker.day),
-            )
+        stored = Card(
+            given_name=card.given,
+            family_name=card.family,
+            emails=card.emails,
+            numbers=card.numbers,
+            marked=bool(card.marker.note or card.marker.day),
         )
-        if card.hint is not None:
+        identifier = self.container.add(
+            stored if self.normalise is None else self.normalise(stored)
+        )
+        if card.hint is not None and self.keeps_hint:
             self.container.hinted.add(identifier)
         if in_group and operation.group is not None:
             for group in self.container.named:

@@ -104,6 +104,9 @@ LEFT = "left"  # a card the application did not change: counted, not a stop of t
 STOPPED_WORDS = {
     "container": "the pinned container was not as it was",
     "card": "a card was not as it was before the save",
+    "candidate_missing": "the new candidate card was not found by its number or address",
+    "candidate_twice": "the number or address of the new candidate card is on more than one card",
+    "candidate_form": "the new candidate card is not as it was made",
     "save": "Contacts did not do a save",
     "group": "the group could not be found or made",
 }
@@ -123,6 +126,7 @@ class OutwardCounts:
     clashes: int = 0
     not_writable: int = 0
     competing: int = 0  # numbers that links of two cards ask for, added to neither
+    hint_unread: int = 0  # candidate cards made whose hint the book did not show afterwards
     left: int = 0  # cards the application would not change (its permission, a timeout)
     stopped: str | None = None
     sources_failed: int = 0
@@ -674,9 +678,14 @@ class Outward:
                 counts.stopped = "save"
                 return
             after = Scene.of(self._reading(), country_code, written)
-            if not _is_candidate_card(after, offer, hinted=hint is not None, book=self._book):
-                counts.stopped = "card"
+            identifier, stopped = _candidate_card(after, offer)
+            if stopped is not None:
+                counts.stopped = stopped
                 return
+            if hint is not None and not _hint_read(self._book, identifier or ""):
+                # The card is the sync's own without it; a container that does not give the hint
+                # back must not stop a correct save (the first iCloud write, GLB-4.06).
+                counts.hint_unread += 1
             for step in fresh:
                 steps[step.digest] = Step(step.digest, CANDIDATE, INTENDED, WAITING)
             for digest in (written.digest(i) for i in offer.identities if written.entry(i)):
@@ -823,6 +832,7 @@ class _Tally:
         self.confirmed = self.declined = self.no_valid_label = self.added = 0
         self.candidate_cards = self.groups = self.left = 0
         self.clashes = self.not_writable = self.competing = self.sources_failed = 0
+        self.hint_unread = 0
         self.stopped: str | None = None
 
     def freeze(self, waiting: int) -> OutwardCounts:
@@ -838,6 +848,7 @@ class _Tally:
             clashes=self.clashes,
             not_writable=self.not_writable,
             competing=self.competing,
+            hint_unread=self.hint_unread,
             stopped=self.stopped,
             sources_failed=self.sources_failed,
         )
@@ -935,22 +946,29 @@ def _intended_without_card(found: Unmatched, written: Written, retry: Sequence[s
     }
 
 
-def _is_candidate_card(scene: Scene, offer: Offer, *, hinted: bool, book: GroupBook) -> bool:
-    """Every identity of the offer is on exactly one card, which is the same card for all, is in
-    the pinned container, carries the mark, has no name and, where there is a hint, carries it."""
+def _candidate_card(scene: Scene, offer: Offer) -> tuple[str | None, str | None]:
+    """The identifier of the card the sync made for `offer`, or else the stop word (a key of
+    `STOPPED_WORDS`) of the part that is not as it was made. Every identity of the offer is on
+    exactly one card, the same card for all, which is in the pinned container, carries the mark and
+    has no name. That is all it is the sync's own by; the hint is no proof of it (`_hint_read`)."""
     cards = {
         each.identifier for identity in offer.identities for each in scene.holders.get(identity, ())
     }
+    if not cards:
+        return None, "candidate_missing"
     if len(cards) != 1 or any(len(scene.holders.get(i, ())) != 1 for i in offer.identities):
-        return False
+        return None, "candidate_twice"
     [identifier] = cards
     held = scene.card(identifier)
     if held is None or held.container != scene.read.pinned or not held.card.marked:
-        return False
+        return None, "candidate_form"
     if held.card.given_name or held.card.family_name or held.card.organization:
-        return False
-    if not hinted:
-        return True
+        return None, "candidate_form"
+    return identifier, None
+
+
+def _hint_read(book: GroupBook, identifier: str) -> bool:
+    """Whether the book, read once more, shows the hint on the card: a failed read is no."""
     with suppress(BookRefused):
         return identifier in book.hinted({identifier})
     return False
