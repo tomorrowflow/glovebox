@@ -1,25 +1,19 @@
 """The scheduled Contacts sync (GLB-4.05, `docs/prd/contacts-sync.md`, "Runtime and permission"):
-the LaunchAgent's template, the 5-minute limit of a run and a second run against a held lock.
+the LaunchAgent's template, a second run against a held lock, the log of the agent and the
+documents. The 5-minute limit is `tests/test_contacts_supervisor.py`.
 
-Everything runs over the `FakeBook` and the fictional cast, with a child process that only sleeps;
-nothing touches Contacts and nothing starts or reads a launchd job.
+Everything runs over the `FakeBook` and the fictional cast; nothing touches Contacts and nothing
+starts or reads a launchd job.
 """
 
 import plistlib
 import re
-import signal
-import subprocess
-import sys
-import threading
-import time
 from pathlib import Path
 
 import pytest
 
 from glovebox import cli
-from glovebox.contacts import sync as sync_module
-from glovebox.contacts.book import BookRead, Refusal
-from glovebox.contacts.limit import RunTimedOut, run_limit
+from glovebox.contacts.book import Refusal
 from glovebox.contacts.lock import container_lock
 from tests.fake_book import FakeBook
 from tests.fake_writer import PIN
@@ -114,109 +108,6 @@ def test_the_template_names_no_secret_and_no_shell() -> None:
     assert "/bin/sh" not in told and "-c" not in agent["ProgramArguments"]
     # The comment promises none either: it carries no value that looks like one.
     assert not re.search(r"[A-Za-z0-9+/=]{40,}", PLIST.read_text(encoding="utf-8"))
-
-
-# --- the limit of a run --------------------------------------------------------------------------
-
-
-class Hanging(FakeBook):
-    """A book whose read does not come back: the application that never answers."""
-
-    def read(self) -> BookRead:
-        time.sleep(30)
-        return super().read()
-
-
-def test_a_run_that_outlasts_the_limit_ends_as_blocked(
-    scene: Scene, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sync_module, "RUN_LIMIT_SECONDS", 0.2)
-    scene.world.label(BOB, "Bob Old", "contacts")
-    started = time.monotonic()
-
-    result = scene.sync(Hanging(BOB_CARD), scheduled=True)
-
-    assert time.monotonic() - started < 10
-    assert result.status == 1
-    assert result.err == f"glovebox: {sync_module.TIMED_OUT}\n"
-    assert result.out == "contacts sync: scheduled run at 2026-12-21T09:30Z\n"
-    record = scene.world.access.sync_record()
-    assert record is not None and record.last_scheduled_run == NOW
-    status = scene.status().out
-    assert status.startswith("contacts sync: blocked"), status
-    assert scene.world.labels() == {BOB: ("Bob Old", "contacts")}  # nothing was applied
-
-
-def test_the_run_after_a_timed_out_one_starts_again_and_the_lock_is_free(
-    scene: Scene, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sync_module, "RUN_LIMIT_SECONDS", 0.2)
-    scene.world.label(BOB, "Bob Old", "contacts")
-    scene.sync(Hanging(BOB_CARD))
-    monkeypatch.undo()
-
-    result = scene.sync(FakeBook(BOB_CARD), now=at(15), scheduled=True)
-
-    assert result.status == 0 and "state: ok" in result.out
-    assert scene.world.labels() == {BOB: ("Robert Sample", "contacts")}
-    assert scene.status(now=at(15)).out.startswith("contacts sync: ok")
-
-
-def test_the_limit_ends_a_child_process_the_run_is_waiting_for() -> None:
-    started = time.monotonic()
-    with pytest.raises(RunTimedOut), run_limit(0.2):
-        subprocess.run(  # noqa: S603 - this interpreter and a fixed program, to be cut off
-            [sys.executable, "-c", "import time; time.sleep(60)"], check=False
-        )
-
-    assert time.monotonic() - started < 10
-
-
-def test_a_broad_except_exception_cannot_swallow_the_timeout() -> None:
-    swallowed = False
-    with pytest.raises(RunTimedOut), run_limit(0.2):
-        try:
-            time.sleep(30)
-        except Exception:
-            swallowed = True
-
-    assert not swallowed
-
-
-def test_the_limit_leaves_no_timer_and_the_earlier_handler_behind() -> None:
-    earlier = signal.getsignal(signal.SIGALRM)
-
-    with run_limit(60):
-        assert signal.getitimer(signal.ITIMER_REAL)[0] > 0
-    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
-    assert signal.getsignal(signal.SIGALRM) is earlier
-
-    with pytest.raises(ValueError, match="boom"), run_limit(60):
-        raise ValueError("boom")
-    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
-    assert signal.getsignal(signal.SIGALRM) is earlier
-
-
-def test_a_run_inside_the_limit_is_not_touched(scene: Scene) -> None:
-    result = scene.sync(FakeBook(BOB_CARD), scheduled=True)
-
-    assert result.status == 0 and "state: ok" in result.out
-    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
-
-
-def test_off_the_main_thread_there_is_no_limit_and_no_error() -> None:
-    seen: list[str] = []
-
-    def work() -> None:
-        with run_limit(0.01):
-            time.sleep(0.1)
-            seen.append("done")
-
-    thread = threading.Thread(target=work)
-    thread.start()
-    thread.join()
-
-    assert seen == ["done"]
 
 
 # --- a second run against a held lock ------------------------------------------------------------

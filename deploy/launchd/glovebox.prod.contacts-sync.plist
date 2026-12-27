@@ -18,9 +18,10 @@
   It is an agent and limited to the Aqua session, not a daemon: a daemon has no login session and
   no address book. It starts at load (so also at the login after a reboot) and every 15 minutes
   (StartInterval 900). There is no KeepAlive: a run ends, and launchd starts no second run of a
-  job that is still running. The run ends itself after 5 minutes with the state blocked (the
-  command's own limit), so no launchd time limit is set. The log holds counts and fixed words
-  only, and Umask 63 (octal 077) makes it mode 0600.
+  job that is still running. The command starts the run as a worker, a second process, and ends
+  it after 5 minutes with the state blocked (its own supervisor, so a hang inside the worker
+  cannot stop it), so no launchd time limit is set. The log holds counts and fixed words only,
+  and Umask 63 (octal 077) makes it mode 0600.
 
   The gate's agent, glovebox.prod.gate, is a different job and does not change. Take this one out
   again with: launchctl bootout gui/$(id -u)/glovebox.prod.contacts-sync, and then tell the sync
