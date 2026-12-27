@@ -19,10 +19,11 @@ With `--for-sync` (GLB-4.04, `docs/environments.md`, "The gate to Contacts: the 
 makes three more cases for the Contacts sync: two people with a two-way WhatsApp chat who are on no
 card, Dana (+4915550131, push name `Dana Sender`) and Erik (+4915550132, push name `Erik Sender`),
 who become candidate cards (so do Bob and Cara above, with no hint, where they are no cards: leave
-them out of the container to see all four, three in the first run and one in the next), and Fay, whose LID is tied in the gate to her card's number +4915550134
-(label and tie made by `--for-sync` in the scratch gate: Fay Sample, marked card to make by hand)
-and which the LID map now joins to the number +4915550135, which no card holds. The earlier counts
-are those of a run without the flag.
+them out of the container to see all four, three in the first run and one in the next), and Fay,
+whose LID is tied in the gate to her card's number +4915550134 (the label and the tie are made by
+`--for-sync` in the scratch gate: Fay Sample; make her marked card by hand) and which the LID map
+now joins to the number +4915550135, which no card holds. The earlier counts are those of a run
+without the flag.
 
 It needs the `dev` extra too (`pip install -c constraints.txt -e ".[contacts,dev]"`): the stores are
 built by the test fixtures. The folder must not exist yet.
