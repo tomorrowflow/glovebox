@@ -40,6 +40,7 @@ from glovebox.contacts.live import (
     refuse_live_gate,
 )
 from glovebox.contacts.lock import container_lock
+from glovebox.contacts.writer_api import CONFIRM_GROUP_NAME, is_confirm_name
 
 
 @dataclass(frozen=True)
@@ -150,7 +151,10 @@ class GroupBook:
                 if RESERVED_GROUP.fullmatch(group.name)
             ]
             named = [
-                group for group in framework.groups(pinned.identifier) if group.name in with_named
+                group
+                for group in framework.groups(pinned.identifier)
+                if group.name in with_named
+                or (CONFIRM_GROUP_NAME in with_named and is_confirm_name(group.name))
             ]
             listed = [*earlier, *named] if with_members else named
             members = {

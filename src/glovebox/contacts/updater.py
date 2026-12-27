@@ -45,7 +45,7 @@ from typing import Protocol
 from glovebox.contacts.framework_api import RESERVED_GROUP, Framework, FrameworkFailed
 from glovebox.contacts.guard import ContainerRecord
 from glovebox.contacts.updater_api import Saved, UpdaterFailed
-from glovebox.contacts.writer_api import CONFIRM_GROUP_NAME
+from glovebox.contacts.writer_api import is_confirm_name
 
 SCRIPT = Path(__file__).with_name("contacts_app.applescript")
 OSASCRIPT = "/usr/bin/osascript"
@@ -98,7 +98,7 @@ class ContactsAppUpdater:
 
     def leave_group(self, container: str, group: str, card: str) -> Saved:
         self._prove_card(container, card)
-        self._prove_group(container, group, only=CONFIRM_GROUP_NAME)
+        self._prove_group(container, group, only=is_confirm_name)
         return self._call("leave", card, group)
 
     def add_identities(
@@ -128,16 +128,18 @@ class ContactsAppUpdater:
         if card not in held:
             raise UpdaterFailed
 
-    def _prove_group(self, container: str, group: str, *, only: str | None = None) -> None:
+    def _prove_group(
+        self, container: str, group: str, *, only: Callable[[str], bool] | None = None
+    ) -> None:
         """The framework says the group is one of the container's and its name is a reserved one,
-        or, with `only`, exactly that name."""
+        or, with `only`, a name that `only` accepts."""
         try:
             listed = self._framework.groups(container)
         except FrameworkFailed:
             raise UpdaterFailed from None
         if not any(
             each.identifier == group
-            and (each.name == only if only is not None else RESERVED_GROUP.fullmatch(each.name))
+            and (only(each.name) if only is not None else RESERVED_GROUP.fullmatch(each.name))
             for each in listed
         ):
             raise UpdaterFailed
