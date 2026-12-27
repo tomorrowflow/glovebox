@@ -497,9 +497,39 @@ The group is found by its **name** (exact, or the one quoted form) and a quoted 
 
 **What the plist is.** `ProgramArguments` is `~/glovebox/.venv/bin/glovebox contacts sync --config CONFIG --scheduled` with no shell around it and no environment: the sidecar's own `0600` config names the gate's database and the container, and holds no secret the plist could show. `Umask` 63 (octal 077) makes the log mode `0600`; the log is `~/Library/Logs/glovebox/contacts-sync.log`, and each run starts with one line `contacts sync: scheduled run at MINUTE`, then counts and fixed words. There is no `KeepAlive`: a run ends, and **launchd starts no second run of a job that is still running**. A run **ends itself after 5 minutes**, with the state `blocked` and the line `the Contacts sync ran longer than 5 minutes and was stopped` in the log; what it had committed stays, and the next run settles the rest. `LimitLoadToSessionType` `Aqua` makes it an agent of the GUI session, because a daemon has no address book. `GLOVEBOX_FIXED_NOW` is never set.
 
+### The agent's one config
+
+The plist names one file, `@CONFIG@`, and the sync reads **two things from it**: the book and the gate (`gate_db`, the `contacts` section, the `sync` section) and the message stores (`sources` and `window_years`, the same list `label suggest` reads). Two files on the mini each hold half, and a sync run with either does less than it should:
+
+- The `label suggest` config (`gate_db`, `sources`, `window_years`) has **no `contacts` section**: no container is pinned, so every run is `blocked` (`contacts check --config` says `pin: none`).
+- The config the GLB-4.04 runs used (`gate_db` and `contacts`, **no `sources`**) reads the book but **no message store**: there are no hard links and no candidates, so a sync with it wrote nothing to Contacts (GLB-4.04, part B, first try).
+
+So make **one** file, mode `0600`, the `label suggest` config plus the two sections the sync needs. Copy the file first (`umask 077; cp -p ~/Documents/glovebox-sidecar/sidecar.json ~/Documents/glovebox-sidecar/sidecar.json.before-sync`), then add the `contacts` and `sync` keys; nothing else of it changes:
+
+```json
+{
+  "gate_db": "~/.local/share/glovebox/gate.db",
+  "window_years": 3,
+  "contacts": {"container": "IDENTIFIER OF THE ICLOUD CONTAINER", "default_region": "DE"},
+  "sync": {"write_contacts": false},
+  "sources": [
+    {"kind": "imessage", "path": "~/Library/Messages/chat.db"},
+    {"kind": "whatsapp", "path": "~/.wacli/wacli.db"}
+  ]
+}
+```
+
+- **`gate_db`** is the service's database, the file `GLOVEBOX_DB` names for the gate.
+- **`contacts.container`** is the iCloud container's identifier, from `glovebox contacts check --ids` in Terminal (terminal only; it is the one value of the file that is an identifier, so the file stays `0600`). No `"test"`. **`default_region`** is the region a number with no country code is read in. `marker` stays at its default; an unknown key in `contacts` is refused.
+- **`sources`** must hold the **`imessage` and `whatsapp`** entries, the same entries as for `label suggest`: they are what the sync reads (`contacts/sources.py`, no name column, no message text). **The other kinds may stay** (`imap` for mailbox.org and iCloud, `o365`, `signal_desktop`): the sync reads only `imessage` and `whatsapp`, never opens, logs in to or contacts the others, and a top-level key it does not know is ignored, as `label suggest` ignores `contacts` and `sync`. Leave them in, so that `label suggest` keeps working from the same file.
+- **`window_years`** is shared: the sync reads each store over it and uses the last 90 days of it for an exchange. Leave it as it is.
+- **`sync`**: leave `write_contacts` **`false`**. It stays off while the agent is installed, the four runs of "The operator's run" are made, and is then switched on as a step of its own (step 5 there). The agent reads the file at each run, so a change takes effect on the next one.
+
+Then check it, in Terminal on the mini: `glovebox contacts check --config ~/Documents/glovebox-sidecar/sidecar.json` says `pin: container N` (not `pin: none`), `ls -l` shows `-rw-------`, and one run by hand, `glovebox contacts sync --config ~/Documents/glovebox-sidecar/sidecar.json`, prints the counts and no line `message stores that could not be read`. A config that is wrong is one fixed line (a mode other than `0600`, an unknown key in `contacts`, a `source` entry with no `path`) and the run is `blocked`.
+
 ### Install
 
-**Before:** the runs of GLB-4.02 to GLB-4.04 have passed in a test container (and, where you switch `write_contacts` on, the run of "The gate to Contacts: the operator's run (GLB-4.04)"). The agent runs **whatever the config says**: with `"sync": {"write_contacts": false}` or no `sync` section it writes nothing to Contacts, and it is the config's switch and never the agent's. Use `~/Documents/glovebox-sidecar/sidecar.json` (the service's `gate_db`, the iCloud container, no `"test"`), mode `0600`. The agent's virtualenv needs the `contacts` extra, `cd ~/glovebox && .venv/bin/pip install -c constraints.txt -e ".[contacts]"` (step 4 of the production runbook installs without it, and without it every run is `blocked`: the framework is not installed). This release adds no table and migrates nothing.
+**Before:** the runs of GLB-4.02 to GLB-4.04 have passed in a test container (and, where you switch `write_contacts` on, the run of "The gate to Contacts: the operator's run (GLB-4.04)"). The agent runs **whatever the config says**: with `"sync": {"write_contacts": false}` or no `sync` section it writes nothing to Contacts, and it is the config's switch and never the agent's. The agent's config is the one file `~/Documents/glovebox-sidecar/sidecar.json`, made as "The agent's one config" below. The agent's virtualenv needs the `contacts` extra, `cd ~/glovebox && .venv/bin/pip install -c constraints.txt -e ".[contacts]"` (step 4 of the production runbook installs without it, and without it every run is `blocked`: the framework is not installed). This release adds no table and migrates nothing.
 
 1. **Back up the gate's database, mode `0600`, beside it**, with the gate's own environment (`set -a; . ~/.config/glovebox/gate.env; set +a`) and the commands of step 1 of "Handing the adopted cards over", A. Report mode `600` and `ok`. (The agent writes the gate's database every 15 minutes from now on, so this is the state to go back to.)
 2. Make the directories if they are not there: `mkdir -p ~/Library/LaunchAgents && mkdir -p -m 700 ~/Library/Logs/glovebox`, and check `ls -ld ~/Library/Logs/glovebox` shows `drwx------`.
@@ -595,6 +625,7 @@ Not node proof: the factory records each as skipped and never blocks on it. Begi
 2. **A rename on the phone.** Rename one adopted card on the phone and note the minute. Within 30 minutes `glovebox label list --origins` shows the new name with origin `contacts` (yes or no) and the minutes it took. A name is never reported. Rename it back (and the next run follows it).
 3. **The OpenClaw automation, and `permission_lost`.** The automation set up (Ask, Say, above). Switch the grant of the agent's interpreter off in System Settings, Privacy & Security, Contacts, and wait for a scheduled run: `contacts status` says `permission_lost` (yes or no) and **the notice arrives once** (yes or no), not at every poll (yes or no). Switch it on again: the next run says `ok` and the all-clear arrives (yes or no each).
 4. **The way back, once.** `launchctl bootout gui/$(id -u)/glovebox.prod.contacts-sync`; wait until `contacts status` says `stopped` (45 minutes after the last scheduled run) and the notice arrives (yes or no each); `contacts status --unscheduled`: the state is that of the last run, `ok` (yes or no), and it stays so after another 45 minutes (yes or no, optional); then `launchctl bootstrap` the agent again and the next run says `ok`.
+5. **Switch writing on, as a step of its own, after the four runs above have passed.** Not part of the install: the agent has run with `"write_contacts": false` until now. Back up the gate's database as in Install, step 1; set `"sync": {"write_contacts": true}` in `~/Documents/glovebox-sidecar/sidecar.json` (the one config, still mode `0600`); wait for the next scheduled run or `launchctl kickstart gui/$(id -u)/glovebox.prod.contacts-sync`. Report the counts of its `candidates:` and `to Contacts:` lines (numbers added, candidate cards, groups), that no line says `a write to Contacts was stopped`, that `candidates left unsettled` is absent, and that the group count of `contacts check` rose by no more than a group made once (yes or no each). The agent never switches it on itself; to switch it off again set `false`, which stops every write to Contacts at the next run ("Rolling back B" of "The gate to Contacts").
 
 ## Production runbook
 

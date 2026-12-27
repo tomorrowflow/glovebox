@@ -301,6 +301,26 @@ def test_the_runbook_covers_install_the_grant_the_upgrade_the_way_back_and_the_a
         assert f"- `{state}`:" in section, state
 
 
+def test_the_runbook_says_how_the_agents_one_config_is_made_and_keeps_writing_off() -> None:
+    section = runbook_section("The Contacts sync: the LaunchAgent (GLB-4.05)")
+    start = section.index("### The agent's one config")
+    config = section[start : section.index("### Install")]
+
+    for needed in (
+        '"contacts": {"container"',
+        '"kind": "imessage"',
+        '"kind": "whatsapp"',
+        "The other kinds may stay",
+        "mode `0600`",
+        '"write_contacts": false',
+        "no `contacts` section",
+        "no `sources`",
+    ):
+        assert needed in config, needed
+    assert '"write_contacts": true' not in config  # on only as the operator's step 5 of the run
+    assert "Switch writing on, as a step of its own" in section
+
+
 def test_the_runbook_stops_the_sync_agent_where_it_stops_the_gate() -> None:
     steps = runbook_section("Production runbook")
 
