@@ -92,34 +92,40 @@ def test_a_card_the_application_will_not_change_is_left_counted_and_the_run_goes
     assert len(scene.writer.made) == 1  # the candidate card was made all the same
 
 
-def moves_bobs_number_to_another_marked_card(
-    scene: Scene, monkeypatch: pytest.MonkeyPatch, *, keep: bool
+def changes_what_selects_bobs_card(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, *, off_bobs: bool, onto_zoes: bool
 ) -> str:
     """Between the plan and the fresh read of the save (the intent is recorded there), Bob's
-    number, which tied the person to his card, moves to another marked card, or is taken off."""
+    number, which tied the person to his card, is taken off it (`off_bobs`) and/or put on another
+    marked card (`onto_zoes`). The identifier of that other card."""
     bob = bob_whose_lid_moved(scene)
     zoe = scene.add(person("Zoe", "Other", numbers=("+4915550188",), marked=True))
     record = Access.record_intents
 
-    def moving(self: Access, steps: Sequence[Step]) -> None:
+    def changing(self: Access, steps: Sequence[Step]) -> None:
         record(self, steps)
-        at = scene.container.ids.index(bob)
-        scene.container.cards[at] = replace(scene.container.cards[at], numbers=())
-        if keep:
+        if off_bobs:
+            at = scene.container.ids.index(bob)
+            scene.container.cards[at] = replace(scene.container.cards[at], numbers=())
+        if onto_zoes:
             to = scene.container.ids.index(zoe)
             card = scene.container.cards[to]
             scene.container.cards[to] = replace(card, numbers=(*card.numbers, BOB))
 
-    monkeypatch.setattr(Access, "record_intents", moving)
+    monkeypatch.setattr(Access, "record_intents", changing)
     return zoe
 
 
-@pytest.mark.parametrize("keep", [True, False], ids=["moved to another card", "taken off"])
+@pytest.mark.parametrize(
+    ("off_bobs", "onto_zoes"),
+    [(True, True), (True, False), (False, True)],
+    ids=["moved to another card", "taken off", "another card holds it too"],
+)
 def test_a_number_is_not_added_to_a_card_the_identity_no_longer_selects(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off_bobs: bool, onto_zoes: bool
 ) -> None:
     scene = make_scene(tmp_path)
-    zoe = moves_bobs_number_to_another_marked_card(scene, monkeypatch, keep=keep)
+    zoe = changes_what_selects_bobs_card(scene, monkeypatch, off_bobs=off_bobs, onto_zoes=onto_zoes)
 
     result = scene.sync()
 

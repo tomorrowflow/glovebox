@@ -481,22 +481,32 @@ def test_a_hint_is_not_taken_off_a_card_of_another_container(scene: Scene) -> No
 
 # The classes and properties of the Contacts dictionary. Inside `tell application "Contacts"` a
 # variable of such a name does not compile (`entry`: error -2741) or reads the wrong thing
-# (`every entry`: -1728), which the first run on the mini showed. `osacompile` is not available on
-# the factory nodes, so the names are held to a rule that the dictionary cannot clash with.
+# (`every entry`: -1728), which the operator's first run on the mini showed. `osacompile` is not
+# available on the factory nodes, so a name must be a camel-case compound, which no single word of
+# the dictionary is, and, as a second check, not a word of this list (a hand list of the common
+# ones, which cannot be complete: the compile test below is the check that is).
 CONTACTS_WORDS = {
-    "address", "application", "contact", "contents", "custom", "date", "day", "email", "entries",
-    "entry", "group", "groups", "id", "image", "item", "items", "label", "month", "name", "note",
-    "organization", "people", "person", "phone", "phones", "properties", "record", "related",
-    "selection", "text", "time", "title", "url", "value", "window", "year",
+    "address", "application", "birthday", "city", "class", "company", "contact", "contents",
+    "country", "custom", "date", "day", "department", "email", "entries", "entry", "group",
+    "groups", "id", "image", "item", "items", "kind", "label", "list", "month", "name",
+    "nickname", "note", "organization", "people", "person", "phone", "phones", "properties",
+    "record", "related", "result", "selection", "state", "street", "suffix", "text", "time",
+    "title", "url", "value", "window", "year", "zip",
 }  # fmt: skip
 PLAIN_VARIABLES = {"operation", "argv"}  # words of no dictionary
 
 
 def script_variables() -> set[str]:
+    """The names the script binds: `set`, `repeat with`, `copy ... to`, `local`, `global`,
+    `on error` and the handler's own parameter. A new form of binding is a new pattern here, and
+    a test below fails where the script holds a binding that no pattern found."""
     code = script_code()
     return (
         set(re.findall(r"\bset (\w+) to\b", code))
-        | set(re.findall(r"\brepeat with (\w+) in\b", code))
+        | set(re.findall(r"\brepeat with (\w+) (?:in|from)\b", code))
+        | set(re.findall(r"\bcopy .+ to (\w+)", code))
+        | set(re.findall(r"\b(?:local|global) (\w+)", code))
+        | set(re.findall(r"\bon error (\w+)", code))
         | set(re.findall(r"\bon run (\w+)", code))
     )
 
@@ -505,7 +515,16 @@ def test_no_variable_of_the_script_is_a_word_of_the_contacts_dictionary() -> Non
     variables = script_variables()
 
     assert variables >= {"operation", "cardId", "markDate", "identityArgs", "idEntry", "idText"}
-    assert not variables & CONTACTS_WORDS
+    # AppleScript names are not case sensitive, so `eNtry` is `entry`.
+    assert not {name.lower() for name in variables} & CONTACTS_WORDS
+
+
+def test_every_set_of_the_script_is_a_binding_the_patterns_found() -> None:
+    """`set day of markDate to ...` sets a property, not a name; every other `set X to` is found."""
+    code = script_code()
+    sets = set(re.findall(r"^\s*set (\w+) to\b", code, re.MULTILINE))
+
+    assert sets <= script_variables() and not re.search(r"\bset \{", code)
 
 
 @pytest.mark.skipif(shutil.which("osacompile") is None, reason="osacompile is macOS only")
