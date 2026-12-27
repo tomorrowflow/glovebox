@@ -42,7 +42,6 @@ from glovebox.contacts.candidates import (
     card_identities_of,
     holder_of,
     offers,
-    owned_candidate,
     room_for,
     settle,
 )
@@ -55,6 +54,7 @@ from glovebox.contacts.grouping import GroupMaker
 from glovebox.contacts.hardlinks import LinkPlan, facts_of, plan_links
 from glovebox.contacts.identities import card_identities
 from glovebox.contacts.live import pinned_container
+from glovebox.contacts.marker import NOTE, marker_line
 from glovebox.contacts.marking import UpdaterFactory
 from glovebox.contacts.newcards import WriterFactory
 from glovebox.contacts.plan import join_key
@@ -98,6 +98,7 @@ from glovebox.written_record import (
 
 type StoresReader = Callable[[], Stores | None]
 
+LEFT = "left"  # a card the application did not change: counted, not a stop of the run's writes
 STOPPED_WORDS = {
     "container": "the pinned container was not as it was",
     "card": "a card was not as it was before the save",
@@ -117,10 +118,9 @@ class OutwardCounts:
     added: int = 0  # numbers added to marked cards
     candidate_cards: int = 0
     groups: int = 0
-    labeled: int = 0
     clashes: int = 0
     not_writable: int = 0
-    tidied: int = 0  # hints taken off and cards taken out of `Glovebox: to confirm`
+    left: int = 0  # cards the application would not change (its permission, a timeout)
     stopped: str | None = None
     sources_failed: int = 0
 
@@ -317,7 +317,7 @@ class Outward:
             identity = by_digest.get(entry.digest)
             held = scene.holder(identity) if identity is not None else []
             verdict, holder = settle(entry.state, labels.get(identity or ""), held)
-            if verdict is Verdict.CONFIRM and holder is not None and identity is not None:
+            if verdict is Verdict.CONFIRM and holder is not None:
                 self._confirm(written, scene, holder, labels, steps, made)
                 counts.confirmed += 1
             elif verdict in (Verdict.LABELED, Verdict.CLOSED):
@@ -328,7 +328,7 @@ class Outward:
                 steps[entry.digest] = Step(entry.digest, CANDIDATE, INTENDED, WAITING)
             elif verdict is Verdict.NO_LABEL:
                 counts.no_valid_label += 1
-            elif verdict is Verdict.RETRY and identity is None:
+            elif verdict is Verdict.RETRY:
                 retry.append(entry.digest)
             elif verdict is Verdict.MISSING:
                 missing.append(entry.digest)
@@ -350,7 +350,8 @@ class Outward:
         assert holder.label is not None
         for identity in sorted(scene.identities[holder.identifier]):
             entry = written.entry(identity)
-            if identity not in labels and identity not in made:
+            alone = len(scene.holders[identity]) == 1  # a number on two cards keeps its label
+            if alone and identity not in labels and identity not in made:
                 made[identity] = LabelChange(identity, None, holder.label, CONTACTS_ORIGIN)
             if entry is not None and entry.kind == CANDIDATE and entry.state in (INTENDED, WAITING):
                 steps[entry.digest] = Step(entry.digest, CANDIDATE, entry.state, CONFIRMED)
@@ -414,12 +415,18 @@ class Outward:
         counts.clashes, counts.not_writable = links.clashes, links.not_writable
         self._gate_only_links(links, labels, written, steps, made, new_ties, counts)
         if self._add_numbers(
-            access, written, links, scene, labels, now, steps, made, new_ties, counts, country_code
+            access, written, links, labels, steps, made, new_ties, counts, country_code
         ):
+            if links.additions:
+                # What the additions changed: a number just put on a card is on a card now, and the
+                # intents recorded for it are in the record.
+                scene = Scene.of(self._reading(), country_code)
+                written = access.written()
             self._offer_candidates(
                 access, written, scene, labels, stores, now, country_code, retry, steps, counts
             )
-        self._group_conflicts(scene, links, labels, ties, country_code, counts)
+        if counts.stopped is None:
+            self._group_conflicts(scene, links, labels, ties, country_code, counts)
 
     def _gate_only_links(
         self,
@@ -435,7 +442,6 @@ class Outward:
             if link.identity not in made:
                 made[link.identity] = LabelChange(link.identity, None, link.label, CONTACTS_ORIGIN)
                 new_ties.append(LabelTie(link.identity, link.number, link.label))
-                counts.labeled += 1
         for identity, number in links.second_ties:
             held = labels.get(identity)
             if held is not None:
@@ -478,9 +484,7 @@ class Outward:
         access: Access,
         written: Written,
         links: LinkPlan,
-        scene: Scene,
         labels: Mapping[str, tuple[str, str]],
-        now: datetime,
         steps: dict[str, Step],
         made: dict[str, LabelChange],
         new_ties: list[LabelTie],
@@ -507,6 +511,9 @@ class Outward:
         updater = self._updater_or_refused()
         for card, numbers in wanted.items():
             outcome = self._add_to_card(updater, card, numbers, country_code)
+            if outcome == LEFT:
+                counts.left += 1  # the application did not do it: the card is left as it is
+                continue
             if outcome is not None:
                 counts.stopped = outcome
                 return False
@@ -534,7 +541,9 @@ class Outward:
         """One card: the book is read afresh and the card must be one card of the pinned
         container, marked, with none of `numbers` on any card; one save; the book is read again and
         the card must hold what it did and its numbers and addresses and fields as they were. None
-        when it is so, else the fixed word of what was not."""
+        when it is so, `LEFT` when the application did not change the card (its permission to
+        control Contacts, a timeout: the card is counted and left, never written another way), else
+        the fixed word of what was not."""
         before = self._reading()
         fresh = Scene.of(before, country_code)
         held = fresh.card(card)
@@ -551,8 +560,9 @@ class Outward:
                 updater.add_identities(pinned.identifier, card, numbers, ())
         except (BookRefused, UpdaterFailed):
             return "container"
-        after = Scene.of(self._reading(), country_code)
-        now_held = after.card(card)
+        now_held = Scene.of(self._reading(), country_code).card(card)
+        if now_held is not None and now_held.card == held.card:
+            return LEFT
         if now_held is None or not _only_added(held.card, now_held.card, numbers, country_code):
             return "card"
         return None
@@ -574,8 +584,7 @@ class Outward:
         leaving = sum(1 for each in steps.values() if each.to in (CONFIRMED, CLOSED, DECLINED))
         room = room_for(written, settled_waiting - leaving)
         found = _unmatched(scene, stores, labels, now, country_code)
-        retrying = {identity for identity in scene.holders if written.digest(identity) in retry}
-        retrying |= _intended_without_card(found, written, retry)
+        retrying = _intended_without_card(found, written, retry)
         chosen = offers(found, written, room, retrying, labels.keys())
         if not chosen:
             return
@@ -598,7 +607,7 @@ class Outward:
                 counts.stopped = "save"
                 return
             after = Scene.of(self._reading(), country_code)
-            if not _is_candidate_card(after, offer, hinted=hint is not None, framework=self._book):
+            if not _is_candidate_card(after, offer, hinted=hint is not None, book=self._book):
                 counts.stopped = "card"
                 return
             for step in fresh:
@@ -632,7 +641,8 @@ class Outward:
         the group. False where it could not be made; what is there is read afterwards."""
         numbers = tuple(i for i in offer.identities if i.startswith("+"))
         emails = tuple(i for i in offer.identities if not i.startswith("+"))
-        card = NewCard("", "", numbers, emails, Marker(day=day), hint)
+        mark = Marker(note=marker_line(day)) if self._config.marker == NOTE else Marker(day=day)
+        card = NewCard("", "", numbers, emails, mark, hint)
         try:
             pinned_container(writer.containers(), self._config)
             writer.save(SaveRequest(self._config.container, (AddCard(card, group),)))
@@ -704,22 +714,23 @@ class Outward:
         if not leaving and not hinted:
             return 0
         updater = self._updater_or_refused()
-        done = 0
         group = next((g.identifier for g in scene.read.named if g.name == CONFIRM_GROUP_NAME), None)
-        try:
-            pinned = pinned_container(updater.containers(), self._config)
-            for card in leaving:
-                if group is None:
-                    break
-                with suppress(UpdaterFailed):
-                    updater.leave_group(pinned.identifier, group, card)
-                done += 1
-            for card in hinted:
-                with suppress(UpdaterFailed):
-                    updater.remove_hint(pinned.identifier, card)
-                done += 1
-        except (BookRefused, UpdaterFailed):
-            return done
+        calls = [("leave", card) for card in (leaving if group is not None else [])]
+        calls += [("hint", card) for card in hinted]
+        done = 0
+        for kind, card in calls:
+            try:
+                pin = pinned_container(updater.containers(), self._config).identifier
+                if kind == "leave":
+                    saved = updater.leave_group(pin, group or "", card)
+                else:
+                    saved = updater.remove_hint(pin, card)
+            except (BookRefused, UpdaterFailed):
+                break  # a call that fails ends the tidy: the next run finds the rest
+            if not saved.ok:
+                break
+            done += 1
+        return done
         return done
 
     # -- helpers
@@ -742,7 +753,7 @@ class _Tally:
 
     def __init__(self) -> None:
         self.confirmed = self.declined = self.no_valid_label = self.added = 0
-        self.candidate_cards = self.groups = self.labeled = 0
+        self.candidate_cards = self.groups = self.left = 0
         self.clashes = self.not_writable = self.sources_failed = 0
         self.stopped: str | None = None
 
@@ -755,7 +766,7 @@ class _Tally:
             added=self.added,
             candidate_cards=self.candidate_cards,
             groups=self.groups,
-            labeled=self.labeled,
+            left=self.left,
             clashes=self.clashes,
             not_writable=self.not_writable,
             stopped=self.stopped,
@@ -851,7 +862,7 @@ def _intended_without_card(found: Unmatched, written: Written, retry: Sequence[s
     }
 
 
-def _is_candidate_card(scene: Scene, offer: Offer, *, hinted: bool, framework: GroupBook) -> bool:
+def _is_candidate_card(scene: Scene, offer: Offer, *, hinted: bool, book: GroupBook) -> bool:
     """Every identity of the offer is on exactly one card, which is the same card for all, is in
     the pinned container, carries the mark, has no name and, where there is a hint, carries it."""
     cards = {
@@ -868,11 +879,5 @@ def _is_candidate_card(scene: Scene, offer: Offer, *, hinted: bool, framework: G
     if not hinted:
         return True
     with suppress(BookRefused):
-        return identifier in framework.hinted({identifier})
+        return identifier in book.hinted({identifier})
     return False
-
-
-def proves_owned(scene: Scene, written: Written, identifier: str) -> bool:
-    """Whether the sync made the card `identifier`, from the card and the gate alone."""
-    held = scene.card(identifier)
-    return held is not None and owned_candidate(scene.identities[identifier], held.card, written)

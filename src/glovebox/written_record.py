@@ -11,7 +11,8 @@ outside `glovebox.contacts`, because `Access` writes it.
 A state moves only along these moves, each checked against the state the run read:
 
 - `intended`: recorded in a transaction of its own **before** the save to Contacts; the next read
-  settles it, as `waiting` (a candidate card) or `added` (an addition);
+  settles it, as `waiting` (a candidate card) or `added` (an addition), or, for a candidate whose
+  identity got a name or a label meanwhile, `confirmed` or `closed`;
 - `waiting`: a candidate card is there, and no label; then `confirmed`, `closed` or `declined`;
 - `added`: an addition is on its card and labeled; then `declined`;
 - `confirmed`: the operator named the candidate and it is labeled; final;
@@ -31,7 +32,6 @@ from glovebox.labels import contact_digest
 from glovebox.readonly import authorizer, read_only
 
 CANDIDATE, ADDITION = "candidate", "addition"
-KINDS = (CANDIDATE, ADDITION)
 INTENDED, WAITING, ADDED, CONFIRMED, CLOSED, DECLINED = (
     "intended",
     "waiting",
@@ -40,7 +40,6 @@ INTENDED, WAITING, ADDED, CONFIRMED, CLOSED, DECLINED = (
     "closed",
     "declined",
 )
-STATES = (INTENDED, WAITING, ADDED, CONFIRMED, CLOSED, DECLINED)
 # The records the sync still watches: a final one is never changed again.
 LIVE = (INTENDED, WAITING, ADDED)
 
@@ -62,7 +61,6 @@ MOVES = frozenset(
         (CANDIDATE, WAITING, CLOSED),
         (CANDIDATE, WAITING, DECLINED),
         (ADDITION, INTENDED, ADDED),
-        (ADDITION, INTENDED, CLOSED),
         (ADDITION, ADDED, DECLINED),
     }
 )

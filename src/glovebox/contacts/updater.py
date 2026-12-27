@@ -22,8 +22,9 @@ The write boundary is kept in this code, not in the trust of a script:
   (`framework_api.RESERVED_GROUP`); for a mark the caller has already proved, by the plan's own
   rule, that the card is an adopted one of the pinned container (`contacts/marking.py`), and for a
   membership that it is a card of a set the plan found there (`contacts/grouping.py`);
-* the script adds the one date `added by Glovebox` or one membership, reads no field of a card (no
-  note, no name) and prints the word `ok` or nothing; this code reads that answer and its exit
+* the script adds the one date `added by Glovebox`, one membership, numbers and addresses, or takes
+  a card out of a group or the hint off a card, reads no field of a card (no note, no name) and
+  prints the word `ok` or nothing; this code reads that answer and its exit
   status and nothing else of the process, so no text of the application or of an error is shown;
 * an application that takes longer than the script's limit (600 seconds: the first call loads the
   whole book, which timed out at the default of two minutes on 1609 cards) or cannot be run at all

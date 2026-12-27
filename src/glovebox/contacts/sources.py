@@ -38,7 +38,6 @@ class Stores:
     known_ids: frozenset[str]
     read: int
     failed: int
-    window: timedelta
     whatsapp_sources: tuple[SourceConfig, ...]
 
     @property
@@ -91,7 +90,6 @@ def read_stores(sources: tuple[SourceConfig, ...], window: timedelta, now: datet
         known_ids=frozenset(known for read in reads for known in read.known_ids),
         read=len(reads),
         failed=failed,
-        window=window,
         whatsapp_sources=tuple(source for source in sources if source.kind == whatsapp.CHANNEL),
     )
 

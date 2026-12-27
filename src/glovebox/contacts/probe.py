@@ -142,7 +142,7 @@ def find_gate_owned(
     holds has a live candidate record (`candidates.owned_candidate`). The group `Glovebox: to
     confirm` is, if every member is such a card; an empty one counts only where the gate has made a
     record at all. A nameless marked card with no record, or a group of that name with a member
-    that is not proven, is a lookalike: it is counted as skipped and left."""
+    that is not proven, is a lookalike and is left (a group of that name is counted as skipped)."""
     proven: dict[str, bool] = {}
     for card in cards:
         held = Card(

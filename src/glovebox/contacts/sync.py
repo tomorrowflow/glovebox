@@ -1,6 +1,7 @@
 """`glovebox contacts sync`: apply what the operator changed in Contacts to the gate's labels,
 hold what is not safe to apply, and record the state (GLB-4.02, `docs/prd/contacts-sync.md`,
-"The sync run" steps 1 to 3, 6 and 7, and "Contacts to the gate").
+"The sync run" steps 1 to 3, 6 and 7, and "Contacts to the gate"; steps 4 and 5, the gate to
+Contacts, are GLB-4.04's and are in `contacts/outward.py`).
 
 One run reads the book once, computes the plan of `label import` (`contacts/plan.py`, unchanged)
 and applies, with nobody asked:
@@ -16,7 +17,8 @@ they stay the questions of the terminal commands. After a read that is not the w
 guard of `plan._withheld_reason`, measured against a baseline that only rises by itself) no
 removal is applied. The write is one transaction (`Access.apply_sync`) that checks what each line
 expects the identity to hold now, so that a `label add` landing in between fails it whole; the
-record of the run is written in it (`sync_record`). Nothing is written to Contacts.
+record of the run is written in it (`sync_record`). Nothing is written to Contacts here; the
+gate to Contacts writes only where the config says `write_contacts`.
 
 The output and the record are counts and fixed words, on a terminal too: no name, number,
 address or identifier, and a failure is one fixed line. The lock of the container is held by the
@@ -38,6 +40,7 @@ from glovebox.contacts.plan import Line, Plan
 from glovebox.contacts.reconcile import plan_of
 from glovebox.formats import minute
 from glovebox.label_import import shown
+from glovebox.suggest.events import SuggestError
 from glovebox.suggest.numbers import country_code
 from glovebox.sync_record import (
     BLOCKED,
@@ -54,7 +57,7 @@ from glovebox.sync_record import (
     SyncRun,
     state_of,
 )
-from glovebox.written_record import WrittenChanges
+from glovebox.written_record import WrittenChanged, WrittenChanges
 
 PERMISSION_REFUSALS = frozenset(
     {
@@ -175,7 +178,7 @@ def sync(
             ties=contribution.ties,
             written=WrittenChanges(contribution.steps, contribution.missing, contribution.seen),
         )
-    except (BookRefused, AccessError, sqlite3.Error):
+    except (BookRefused, AccessError, WrittenChanged, SuggestError, sqlite3.Error):
         _record_blocked(access, SyncRun(now, scheduled, BLOCKED))
         raise
     tidied = 0
@@ -232,6 +235,10 @@ def outward_lines(contribution: Contribution, tidied: int) -> list[str]:
         f"to Contacts: {counts.added} numbers added, {counts.candidate_cards} candidate cards,"
         f" {counts.groups} duplicates groups",
     ]
+    if counts.left:
+        lines.append(f"left as they are: {counts.left} cards the application would not change")
+    if counts.sources_failed:
+        lines.append(f"message stores that could not be read: {counts.sources_failed}")
     if counts.clashes or counts.not_writable:
         lines.append(
             f"left alone: {counts.clashes} numbers with another label,"
