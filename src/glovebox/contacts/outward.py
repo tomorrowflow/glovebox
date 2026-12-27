@@ -318,7 +318,8 @@ class Outward:
             held = scene.holder(identity) if identity is not None else []
             verdict, holder = settle(entry.state, labels.get(identity or ""), held)
             if verdict is Verdict.CONFIRM and holder is not None and identity is not None:
-                counts.confirmed += self._confirm(written, scene, holder, labels, steps, made)
+                self._confirm(written, scene, holder, labels, steps, made)
+                counts.confirmed += 1
             elif verdict in (Verdict.LABELED, Verdict.CLOSED):
                 target = CONFIRMED if verdict is Verdict.LABELED else CLOSED
                 steps[entry.digest] = Step(entry.digest, CANDIDATE, entry.state, target)
@@ -343,9 +344,9 @@ class Outward:
         labels: Mapping[str, tuple[str, str]],
         steps: dict[str, Step],
         made: dict[str, LabelChange],
-    ) -> int:
+    ) -> None:
         """Label every number and address of the card that has none with the card's name (origin
-        `contacts`) and move the records of the card to `confirmed`: one card, counted once."""
+        `contacts`) and move the records of the card to `confirmed`."""
         assert holder.label is not None
         for identity in sorted(scene.identities[holder.identifier]):
             entry = written.entry(identity)
@@ -353,7 +354,6 @@ class Outward:
                 made[identity] = LabelChange(identity, None, holder.label, CONTACTS_ORIGIN)
             if entry is not None and entry.kind == CANDIDATE and entry.state in (INTENDED, WAITING):
                 steps[entry.digest] = Step(entry.digest, CANDIDATE, entry.state, CONFIRMED)
-        return 1
 
     def _watch_additions(
         self,
@@ -398,10 +398,10 @@ class Outward:
         counts: "_Tally",
     ) -> None:
         stores = self._stores()
+        if stores is not None:
+            counts.sources_failed = stores.failed
         if stores is None or not stores.usable:
-            counts.sources_failed = 0 if stores is None else stores.failed
             return
-        counts.sources_failed = stores.failed
         links = plan_links(
             scene.stored,
             scene.read.pinned,
@@ -506,7 +506,7 @@ class Outward:
         access.record_intents(fresh)
         updater = self._updater_or_refused()
         for card, numbers in wanted.items():
-            outcome = self._add_to_card(updater, scene, card, numbers, country_code)
+            outcome = self._add_to_card(updater, card, numbers, country_code)
             if outcome is not None:
                 counts.stopped = outcome
                 return False
@@ -527,7 +527,6 @@ class Outward:
     def _add_to_card(
         self,
         updater: CardUpdater,
-        scene: Scene,
         card: str,
         numbers: Sequence[str],
         country_code: str | None,
@@ -537,13 +536,13 @@ class Outward:
         the card must hold what it did and its numbers and addresses and fields as they were. None
         when it is so, else the fixed word of what was not."""
         before = self._reading()
-        scene = Scene.of(before, country_code)
-        held = scene.card(card)
+        fresh = Scene.of(before, country_code)
+        held = fresh.card(card)
         if (
             held is None
             or held.container != before.pinned
             or not held.card.marked
-            or any(scene.holders.get(number) for number in numbers)
+            or any(fresh.holders.get(number) for number in numbers)
         ):
             return "card"
         try:
@@ -709,9 +708,11 @@ class Outward:
         group = next((g.identifier for g in scene.read.named if g.name == CONFIRM_GROUP_NAME), None)
         try:
             pinned = pinned_container(updater.containers(), self._config)
-            for card in leaving if group is not None else []:
+            for card in leaving:
+                if group is None:
+                    break
                 with suppress(UpdaterFailed):
-                    updater.leave_group(pinned.identifier, group or "", card)
+                    updater.leave_group(pinned.identifier, group, card)
                 done += 1
             for card in hinted:
                 with suppress(UpdaterFailed):

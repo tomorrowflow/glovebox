@@ -175,10 +175,7 @@ def sync(
             ties=contribution.ties,
             written=WrittenChanges(contribution.steps, contribution.missing, contribution.seen),
         )
-    except BookRefused:
-        _record_blocked(access, SyncRun(now, scheduled, BLOCKED))
-        raise
-    except (AccessError, sqlite3.Error):
+    except (BookRefused, AccessError, sqlite3.Error):
         _record_blocked(access, SyncRun(now, scheduled, BLOCKED))
         raise
     tidied = 0
