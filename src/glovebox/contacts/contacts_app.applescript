@@ -18,7 +18,7 @@ on run argv
 		set day of markDate to (item 5 of argv as integer)
 		set time of markDate to 43200
 	else if operation is "identities" then
-		set entries to items 3 thru -1 of argv
+		set identityArgs to items 3 thru -1 of argv
 	else if operation is not "member" and operation is not "leave" and operation is not "unhint" then
 		error "unknown operation"
 	end if
@@ -31,12 +31,12 @@ on run argv
 			else if operation is "leave" then
 				remove (person id cardId) from (group id (item 3 of argv))
 			else if operation is "identities" then
-				repeat with entry in entries
-					set entryText to contents of entry
-					if entryText starts with "n:" then
-						make new phone at end of phones of (person id cardId) with properties {label:"other", value:(text 3 thru -1 of entryText)}
-					else if entryText starts with "e:" then
-						make new email at end of emails of (person id cardId) with properties {label:"other", value:(text 3 thru -1 of entryText)}
+				repeat with idEntry in identityArgs
+					set idText to contents of idEntry
+					if idText starts with "n:" then
+						make new phone at end of phones of (person id cardId) with properties {label:"other", value:(text 3 thru -1 of idText)}
+					else if idText starts with "e:" then
+						make new email at end of emails of (person id cardId) with properties {label:"other", value:(text 3 thru -1 of idText)}
 					else
 						error "unknown identity"
 					end if

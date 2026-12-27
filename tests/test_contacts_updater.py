@@ -14,6 +14,8 @@ process printed or failed with is never shown. The real application is the opera
 
 import inspect
 import re
+import shutil
+import subprocess
 from datetime import date
 from pathlib import Path
 
@@ -475,3 +477,49 @@ def test_a_hint_is_not_taken_off_a_card_of_another_container(scene: Scene) -> No
         scene.updater.remove_hint(MINE, scene.cloud.ids[0])
 
     assert scene.runner.runs == [] and scene.cloud.hinted
+
+
+# The classes and properties of the Contacts dictionary. Inside `tell application "Contacts"` a
+# variable of such a name does not compile (`entry`: error -2741) or reads the wrong thing
+# (`every entry`: -1728), which the first run on the mini showed. `osacompile` is not available on
+# the factory nodes, so the names are held to a rule that the dictionary cannot clash with.
+CONTACTS_WORDS = {
+    "address", "application", "contact", "contents", "custom", "date", "day", "email", "entries",
+    "entry", "group", "groups", "id", "image", "item", "items", "label", "month", "name", "note",
+    "organization", "people", "person", "phone", "phones", "properties", "record", "related",
+    "selection", "text", "time", "title", "url", "value", "window", "year",
+}  # fmt: skip
+PLAIN_VARIABLES = {"operation", "argv"}  # words of no dictionary
+
+
+def script_variables() -> set[str]:
+    code = script_code()
+    return (
+        set(re.findall(r"\bset (\w+) to\b", code))
+        | set(re.findall(r"\brepeat with (\w+) in\b", code))
+        | set(re.findall(r"\bon run (\w+)", code))
+    )
+
+
+def test_no_variable_of_the_script_is_a_word_of_the_contacts_dictionary() -> None:
+    variables = script_variables()
+
+    assert variables >= {"operation", "cardId", "markDate", "identityArgs", "idEntry", "idText"}
+    assert not variables & CONTACTS_WORDS
+
+
+@pytest.mark.skipif(shutil.which("osacompile") is None, reason="osacompile is macOS only")
+def test_the_script_compiles_where_macos_is_available(tmp_path: Path) -> None:
+    compiled = subprocess.run(  # noqa: S603 - a fixed program, the repository's own script
+        [str(shutil.which("osacompile")), "-o", str(tmp_path / "script.scpt"), str(SCRIPT)],
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+
+    assert compiled.returncode == 0
+
+
+def test_every_variable_is_a_camel_case_name_or_one_known_plain_word() -> None:
+    for name in script_variables():
+        assert name in PLAIN_VARIABLES or re.search(r"[a-z][A-Z]", name), name
