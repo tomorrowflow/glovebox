@@ -30,10 +30,20 @@ GROUP_NAME = "Glovebox"
 # The group a candidate card is made in (GLB-4.04): the operator moves a card they named from here
 # into `GROUP_NAME`, and the sync takes a confirmed card out of this one.
 CONFIRM_GROUP_NAME = "Glovebox: to confirm"
+# What the first iCloud write showed (GLB-4.06): after an edit on the phone the book held the group
+# as `"Glovebox: to confirm"`, in literal double quotes. That one form is the group's other name.
+QUOTED_CONFIRM_GROUP_NAME = f'"{CONFIRM_GROUP_NAME}"'
 # The label of the related name that holds the hint on a candidate card: the name a sender chose
 # for themselves, in a field that is neither the name nor the note (`docs/prd/contacts-sync.md`,
 # "The hint"). Exactly this text; nothing else is ever written or removed under another label.
 HINT_LABEL = "name chosen by sender (Glovebox hint)"
+
+
+def is_confirm_name(name: str) -> bool:
+    """Whether a group of this name is, by its name, the group `Glovebox: to confirm`: exactly that
+    text or the one quoted form iCloud gave it. The name alone never makes a group the sync's; see
+    `outward.Scene`."""
+    return name in (CONFIRM_GROUP_NAME, QUOTED_CONFIRM_GROUP_NAME)
 
 
 class WriterFailed(Exception):

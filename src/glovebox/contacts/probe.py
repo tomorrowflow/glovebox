@@ -49,7 +49,7 @@ from glovebox.contacts.probe_model import (
     owner_name,
     owner_token,
 )
-from glovebox.contacts.writer_api import CONFIRM_GROUP_NAME
+from glovebox.contacts.writer_api import is_confirm_name
 from glovebox.written_record import Written
 
 # Which person of the fictional cast (fixtures/cast.json) each step uses.
@@ -157,7 +157,7 @@ def find_gate_owned(
     owned_groups: list[str] = []
     skipped = 0
     for group in groups:
-        if group.name != CONFIRM_GROUP_NAME:
+        if not is_confirm_name(group.name):
             continue
         if owned_group(
             group.name, group.member_ids, owned_cards, may_be_empty=bool(written.entries)

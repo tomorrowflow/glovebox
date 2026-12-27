@@ -99,12 +99,19 @@ def test_a_card_with_no_record_is_not_ours_even_with_every_other_mark(tmp_path: 
     assert not owned_candidate((ANNA,), marked_nameless(ANNA), written)
 
 
-def test_the_group_is_ours_only_by_its_exact_name_and_when_every_member_is_proven() -> None:
+def test_the_group_is_ours_only_by_its_name_and_when_every_member_is_proven() -> None:
     proven = ["c1", "c2"]
 
     assert owned_group(CONFIRM_GROUP_NAME, ["c1", "c2"], proven)
+    assert owned_group(f'"{CONFIRM_GROUP_NAME}"', ["c1", "c2"], proven)  # as iCloud quotes it
     assert not owned_group(CONFIRM_GROUP_NAME, ["c1", "stranger"], proven)
-    for lookalike in (f"{CONFIRM_GROUP_NAME} ", CONFIRM_GROUP_NAME.lower(), "Glovebox", "Family"):
+    for lookalike in (
+        f"{CONFIRM_GROUP_NAME} ",
+        CONFIRM_GROUP_NAME.lower(),
+        f"'{CONFIRM_GROUP_NAME}'",
+        "Glovebox",
+        "Family",
+    ):
         assert not owned_group(lookalike, ["c1"], proven)
 
 

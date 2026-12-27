@@ -15,9 +15,9 @@ needs an entitlement that a Python process cannot have, even when only the dates
 membership in a group is such a save). `contacts/updater.py` is the implementation: one fixed
 script run by `osascript`, the card and the group named by identifier in the arguments and never in
 the text of the script. Before each call it asks the framework to prove what it names: the card is
-in the container, the group is a reserved one of that container (or, to take a card out, exactly
-`Glovebox: to confirm`), and an empty container (the framework's default) is refused before the
-application is asked.
+in the container, the group is a reserved one of that container (or, to take a card out, named
+`Glovebox: to confirm` or in the one quoted form iCloud gave it: `writer_api.is_confirm_name`), and
+an empty container (the framework's default) is refused before the application is asked.
 
 Nothing here decides. Which cards, in which order, what is read before and after and what is done
 when a call fails are `contacts/marking.py`'s, `contacts/grouping.py`'s and
