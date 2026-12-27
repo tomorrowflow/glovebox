@@ -2,14 +2,33 @@
 a candidate card, a number two cards hold, a card the application would not change, and a tidy that
 fails. Over fakes; nothing touches Contacts."""
 
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
-from glovebox.access import CONTACTS_ORIGIN
-from glovebox.written_record import ADDED, ADDITION, CANDIDATE, CONFIRMED, INTENDED, WAITING
+import pytest
+
+from glovebox.access import CONTACTS_ORIGIN, Access
+from glovebox.written_record import (
+    ADDED,
+    ADDITION,
+    CANDIDATE,
+    CONFIRMED,
+    INTENDED,
+    WAITING,
+    Step,
+)
 from tests.fake_updater import IDENTITIES, REFUSED, FakeUpdater
-from tests.outward_world import ANNA, ANNA_JID, CONFIRM_GROUP_NAME, GROUP_NAME, later, make_scene
-from tests.reconcile_world import person
+from tests.outward_world import (
+    ANNA,
+    ANNA_JID,
+    CONFIRM_GROUP_NAME,
+    GROUP_NAME,
+    Scene,
+    later,
+    make_scene,
+)
+from tests.reconcile_world import BOB, person
 from tests.test_outward_links import NEW, NEW_DIGITS, bob_whose_lid_moved, numbers_of
 
 
@@ -71,6 +90,42 @@ def test_a_card_the_application_will_not_change_is_left_counted_and_the_run_goes
     assert "a write to Contacts was stopped" not in result.out
     assert scene.state_of(NEW) == (ADDITION, INTENDED)
     assert len(scene.writer.made) == 1  # the candidate card was made all the same
+
+
+def moves_bobs_number_to_another_marked_card(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, *, keep: bool
+) -> str:
+    """Between the plan and the fresh read of the save (the intent is recorded there), Bob's
+    number, which tied the person to his card, moves to another marked card, or is taken off."""
+    bob = bob_whose_lid_moved(scene)
+    zoe = scene.add(person("Zoe", "Other", numbers=("+4915550188",), marked=True))
+    record = Access.record_intents
+
+    def moving(self: Access, steps: Sequence[Step]) -> None:
+        record(self, steps)
+        at = scene.container.ids.index(bob)
+        scene.container.cards[at] = replace(scene.container.cards[at], numbers=())
+        if keep:
+            to = scene.container.ids.index(zoe)
+            card = scene.container.cards[to]
+            scene.container.cards[to] = replace(card, numbers=(*card.numbers, BOB))
+
+    monkeypatch.setattr(Access, "record_intents", moving)
+    return zoe
+
+
+@pytest.mark.parametrize("keep", [True, False], ids=["moved to another card", "taken off"])
+def test_a_number_is_not_added_to_a_card_the_identity_no_longer_selects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep: bool
+) -> None:
+    scene = make_scene(tmp_path)
+    zoe = moves_bobs_number_to_another_marked_card(scene, monkeypatch, keep=keep)
+
+    result = scene.sync()
+
+    assert scene.osascript.runs == [] and NEW not in numbers_of(scene, zoe)
+    assert "a write to Contacts was stopped: a card was not as it was" in result.out
+    assert scene.state_of(NEW) == (ADDITION, INTENDED)
 
 
 def test_a_tidy_that_fails_ends_and_the_next_run_finishes_it(tmp_path: Path) -> None:

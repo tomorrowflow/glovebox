@@ -60,12 +60,15 @@ class Fact:
 class Link:
     """One identity `identity` that gets the label `label` (the card's) and is tied to `number`.
     For an addition `card` is the stored identifier of the card `number` is added to, and the
-    label goes to `number` too; for the first case `card` is None."""
+    label goes to `number` too; for the first case `card` is None. `anchors` are the card
+    identities that tie `identity` to that card: what chose it, which the write must find still
+    on that card, and on no other, when it reads the book afresh."""
 
     identity: str
     number: str
     label: str
     card: str | None = None
+    anchors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -134,7 +137,16 @@ def plan_links(
                 elif readable[place].container != pinned or not readable[place].card.marked:
                     not_writable += 1
                 else:
-                    additions.append(Link(identity, number, label, readable[place].identifier))
+                    anchors = tuple(
+                        sorted(
+                            key
+                            for key in adoption.tied[identity]
+                            if place in adoption.owners.get(key, ())
+                        )
+                    )
+                    additions.append(
+                        Link(identity, number, label, readable[place].identifier, anchors)
+                    )
             elif owners == {place}:
                 if (
                     label is not None

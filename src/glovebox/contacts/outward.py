@@ -495,9 +495,11 @@ class Outward:
         card (at most `CARDS_CHANGED_PER_RUN`), read before and after. False where a write stopped
         the run's writes."""
         by_card: dict[str, list[str]] = {}
+        anchors: dict[str, set[str]] = {}
         for link in links.additions:
             assert link.card is not None
             by_card.setdefault(link.card, []).append(link.number)
+            anchors.setdefault(link.card, set()).update(link.anchors)
         wanted = dict(list(by_card.items())[:CARDS_CHANGED_PER_RUN])
         if not wanted:
             return True
@@ -510,7 +512,7 @@ class Outward:
         access.record_intents(fresh)
         updater = self._updater_or_refused()
         for card, numbers in wanted.items():
-            outcome = self._add_to_card(updater, card, numbers, country_code)
+            outcome = self._add_to_card(updater, card, numbers, anchors[card], country_code)
             if outcome == LEFT:
                 counts.left += 1  # the application did not do it: the card is left as it is
                 continue
@@ -536,10 +538,12 @@ class Outward:
         updater: CardUpdater,
         card: str,
         numbers: Sequence[str],
+        anchors: Collection[str],
         country_code: str | None,
     ) -> str | None:
         """One card: the book is read afresh and the card must be one card of the pinned
-        container, marked, with none of `numbers` on any card; one save; the book is read again and
+        container, marked, still found by each of `anchors` (what tied the person to it) and by
+        no other card, with none of `numbers` on any card; one save; the book is read again and
         the card must hold what it did and its numbers and addresses and fields as they were. None
         when it is so, `LEFT` when the application did not change the card (its permission to
         control Contacts, a timeout: the card is counted and left, never written another way), else
@@ -552,6 +556,10 @@ class Outward:
             or held.container != before.pinned
             or not held.card.marked
             or any(fresh.holders.get(number) for number in numbers)
+            or not anchors
+            or any(
+                [each.identifier for each in fresh.holders.get(a, ())] != [card] for a in anchors
+            )
         ):
             return "card"
         try:
