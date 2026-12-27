@@ -265,3 +265,31 @@ def test_a_marked_card_in_glovebox_that_the_record_does_not_know_is_not_labeled(
 
     assert "+4915550166" not in scene.world.labels()
     assert scene.state_of("+4915550166") is None
+
+
+def test_a_card_the_record_does_not_know_stays_in_the_confirm_group(tmp_path: Path) -> None:
+    scene = make_scene(tmp_path)
+    offered(scene)
+    other = scene.add(person("Eve", "Stranger", numbers=("+4915550166",), marked=True))
+    scene.group(CONFIRM_GROUP_NAME, other)
+
+    scene.sync(later(minutes=15))
+
+    assert other in scene.members(CONFIRM_GROUP_NAME)
+
+
+def test_an_incomplete_read_that_sees_the_card_forgets_the_first_miss(tmp_path: Path) -> None:
+    scene = make_scene(tmp_path)
+    card = offered(scene)
+    at = scene.container.ids.index(card)
+    kept = scene.container.cards[at]
+    scene.container.cards[at] = replace(kept, numbers=())
+    scene.sync(later(minutes=15))  # missed once
+    assert scene.world.access.written().first_missed
+
+    scene.container.cards[at] = kept
+    scene.container.add(Card(problem="a field could not be read"))
+    scene.sync(later(minutes=60))  # not the whole book, but it sees the card
+
+    assert scene.world.access.written().first_missed == {}
+    assert scene.state_of(ANNA) == (CANDIDATE, WAITING)
