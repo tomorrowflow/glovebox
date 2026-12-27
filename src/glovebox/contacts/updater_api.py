@@ -80,7 +80,8 @@ class CardUpdater(Protocol):
     ) -> Saved:
         """The card with the identifier `card`, which `container` holds, gets each of `numbers`
         (E.164) and `emails` (canonical addresses) appended with a neutral label, in one save. Not
-        one that the card holds is removed, changed or reordered. At least one is given. Raises
+        one that the card holds is removed or changed (the application puts a new number first in
+        the list, so a caller never relies on where it lands). At least one is given. Raises
         `UpdaterFailed`, with nothing done, for a card that the container does not hold; the call
         may be refused or leave part of it done."""
         ...

@@ -163,32 +163,32 @@ def test_a_tied_identity_that_was_on_no_card_and_lands_on_another_card_stops_the
 
 # -- the check after an addition does not depend on where the application puts the number
 
-OLD, ADDED_NUMBER = ("+4915550101", "+4915550102"), "+4915550160"
+OLD, NEWLY_ADDED = ("+4915550101", "+4915550102"), "+4915550160"
 
 
 @pytest.mark.parametrize(
-    "numbers", [(*OLD, ADDED_NUMBER), (ADDED_NUMBER, *OLD), (OLD[1], ADDED_NUMBER, OLD[0])]
+    "numbers", [(*OLD, NEWLY_ADDED), (NEWLY_ADDED, *OLD), (OLD[1], NEWLY_ADDED, OLD[0])]
 )
 def test_a_number_added_anywhere_in_the_list_is_the_save_that_was_asked_for(
     numbers: tuple[str, ...],
 ) -> None:
     before = person("Bob", "Sample", numbers=OLD, emails=("bob@example.test",), marked=True)
 
-    assert _only_added(before, replace(before, numbers=numbers), [ADDED_NUMBER], "49")
+    assert _only_added(before, replace(before, numbers=numbers), [NEWLY_ADDED], "49")
 
 
 @pytest.mark.parametrize(
     "changed",
     [
-        {"numbers": (ADDED_NUMBER, OLD[0])},  # a number it held is gone
-        {"numbers": (ADDED_NUMBER, "+4915550177", *OLD)},  # one more than was asked for
-        {"numbers": (*OLD, ADDED_NUMBER, ADDED_NUMBER)},  # the number twice
+        {"numbers": (NEWLY_ADDED, OLD[0])},  # a number it held is gone
+        {"numbers": (NEWLY_ADDED, "+4915550177", *OLD)},  # one more than was asked for
+        {"numbers": (*OLD, NEWLY_ADDED, NEWLY_ADDED)},  # the number twice
         {"numbers": (*OLD, "+4915550177")},  # another number than the one asked for
-        {"numbers": (ADDED_NUMBER, *OLD), "emails": ()},  # an address is gone
-        {"numbers": (ADDED_NUMBER, *OLD), "emails": ("bob@example.test", "x@example.test")},
-        {"numbers": (ADDED_NUMBER, *OLD), "nickname": "Bobby"},  # a field the call did not touch
-        {"numbers": (ADDED_NUMBER, *OLD), "marked": False},
-        {"numbers": (ADDED_NUMBER, *OLD), "given_name": "Robert"},
+        {"numbers": (NEWLY_ADDED, *OLD), "emails": ()},  # an address is gone
+        {"numbers": (NEWLY_ADDED, *OLD), "emails": ("bob@example.test", "x@example.test")},
+        {"numbers": (NEWLY_ADDED, *OLD), "nickname": "Bobby"},  # a field the call did not touch
+        {"numbers": (NEWLY_ADDED, *OLD), "marked": False},
+        {"numbers": (NEWLY_ADDED, *OLD), "given_name": "Robert"},
     ],
 )
 def test_a_card_that_changed_in_any_other_way_is_not_the_save_that_was_asked_for(
@@ -196,7 +196,34 @@ def test_a_card_that_changed_in_any_other_way_is_not_the_save_that_was_asked_for
 ) -> None:
     before = person("Bob", "Sample", numbers=OLD, emails=("bob@example.test",), marked=True)
 
-    assert not _only_added(before, replace(before, **changed), [ADDED_NUMBER], "49")  # type: ignore[arg-type]
+    assert not _only_added(before, replace(before, **changed), [NEWLY_ADDED], "49")  # type: ignore[arg-type]
+
+
+def test_two_ids_that_a_store_ties_to_one_new_number_add_it_once(tmp_path: Path) -> None:
+    scene = make_scene(tmp_path)
+    bob = bob_whose_lid_moved(scene)
+    second = "98765432101999@lid"
+    scene.world.label(second, "Bob Sample", "contacts")
+    scene.world.tie(second, BOB, "Bob Sample")
+    # The second ID sends a message in the first one's chat: the same chat, so the same number.
+    scene.wacli.message(LID, age=3, sent=False, sender=second)
+
+    result = scene.sync()
+
+    assert scene.osascript.runs[0][3:] == [f"n:{NEW}"] and len(scene.osascript.runs) == 1
+    assert (
+        numbers_of(scene, bob).count(NEW) == 1
+        and "a write to Contacts was stopped" not in result.out
+    )
+
+
+def test_a_card_whose_addresses_were_reordered_is_not_the_save_that_was_asked_for() -> None:
+    before = person("Bob", "Sample", numbers=OLD, emails=("a@example.test", "b@example.test"))
+    after = replace(
+        before, numbers=(NEWLY_ADDED, *OLD), emails=("b@example.test", "a@example.test")
+    )
+
+    assert not _only_added(before, after, [NEWLY_ADDED], "49")
 
 
 def test_the_application_that_puts_the_number_first_does_not_stop_the_run(tmp_path: Path) -> None:

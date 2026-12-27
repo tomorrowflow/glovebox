@@ -5,7 +5,8 @@
 --      or: osascript contacts_app.applescript identities CARD ITEM...   (n:NUMBER or e:ADDRESS)
 --      or: osascript contacts_app.applescript unhint CARD
 -- CARD and GROUP are identifiers in the arguments. They are never part of this text, and the
--- script reads nothing of a card and prints nothing but the word ok. `identities` only appends;
+-- script reads nothing of a card and prints nothing but the word ok. `identities` only adds (the
+-- application puts a new number first in the list, and the caller does not depend on where);
 -- `unhint` removes the related names with exactly the label of the hint and no other.
 on run argv
 	set operation to item 1 of argv

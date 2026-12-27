@@ -285,7 +285,7 @@ Today nothing can change a card. The sync and the handover need exactly three ch
 
 | Operation | Fetches (and may therefore change) | Does | Used by |
 |---|---|---|---|
-| add identities | the card's phone numbers and mail addresses | appends numbers and addresses that are not on the card; removes and reorders none | the sync, on a writable card |
+| add identities | the card's phone numbers and mail addresses | adds numbers and addresses that are not on the card; removes and changes none (Contacts.app puts a new number first in the list, operator run of 2026-12-27, so no check depends on where it lands) | the sync, on a writable card |
 | add the marker | the card's labeled dates | appends one date labeled `added by Glovebox`; refuses a card that has one; changes and removes no other date | the handover |
 | remove the hint | the card's related names | removes the entries labeled exactly `name chosen by sender (Glovebox hint)`; every other related name stays | the sync, on a card that holds a hint |
 

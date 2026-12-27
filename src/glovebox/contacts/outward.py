@@ -500,7 +500,8 @@ class Outward:
         tied: dict[str, set[str]] = {}
         for link in links.additions:
             assert link.card is not None
-            by_card.setdefault(link.card, []).append(link.number)
+            if link.number not in by_card.setdefault(link.card, []):
+                by_card[link.card].append(link.number)
             anchors.setdefault(link.card, set()).update(link.anchors)
             tied.setdefault(link.card, set()).update(link.tied)
         wanted = dict(list(by_card.items())[:CARDS_CHANGED_PER_RUN])
@@ -821,14 +822,15 @@ def _waiting_after(written: Written, steps: Mapping[str, Step]) -> int:
 
 def _only_added(before: Card, after: Card, numbers: Collection[str], code: str | None) -> bool:
     """The card is as it was, with the numbers added and nothing else: its names, nickname and mark
-    are the same, every number and address it held is still there (as a multiset, wherever the
-    application put the new number: it puts it first), exactly as many numbers were added as were
-    asked for, and the identities it holds now are those it held and those added."""
+    are the same, every number it held is still there (as a multiset, wherever the application
+    put the new number: it puts it first) and its addresses are as they were, exactly as many
+    numbers were added as were asked for, and the identities it holds now are those it held and
+    those added."""
     if replace(after, numbers=before.numbers, emails=before.emails) != before:
         return False
     kept = Counter(before.numbers) <= Counter(after.numbers)
     added = sum((Counter(after.numbers) - Counter(before.numbers)).values())
-    if not kept or added != len(numbers) or Counter(after.emails) != Counter(before.emails):
+    if not kept or added != len(numbers) or after.emails != before.emails:
         return False
     held = {item.value for item in card_identities(before, code)}
     now = {item.value for item in card_identities(after, code)}
