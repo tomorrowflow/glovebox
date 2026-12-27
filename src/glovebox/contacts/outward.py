@@ -682,7 +682,8 @@ class Outward:
             if stopped is not None:
                 counts.stopped = stopped
                 return
-            if hint is not None and not _hint_read(self._book, identifier or ""):
+            assert identifier is not None
+            if hint is not None and not _hint_read(self._book, identifier):
                 # The card is the sync's own without it; a container that does not give the hint
                 # back must not stop a correct save (the first iCloud write, GLB-4.06).
                 counts.hint_unread += 1
