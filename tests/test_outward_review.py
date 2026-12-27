@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from glovebox.access import CONTACTS_ORIGIN, Access
+from glovebox.contacts.outward import _only_added
 from glovebox.written_record import (
     ADDED,
     ADDITION,
@@ -29,7 +30,7 @@ from tests.outward_world import (
     make_scene,
 )
 from tests.reconcile_world import BOB, person
-from tests.test_outward_links import NEW, NEW_DIGITS, bob_whose_lid_moved, numbers_of
+from tests.test_outward_links import LID, NEW, NEW_DIGITS, bob_whose_lid_moved, numbers_of
 
 
 def test_a_number_that_was_added_is_not_also_offered_as_a_candidate(tmp_path: Path) -> None:
@@ -40,7 +41,8 @@ def test_a_number_that_was_added_is_not_also_offered_as_a_candidate(tmp_path: Pa
     result = scene.sync()
 
     assert result.status == 0, result.err
-    assert numbers_of(scene, bob) == ("+4915550101", NEW) and len(scene.container.cards) == 1
+    assert sorted(numbers_of(scene, bob)) == sorted(["+4915550101", NEW])
+    assert len(scene.container.cards) == 1
     assert scene.state_of(NEW) == (ADDITION, ADDED) and scene.writer.made == []
 
 
@@ -132,6 +134,81 @@ def test_a_number_is_not_added_to_a_card_the_identity_no_longer_selects(
     assert scene.osascript.runs == [] and NEW not in numbers_of(scene, zoe)
     assert "a write to Contacts was stopped: a card was not as it was" in result.out
     assert scene.state_of(NEW) == (ADDITION, INTENDED)
+
+
+def test_a_tied_identity_that_was_on_no_card_and_lands_on_another_card_stops_the_addition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene = make_scene(tmp_path)
+    bob = bob_whose_lid_moved(scene)
+    other = "+4915550189"  # tied to the person too, and on no card when the plan was made
+    scene.world.tie(LID, other, "Bob Sample")
+    zoe = scene.add(person("Zoe", "Other", numbers=("+4915550188",), marked=True))
+    record = Access.record_intents
+
+    def landing(self: Access, steps: Sequence[Step]) -> None:
+        record(self, steps)
+        at = scene.container.ids.index(zoe)
+        card = scene.container.cards[at]
+        scene.container.cards[at] = replace(card, numbers=(*card.numbers, other))
+
+    monkeypatch.setattr(Access, "record_intents", landing)
+
+    result = scene.sync()
+
+    assert scene.osascript.runs == [] and numbers_of(scene, bob) == ("+4915550101",)
+    assert "a write to Contacts was stopped: a card was not as it was" in result.out
+    assert scene.state_of(NEW) == (ADDITION, INTENDED)
+
+
+# -- the check after an addition does not depend on where the application puts the number
+
+OLD, ADDED_NUMBER = ("+4915550101", "+4915550102"), "+4915550160"
+
+
+@pytest.mark.parametrize(
+    "numbers", [(*OLD, ADDED_NUMBER), (ADDED_NUMBER, *OLD), (OLD[1], ADDED_NUMBER, OLD[0])]
+)
+def test_a_number_added_anywhere_in_the_list_is_the_save_that_was_asked_for(
+    numbers: tuple[str, ...],
+) -> None:
+    before = person("Bob", "Sample", numbers=OLD, emails=("bob@example.test",), marked=True)
+
+    assert _only_added(before, replace(before, numbers=numbers), [ADDED_NUMBER], "49")
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"numbers": (ADDED_NUMBER, OLD[0])},  # a number it held is gone
+        {"numbers": (ADDED_NUMBER, "+4915550177", *OLD)},  # one more than was asked for
+        {"numbers": (*OLD, ADDED_NUMBER, ADDED_NUMBER)},  # the number twice
+        {"numbers": (*OLD, "+4915550177")},  # another number than the one asked for
+        {"numbers": (ADDED_NUMBER, *OLD), "emails": ()},  # an address is gone
+        {"numbers": (ADDED_NUMBER, *OLD), "emails": ("bob@example.test", "x@example.test")},
+        {"numbers": (ADDED_NUMBER, *OLD), "nickname": "Bobby"},  # a field the call did not touch
+        {"numbers": (ADDED_NUMBER, *OLD), "marked": False},
+        {"numbers": (ADDED_NUMBER, *OLD), "given_name": "Robert"},
+    ],
+)
+def test_a_card_that_changed_in_any_other_way_is_not_the_save_that_was_asked_for(
+    changed: dict[str, object],
+) -> None:
+    before = person("Bob", "Sample", numbers=OLD, emails=("bob@example.test",), marked=True)
+
+    assert not _only_added(before, replace(before, **changed), [ADDED_NUMBER], "49")  # type: ignore[arg-type]
+
+
+def test_the_application_that_puts_the_number_first_does_not_stop_the_run(tmp_path: Path) -> None:
+    scene = make_scene(tmp_path)
+    bob = bob_whose_lid_moved(scene)
+    scene.converse(ANNA_JID)
+
+    result = scene.sync()  # the fake application inserts the new number first, as the mini's does
+
+    assert numbers_of(scene, bob)[0] == NEW and "a write to Contacts was stopped" not in result.out
+    assert "1 numbers added, 1 candidate cards" in result.out
+    assert scene.state_of(NEW) == (ADDITION, ADDED)
 
 
 def test_a_tidy_that_fails_ends_and_the_next_run_finishes_it(tmp_path: Path) -> None:

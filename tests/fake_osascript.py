@@ -92,8 +92,9 @@ class FakeOsascript:
                 held = each.cards[at]
                 numbers = tuple(item[2:] for item in items if item.startswith("n:"))
                 emails = tuple(item[2:] for item in items if item.startswith("e:"))
+                # As the application on the mini does: a new number goes first in the list.
                 each.cards[at] = replace(
-                    held, numbers=(*held.numbers, *numbers), emails=(*held.emails, *emails)
+                    held, numbers=(*numbers, *held.numbers), emails=(*emails, *held.emails)
                 )
 
     def _unhint(self, card: str) -> None:

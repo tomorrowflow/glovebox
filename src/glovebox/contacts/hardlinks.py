@@ -62,13 +62,16 @@ class Link:
     For an addition `card` is the stored identifier of the card `number` is added to, and the
     label goes to `number` too; for the first case `card` is None. `anchors` are the card
     identities that tie `identity` to that card: what chose it, which the write must find still
-    on that card, and on no other, when it reads the book afresh."""
+    on that card, and on no other, when it reads the book afresh. `tied` are all the card
+    identities the gate ties `identity` to, those on no card when the plan was made included: the
+    write must find none of them on another card either, or the person is ambiguous now."""
 
     identity: str
     number: str
     label: str
     card: str | None = None
     anchors: tuple[str, ...] = ()
+    tied: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -145,7 +148,14 @@ def plan_links(
                         )
                     )
                     additions.append(
-                        Link(identity, number, label, readable[place].identifier, anchors)
+                        Link(
+                            identity,
+                            number,
+                            label,
+                            readable[place].identifier,
+                            anchors,
+                            tuple(sorted(adoption.tied[identity])),
+                        )
                     )
             elif owners == {place}:
                 if (

@@ -88,7 +88,7 @@ def test_the_sync_over_the_scratch_stores_adds_the_number_and_makes_the_candidat
 
     # Fay's new number is on her card. The stores also hold Bob, Cara, Dana and Erik, two-way and on
     # no card: three candidate cards in the first run, and the fourth in the next.
-    assert sorted(card.numbers for card in container.cards) == [
+    assert sorted(tuple(sorted(card.numbers)) for card in container.cards) == [
         ("+4915550101",),
         ("+4915550102",),
         ("+4915550131",),

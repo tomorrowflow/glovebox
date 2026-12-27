@@ -47,7 +47,7 @@ def test_a_number_a_store_ties_to_a_persons_marked_card_is_added_to_that_card(
     result = scene.sync()
 
     assert result.status == 0, result.err
-    assert numbers_of(scene, bob) == (BOB, NEW)
+    assert numbers_of(scene, bob) == (NEW, BOB)  # the application puts the new number first
     assert scene.osascript.runs == [[str(SCRIPT), "identities", bob, f"n:{NEW}"]]
     assert scene.world.labels()[NEW] == ("Bob Sample", CONTACTS_ORIGIN)
     assert (LID, NEW) in scene.world.access.contact_ties()

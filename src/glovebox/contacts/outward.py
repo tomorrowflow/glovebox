@@ -28,6 +28,7 @@ Output and records hold counts only: no name, number, address or identifier. The
 one candidate at a time (`sources.chosen_name`) and goes to its card and nowhere else.
 """
 
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -496,10 +497,12 @@ class Outward:
         the run's writes."""
         by_card: dict[str, list[str]] = {}
         anchors: dict[str, set[str]] = {}
+        tied: dict[str, set[str]] = {}
         for link in links.additions:
             assert link.card is not None
             by_card.setdefault(link.card, []).append(link.number)
             anchors.setdefault(link.card, set()).update(link.anchors)
+            tied.setdefault(link.card, set()).update(link.tied)
         wanted = dict(list(by_card.items())[:CARDS_CHANGED_PER_RUN])
         if not wanted:
             return True
@@ -512,7 +515,9 @@ class Outward:
         access.record_intents(fresh)
         updater = self._updater_or_refused()
         for card, numbers in wanted.items():
-            outcome = self._add_to_card(updater, card, numbers, anchors[card], country_code)
+            outcome = self._add_to_card(
+                updater, card, numbers, anchors[card], tied[card], country_code
+            )
             if outcome == LEFT:
                 counts.left += 1  # the application did not do it: the card is left as it is
                 continue
@@ -539,11 +544,13 @@ class Outward:
         card: str,
         numbers: Sequence[str],
         anchors: Collection[str],
+        tied: Collection[str],
         country_code: str | None,
     ) -> str | None:
         """One card: the book is read afresh and the card must be one card of the pinned
         container, marked, still found by each of `anchors` (what tied the person to it) and by
-        no other card, with none of `numbers` on any card; one save; the book is read again and
+        no other card, none of the other identities `tied` to the person on any other card, with
+        none of `numbers` on any card; one save; the book is read again and
         the card must hold what it did and its numbers and addresses and fields as they were. None
         when it is so, `LEFT` when the application did not change the card (its permission to
         control Contacts, a timeout: the card is counted and left, never written another way), else
@@ -560,6 +567,7 @@ class Outward:
             or any(
                 [each.identifier for each in fresh.holders.get(a, ())] != [card] for a in anchors
             )
+            or any(each.identifier != card for key in tied for each in fresh.holders.get(key, ()))
         ):
             return "card"
         try:
@@ -813,11 +821,14 @@ def _waiting_after(written: Written, steps: Mapping[str, Step]) -> int:
 
 def _only_added(before: Card, after: Card, numbers: Collection[str], code: str | None) -> bool:
     """The card is as it was, with the numbers added and nothing else: its names, nickname and mark
-    are the same, the numbers and addresses it held are still there in their order, and the
-    identities it holds now are those it held and those added."""
+    are the same, every number and address it held is still there (as a multiset, wherever the
+    application put the new number: it puts it first), exactly as many numbers were added as were
+    asked for, and the identities it holds now are those it held and those added."""
     if replace(after, numbers=before.numbers, emails=before.emails) != before:
         return False
-    if after.numbers[: len(before.numbers)] != before.numbers or after.emails != before.emails:
+    kept = Counter(before.numbers) <= Counter(after.numbers)
+    added = sum((Counter(after.numbers) - Counter(before.numbers)).values())
+    if not kept or added != len(numbers) or Counter(after.emails) != Counter(before.emails):
         return False
     held = {item.value for item in card_identities(before, code)}
     now = {item.value for item in card_identities(after, code)}
