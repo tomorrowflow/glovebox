@@ -30,7 +30,7 @@ from enum import Enum
 from glovebox.access import CONTACTS_ORIGIN
 from glovebox.contacts.card import Card, card_label, card_name
 from glovebox.contacts.plan import join_key
-from glovebox.contacts.writer_api import CONFIRM_GROUP_NAME
+from glovebox.contacts.writer_api import is_confirm_name
 from glovebox.formats import is_label
 from glovebox.suggest.unmatched import Candidate, Unmatched
 from glovebox.written_record import (
@@ -201,9 +201,10 @@ def owned_candidate(identities: Collection[str], card: Card, written: Written) -
 def owned_group(
     name: str, members: Collection[str], owned: Collection[str], *, may_be_empty: bool = False
 ) -> bool:
-    """Whether the group is the sync's: it is named exactly `Glovebox: to confirm` and every member
-    is a card `owned_candidate` proved. An empty group of that name proves nothing (anybody can
-    make one), unless `may_be_empty` says the caller is cleaning a test container."""
-    if name != CONFIRM_GROUP_NAME:
+    """Whether the group is the sync's: it is named `Glovebox: to confirm`, or in the quoted form
+    iCloud gave it (GLB-4.06), and every member is a card `owned_candidate` proved. An empty group
+    of that name proves nothing (anybody can make one), unless `may_be_empty` says the caller is
+    cleaning a test container."""
+    if not is_confirm_name(name):
         return False
     return (bool(members) or may_be_empty) and set(members) <= set(owned)

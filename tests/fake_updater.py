@@ -21,7 +21,7 @@ from typing import Any
 from glovebox.contacts.framework_api import RESERVED_GROUP
 from glovebox.contacts.guard import ContainerRecord
 from glovebox.contacts.updater_api import Saved, UpdaterFailed
-from glovebox.contacts.writer_api import CONFIRM_GROUP_NAME
+from glovebox.contacts.writer_api import is_confirm_name
 from tests.fake_framework import FakeContainer
 
 # How a save fails. Each is a thing a framework can do and nothing proves it cannot.
@@ -182,7 +182,7 @@ class FakeUpdater:
         how = self._begin(LEAVE, self.leaves, (container, group, card))
         held = self._container(container, card)
         named = [g for g in held.named if g.identifier == group]
-        if not named or named[0].name != CONFIRM_GROUP_NAME:
+        if not named or not is_confirm_name(named[0].name):
             raise UpdaterFailed
         if how in (REFUSED, SILENT):
             return Saved(ok=how == SILENT)

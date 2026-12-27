@@ -49,7 +49,7 @@ from glovebox.contacts.candidates import (
 from glovebox.contacts.card import Card
 from glovebox.contacts.config import ContactsConfig
 from glovebox.contacts.duplicates import Fate, find_duplicates
-from glovebox.contacts.framework_api import NotInstalled, StoredCard
+from glovebox.contacts.framework_api import GroupRecord, NotInstalled, StoredCard
 from glovebox.contacts.group_book import GroupBook, GroupRead
 from glovebox.contacts.grouping import GroupMaker
 from glovebox.contacts.hardlinks import LinkPlan, facts_of, plan_links
@@ -64,6 +64,7 @@ from glovebox.contacts.updater_api import CardUpdater, UpdaterFailed
 from glovebox.contacts.writer_api import (
     CONFIRM_GROUP_NAME,
     GROUP_NAME,
+    QUOTED_CONFIRM_GROUP_NAME,
     AddCard,
     AddGroup,
     CardWriter,
@@ -103,6 +104,9 @@ LEFT = "left"  # a card the application did not change: counted, not a stop of t
 STOPPED_WORDS = {
     "container": "the pinned container was not as it was",
     "card": "a card was not as it was before the save",
+    "candidate_missing": "the new candidate card was not found by its number or address",
+    "candidate_twice": "the number or address of the new candidate card is on more than one card",
+    "candidate_form": "the new candidate card is not as it was made",
     "save": "Contacts did not do a save",
     "group": "the group could not be found or made",
 }
@@ -121,6 +125,8 @@ class OutwardCounts:
     groups: int = 0
     clashes: int = 0
     not_writable: int = 0
+    competing: int = 0  # numbers that links of two cards ask for, added to neither
+    hint_unread: int = 0  # candidate cards made whose hint the book did not show afterwards
     left: int = 0  # cards the application would not change (its permission, a timeout)
     stopped: str | None = None
     sources_failed: int = 0
@@ -148,10 +154,20 @@ class Scene:
     identities: Mapping[str, frozenset[str]]  # stored identifier -> its card identities
     holders: Mapping[str, tuple[StoredCard, ...]]  # identity -> the cards that hold it
     glovebox: frozenset[str]  # identifiers of the members of `Glovebox`
-    confirm: frozenset[str]  # ... of `Glovebox: to confirm`
+    confirm: frozenset[str]  # ... of every group of `confirm_groups`
+    # The groups that are the sync's `Glovebox: to confirm`, in the order of their identifiers (see
+    # `Scene.of`).
+    confirm_groups: tuple[GroupRecord, ...]
 
     @classmethod
-    def of(cls, read: GroupRead, country_code: str | None) -> "Scene":
+    def of(cls, read: GroupRead, country_code: str | None, written: Written) -> "Scene":
+        """The book as stored. A group is the sync's `Glovebox: to confirm` when it has exactly
+        that name, or the quoted form iCloud gave it (GLB-4.06) and every member is a card the
+        sync made: a marked card of which every number and address has a candidate record of any
+        state (a card the operator has named since is still one, until the sync takes it out; one
+        that holds a number of its own is not). A quoted group that holds any other card is
+        somebody's own group, and is left alone. An empty one is adopted, as an empty group of
+        the exact name always was: only the sync names a group so."""
         stored = tuple(each for each in read.cards if each.card.problem is None)
         identities: dict[str, frozenset[str]] = {}
         holders: dict[str, list[StoredCard]] = {}
@@ -164,14 +180,53 @@ class Scene:
             identities[each.identifier] = found
             for identity in found:
                 holders.setdefault(identity, []).append(each)
+        made = {
+            each.identifier
+            for each in stored
+            if each.card.marked
+            and identities[each.identifier]
+            and all(
+                (entry := written.entry(identity)) is not None and entry.kind == CANDIDATE
+                for identity in identities[each.identifier]
+            )
+        }
+        confirm_groups = tuple(
+            sorted(
+                (
+                    group
+                    for group in read.named
+                    if group.name == CONFIRM_GROUP_NAME
+                    or (
+                        group.name == QUOTED_CONFIRM_GROUP_NAME
+                        and read.members.get(group.identifier, frozenset()) <= made
+                    )
+                ),
+                key=lambda group: group.identifier,
+            )
+        )
         return cls(
             read,
             stored,
             identities,
             {identity: tuple(cards) for identity, cards in holders.items()},
             _members(read, GROUP_NAME),
-            _members(read, CONFIRM_GROUP_NAME),
+            frozenset().union(
+                *(read.members.get(group.identifier, frozenset()) for group in confirm_groups)
+            ),
+            confirm_groups,
         )
+
+    @property
+    def confirm_target(self) -> str | None:
+        """The group a new candidate card goes in: the one group of the exact name (two of them
+        are two groups somebody made: None, and the writes stop), or where there is none the
+        quoted one with the lowest identifier (each is proven the sync's own, and iCloud renames
+        a group again after every edit on the phone, so the group it quoted last time may be the
+        only kind left). None too where there is no group at all: one is made then."""
+        exact = [group for group in self.confirm_groups if group.name == CONFIRM_GROUP_NAME]
+        if exact:
+            return exact[0].identifier if len(exact) == 1 else None
+        return self.confirm_groups[0].identifier if self.confirm_groups else None
 
     def holder(self, identity: str) -> list[Holder]:
         return [
@@ -259,7 +314,7 @@ class Outward:
         """Settle every live record and, where the config says so, write to Contacts. `changes` are
         the label changes of step 3 that this run will write, which the steps read as already made.
         A refusal of the book is raised (`BookRefused`) before anything is saved."""
-        scene = Scene.of(self._reading(), country_code)
+        scene = Scene.of(self._reading(), country_code, written)
         labels = _labels_after(access, changes)
         ties = access.contact_ties()
         steps: dict[str, Step] = {}
@@ -414,6 +469,7 @@ class Outward:
             country_code,
         )
         counts.clashes, counts.not_writable = links.clashes, links.not_writable
+        counts.competing = links.competing
         self._gate_only_links(links, labels, written, steps, made, new_ties, counts)
         if self._add_numbers(
             access, written, links, labels, steps, made, new_ties, counts, country_code
@@ -421,8 +477,8 @@ class Outward:
             if links.additions:
                 # What the additions changed: a number just put on a card is on a card now, and the
                 # intents recorded for it are in the record.
-                scene = Scene.of(self._reading(), country_code)
                 written = access.written()
+                scene = Scene.of(self._reading(), country_code, written)
             self._offer_candidates(
                 access, written, scene, labels, stores, now, country_code, retry, steps, counts
             )
@@ -517,7 +573,7 @@ class Outward:
         updater = self._updater_or_refused()
         for card, numbers in wanted.items():
             outcome = self._add_to_card(
-                updater, card, numbers, anchors[card], tied[card], country_code
+                updater, card, numbers, anchors[card], tied[card], country_code, written
             )
             if outcome == LEFT:
                 counts.left += 1  # the application did not do it: the card is left as it is
@@ -547,6 +603,7 @@ class Outward:
         anchors: Collection[str],
         tied: Collection[str],
         country_code: str | None,
+        written: Written,
     ) -> str | None:
         """One card: the book is read afresh and the card must be one card of the pinned
         container, marked, still found by each of `anchors` (what tied the person to it) and by
@@ -557,7 +614,7 @@ class Outward:
         control Contacts, a timeout: the card is counted and left, never written another way), else
         the fixed word of what was not."""
         before = self._reading()
-        fresh = Scene.of(before, country_code)
+        fresh = Scene.of(before, country_code, written)
         held = fresh.card(card)
         if (
             held is None
@@ -577,7 +634,7 @@ class Outward:
                 updater.add_identities(pinned.identifier, card, numbers, ())
         except (BookRefused, UpdaterFailed):
             return "container"
-        now_held = Scene.of(self._reading(), country_code).card(card)
+        now_held = Scene.of(self._reading(), country_code, written).card(card)
         if now_held is not None and now_held.card == held.card:
             return LEFT
         if now_held is None or not _only_added(held.card, now_held.card, numbers, country_code):
@@ -605,7 +662,10 @@ class Outward:
         chosen = offers(found, written, room, retrying, labels.keys())
         if not chosen:
             return
-        group = self._confirm_group(scene.read)
+        group = scene.confirm_target
+        if group is None and scene.confirm_groups:
+            counts.stopped = "group"  # two of the exact name: none is chosen, none is made
+            return
         writer = self._writer_or_refused()
         day = now.date()
         for offer in chosen:
@@ -623,19 +683,21 @@ class Outward:
             if not self._make_card(writer, offer, hint, group, day):
                 counts.stopped = "save"
                 return
-            after = Scene.of(self._reading(), country_code)
-            if not _is_candidate_card(after, offer, hinted=hint is not None, book=self._book):
-                counts.stopped = "card"
+            after = Scene.of(self._reading(), country_code, written)
+            identifier, stopped = _candidate_card(after, offer)
+            if stopped is not None:
+                counts.stopped = stopped
                 return
+            assert identifier is not None
+            if hint is not None and not _hint_read(self._book, identifier):
+                # The card is the sync's own without it; a container that does not give the hint
+                # back must not stop a correct save (the first iCloud write, GLB-4.06).
+                counts.hint_unread += 1
             for step in fresh:
                 steps[step.digest] = Step(step.digest, CANDIDATE, INTENDED, WAITING)
             for digest in (written.digest(i) for i in offer.identities if written.entry(i)):
                 steps.setdefault(digest, Step(digest, CANDIDATE, INTENDED, WAITING))
             counts.candidate_cards += 1
-
-    def _confirm_group(self, read: GroupRead) -> str | None:
-        found = [group.identifier for group in read.named if group.name == CONFIRM_GROUP_NAME]
-        return found[0] if len(found) == 1 else None
 
     def _make_confirm_group(self, writer: CardWriter) -> str | None:
         """The group `Glovebox: to confirm`, found or made by a save of its own and listed again:
@@ -681,7 +743,7 @@ class Outward:
         removed."""
         if not links.conflicts:
             return
-        joined = [*ties, *links.second_ties]
+        joined = [*ties, *links.second_ties, *links.joins]
         plan = find_duplicates(scene.read, labels.keys(), joined, country_code)
         held = tuple(
             scene.read.members.get(group.identifier, frozenset()) for group in scene.read.earlier
@@ -709,7 +771,7 @@ class Outward:
         between is finished by the next (a card with a hint and a final record is found again).
         The call count of what was changed; a call that fails ends the tidy."""
         written = access.written()
-        scene = Scene.of(self._reading(), country_code)
+        scene = Scene.of(self._reading(), country_code, written)
         by_digest = {written.digest(identity): identity for identity in scene.holders}
         final: set[str] = set()  # cards whose candidate is confirmed or closed
         waiting: set[str] = set()  # cards that hold an identity a live record watches
@@ -731,15 +793,21 @@ class Outward:
         if not leaving and not hinted:
             return 0
         updater = self._updater_or_refused()
-        group = next((g.identifier for g in scene.read.named if g.name == CONFIRM_GROUP_NAME), None)
-        calls = [("leave", card) for card in (leaving if group is not None else [])]
-        calls += [("hint", card) for card in hinted]
+        # A card leaves each of the sync's groups that holds it (an earlier run may have made a
+        # second one, which is read as one: `Scene.confirm_groups`).
+        calls: list[tuple[str, str | None]] = [  # (card, the group it leaves; None: its hint goes)
+            (card, group.identifier)
+            for group in scene.confirm_groups
+            for card in leaving
+            if card in scene.read.members.get(group.identifier, frozenset())
+        ]
+        calls += [(card, None) for card in hinted]
         done = 0
-        for kind, card in calls:
+        for card, group in calls:
             try:
                 pin = pinned_container(updater.containers(), self._config).identifier
-                if kind == "leave":
-                    saved = updater.leave_group(pin, group or "", card)
+                if group is not None:
+                    saved = updater.leave_group(pin, group, card)
                 else:
                     saved = updater.remove_hint(pin, card)
             except (BookRefused, UpdaterFailed):
@@ -747,7 +815,6 @@ class Outward:
             if not saved.ok:
                 break
             done += 1
-        return done
         return done
 
     # -- helpers
@@ -771,7 +838,8 @@ class _Tally:
     def __init__(self) -> None:
         self.confirmed = self.declined = self.no_valid_label = self.added = 0
         self.candidate_cards = self.groups = self.left = 0
-        self.clashes = self.not_writable = self.sources_failed = 0
+        self.clashes = self.not_writable = self.competing = self.sources_failed = 0
+        self.hint_unread = 0
         self.stopped: str | None = None
 
     def freeze(self, waiting: int) -> OutwardCounts:
@@ -786,6 +854,8 @@ class _Tally:
             left=self.left,
             clashes=self.clashes,
             not_writable=self.not_writable,
+            competing=self.competing,
+            hint_unread=self.hint_unread,
             stopped=self.stopped,
             sources_failed=self.sources_failed,
         )
@@ -883,22 +953,29 @@ def _intended_without_card(found: Unmatched, written: Written, retry: Sequence[s
     }
 
 
-def _is_candidate_card(scene: Scene, offer: Offer, *, hinted: bool, book: GroupBook) -> bool:
-    """Every identity of the offer is on exactly one card, which is the same card for all, is in
-    the pinned container, carries the mark, has no name and, where there is a hint, carries it."""
+def _candidate_card(scene: Scene, offer: Offer) -> tuple[str | None, str | None]:
+    """The identifier of the card the sync made for `offer`, or else the stop word (a key of
+    `STOPPED_WORDS`) of the part that is not as it was made. Every identity of the offer is on
+    exactly one card, the same card for all, which is in the pinned container, carries the mark and
+    has no name. That is all it is the sync's own by; the hint is no proof of it (`_hint_read`)."""
     cards = {
         each.identifier for identity in offer.identities for each in scene.holders.get(identity, ())
     }
-    if len(cards) != 1 or any(len(scene.holders.get(i, ())) != 1 for i in offer.identities):
-        return False
+    if not cards or any(not scene.holders.get(i) for i in offer.identities):
+        return None, "candidate_missing"
+    if len(cards) != 1 or any(len(scene.holders[i]) != 1 for i in offer.identities):
+        return None, "candidate_twice"
     [identifier] = cards
     held = scene.card(identifier)
     if held is None or held.container != scene.read.pinned or not held.card.marked:
-        return False
+        return None, "candidate_form"
     if held.card.given_name or held.card.family_name or held.card.organization:
-        return False
-    if not hinted:
-        return True
+        return None, "candidate_form"
+    return identifier, None
+
+
+def _hint_read(book: GroupBook, identifier: str) -> bool:
+    """Whether the book, read once more, shows the hint on the card: a failed read is no."""
     with suppress(BookRefused):
         return identifier in book.hinted({identifier})
     return False
