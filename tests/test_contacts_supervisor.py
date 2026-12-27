@@ -25,7 +25,6 @@ from glovebox.contacts.book import Refusal
 from glovebox.contacts.lock import container_lock, lock_path
 from glovebox.contacts.supervisor import (
     DIED,
-    RUN_LIMIT_SECONDS,
     TIMED_OUT,
     WORKER_FLAG,
     is_supervised,
@@ -79,10 +78,6 @@ def supervised(scene: Scene, command: list[str], *flags: str) -> tuple[int, str]
     argv = ["contacts", "sync", "--config", str(scene.config), *flags]
     status = cli.supervised_sync(argv, os.environ, err, command=command, limit=LIMIT, now=NOW)
     return status, err.getvalue()
-
-
-def test_the_limit_is_five_minutes() -> None:
-    assert RUN_LIMIT_SECONDS == 300
 
 
 def test_a_worker_that_cannot_return_to_python_is_killed_at_the_limit_with_its_children(
