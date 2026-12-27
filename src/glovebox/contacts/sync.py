@@ -270,6 +270,11 @@ def outward_lines(contribution: Contribution, tidied: int) -> list[str]:
         )
     if counts.hint_unread:
         lines.append(f"candidate cards whose hint was not read back: {counts.hint_unread}")
+    if counts.unsettled:
+        lines.append(
+            f"candidates left unsettled: {counts.unsettled} on a card that is not marked"
+            " or not in the pinned container"
+        )
     if counts.competing:
         lines.append(f"added to no card: {counts.competing} numbers that two cards ask for")
     if counts.stopped is not None:

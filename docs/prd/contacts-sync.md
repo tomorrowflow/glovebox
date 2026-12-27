@@ -271,7 +271,7 @@ The gate's database keeps, for every number and address the sync writes to Conta
 
 | State | Meaning | Next |
 |---|---|---|
-| `intended` | recorded in a transaction of its own **before** the save to Contacts | the next read settles it: on a card as the sync would have written it, `waiting` or `added`; on no card, the save is tried again. Never `declined` from here: nothing shows that the operator ever saw it |
+| `intended` | recorded in a transaction of its own **before** the save to Contacts | the next read settles it: on a marked card of the pinned container (as the sync wrote it, or as the container or the operator has changed it since: GLB-4.05), `waiting` or `added`; on no card, the save is tried again. Never `declined` from here: nothing shows that the operator ever saw it |
 | `waiting` | a candidate card is there, and no label | `confirmed`, `closed` or `declined` |
 | `added` | an addition is on its card and labeled | `declined` if the operator takes it off |
 | `confirmed` | the operator named the candidate and it is labeled | final |
