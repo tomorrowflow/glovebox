@@ -96,4 +96,6 @@ def test_the_sync_over_the_scratch_stores_adds_the_number_and_makes_the_candidat
         ("+4915550134", "+4915550135"),
     ]
     assert "1 numbers added, 3 candidate cards" in first
-    assert len(container.hinted) == 2  # Dana and Erik chose names; Bob and Cara hold none
+    # Only Dana chose a name: Erik, Bob and Cara hold none, so the other candidates carry no hint.
+    [hinted] = container.hinted
+    assert container.cards[container.ids.index(hinted)].numbers == ("+4915550131",)

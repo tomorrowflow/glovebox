@@ -17,7 +17,7 @@ the two people to confirm on no card and the command makes their cards.
 
 With `--for-sync` (GLB-4.04, `docs/environments.md`, "The gate to Contacts: the operator's run") it
 makes three more cases for the Contacts sync: two people with a two-way WhatsApp chat who are on no
-card, Dana (+4915550131, push name `Dana Sender`) and Erik (+4915550132, push name `Erik Sender`),
+card, Dana (+4915550131, push name `Dana Sender`) and Erik (+4915550132, no name held),
 who become candidate cards (so do Bob and Cara above, with no hint, where they are no cards: leave
 them out of the container to see all four, three in the first run and one in the next), and Fay,
 whose LID is tied in the gate to her card's number +4915550134 (the label and the tie are made by
@@ -68,11 +68,11 @@ def make_scratch(folder: Path, container: str, *, for_sync: bool = False) -> Pat
     gate = folder / "gate.db"
     access = Access(gate)  # made empty, private to the user
     if for_sync:
-        for name, jid in (("Dana", DANA_JID), ("Erik", ERIK_JID)):
+        for jid in (DANA_JID, ERIK_JID):
             for age in (1, 2, 3):
                 wacli.message(jid, age=age, sent=True)
             wacli.message(jid, age=1, sent=False)
-            wacli.contact(jid, push_name=f"{name} Sender")
+        wacli.contact(DANA_JID, push_name="Dana Sender")  # Erik's contact holds no name: no hint
         wacli.message(FAY_LID, age=1, sent=False)
         session.link(FAY_LID.removesuffix("@lid"), FAY_NEW_DIGITS)
         access.write_contact_labels_with_ties(
