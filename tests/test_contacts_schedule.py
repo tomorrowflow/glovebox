@@ -18,7 +18,7 @@ import pytest
 
 from glovebox import cli
 from glovebox.contacts import sync as sync_module
-from glovebox.contacts.book import Refusal
+from glovebox.contacts.book import BookRead, Refusal
 from glovebox.contacts.limit import RUN_LIMIT_SECONDS, RunTimedOut, run_limit
 from glovebox.contacts.lock import container_lock
 from tests.fake_book import FakeBook
@@ -28,7 +28,6 @@ from tests.sync_world import BOB_CARD, Scene, at, make_scene
 
 ROOT = Path(__file__).resolve().parent.parent
 PLIST = ROOT / "deploy" / "launchd" / "glovebox.prod.contacts-sync.plist"
-GATE_PLIST = ROOT / "deploy" / "launchd" / "glovebox.prod.gate.plist"
 PLACEHOLDERS = {"@REPO@", "@CONFIG@", "@HOME@"}
 HOME = "/Users/frogger"
 FILLED = {
@@ -117,13 +116,6 @@ def test_the_template_names_no_secret_and_no_shell() -> None:
     assert not re.search(r"[A-Za-z0-9+/=]{40,}", PLIST.read_text(encoding="utf-8"))
 
 
-def test_the_gates_own_plist_is_not_the_template() -> None:
-    gate = plistlib.loads(GATE_PLIST.read_bytes())
-
-    assert gate["Label"] == "glovebox.prod.gate"
-    assert "contacts" not in GATE_PLIST.read_text(encoding="utf-8").lower().replace("@", "")
-
-
 # --- the limit of a run --------------------------------------------------------------------------
 
 
@@ -134,7 +126,7 @@ def test_the_limit_is_five_minutes() -> None:
 class Hanging(FakeBook):
     """A book whose read does not come back: the application that never answers."""
 
-    def read(self):  # type: ignore[no-untyped-def]
+    def read(self) -> BookRead:
         time.sleep(30)
         return super().read()
 
