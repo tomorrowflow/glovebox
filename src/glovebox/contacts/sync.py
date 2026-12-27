@@ -141,24 +141,23 @@ def sync(
     scheduled: bool,
     out: TextIO,
     outward: Outward | None = None,
-    limit: float | None = None,
 ) -> int:
     """One run, under the lock the caller holds; the exit status. A read the book refuses is
     recorded (`permission_lost` for the permission, `blocked` for anything else) and raised as its
     fixed line, and so is a write the gate refuses (`blocked`): nothing else is changed. With
     `outward` (GLB-4.04) the run also settles the candidates the operator answered and, where the
     config says `write_contacts`, writes to Contacts (`contacts/outward.py`). A run that outlasts
-    `limit` seconds (`RUN_LIMIT_SECONDS`: GLB-4.05) is ended, recorded as `blocked` and raised as
-    one fixed line; what it had committed stays, and the next run settles the rest."""
+    `RUN_LIMIT_SECONDS` (GLB-4.05) is ended, recorded as `blocked` and raised as one fixed line;
+    what it had committed stays, and the next run settles the rest."""
     try:
-        with run_limit(RUN_LIMIT_SECONDS if limit is None else limit):
-            return _run(access, book, now, region, scheduled, out, outward)
+        with run_limit(RUN_LIMIT_SECONDS):
+            return _read_and_apply(access, book, now, region, scheduled, out, outward)
     except RunTimedOut:
         _record_blocked(access, SyncRun(now, scheduled, BLOCKED))
         raise AccessError(TIMED_OUT) from None
 
 
-def _run(
+def _read_and_apply(
     access: Access,
     book: LiveBook,
     now: datetime,

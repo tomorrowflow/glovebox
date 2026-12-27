@@ -23,8 +23,10 @@ from types import FrameType
 RUN_LIMIT_SECONDS = 300  # 5 minutes
 
 
-class RunTimedOut(Exception):
-    """The run outlasted its limit."""
+class RunTimedOut(BaseException):
+    """The run outlasted its limit. Not an `Exception`, so that the broad handlers of the
+    framework adapter (which turn a failure of one card into an unreadable card) cannot swallow
+    it: the timer fires once, and a lost timeout would leave the run hanging."""
 
 
 @contextmanager

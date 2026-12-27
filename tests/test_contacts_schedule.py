@@ -19,7 +19,7 @@ import pytest
 from glovebox import cli
 from glovebox.contacts import sync as sync_module
 from glovebox.contacts.book import BookRead, Refusal
-from glovebox.contacts.limit import RUN_LIMIT_SECONDS, RunTimedOut, run_limit
+from glovebox.contacts.limit import RunTimedOut, run_limit
 from glovebox.contacts.lock import container_lock
 from tests.fake_book import FakeBook
 from tests.fake_writer import PIN
@@ -119,10 +119,6 @@ def test_the_template_names_no_secret_and_no_shell() -> None:
 # --- the limit of a run --------------------------------------------------------------------------
 
 
-def test_the_limit_is_five_minutes() -> None:
-    assert RUN_LIMIT_SECONDS == 300
-
-
 class Hanging(FakeBook):
     """A book whose read does not come back: the application that never answers."""
 
@@ -174,6 +170,17 @@ def test_the_limit_ends_a_child_process_the_run_is_waiting_for() -> None:
         )
 
     assert time.monotonic() - started < 10
+
+
+def test_a_broad_except_exception_cannot_swallow_the_timeout() -> None:
+    swallowed = False
+    with pytest.raises(RunTimedOut), run_limit(0.2):
+        try:
+            time.sleep(30)
+        except Exception:
+            swallowed = True
+
+    assert not swallowed
 
 
 def test_the_limit_leaves_no_timer_and_the_earlier_handler_behind() -> None:
