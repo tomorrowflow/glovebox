@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from glovebox import chatdb
 from glovebox.formats import is_label
 from glovebox.labels import normalized_label
-from glovebox.suggest import whatsapp
 from glovebox.written_record import WAITING
 from tests.fake_framework import FakeGroup
 from tests.hostile import CORPUS
@@ -41,7 +41,7 @@ def anna_writes(scene: Scene, push_name: str | None = "Anna Sender") -> None:
 def trace_whatsapp(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Every statement the WhatsApp reader runs, as SQLite is given it."""
     statements: list[str] = []
-    original = whatsapp.open_read_only
+    original = chatdb.open_read_only
 
     @contextmanager
     def traced(path: Path) -> Iterator[sqlite3.Connection]:
@@ -49,7 +49,7 @@ def trace_whatsapp(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             database.set_trace_callback(statements.append)
             yield database
 
-    monkeypatch.setattr(whatsapp, "open_read_only", traced)
+    monkeypatch.setattr("glovebox.suggest.whatsapp.open_read_only", traced)
     return statements
 
 

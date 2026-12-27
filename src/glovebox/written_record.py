@@ -25,8 +25,10 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 from glovebox.labels import contact_digest
+from glovebox.readonly import authorizer, read_only
 
 CANDIDATE, ADDITION = "candidate", "addition"
 KINDS = (CANDIDATE, ADDITION)
@@ -154,3 +156,28 @@ def write_steps(database: sqlite3.Connection, steps: Sequence[Step]) -> None:
             "insert or replace into contacts_written (digest, kind, state) values (?, ?, ?)",
             (step.digest, step.kind, step.to),
         )
+
+
+def read_written(path: Path) -> Written | None:
+    """The record of the gate's database at `path` as another process reads it (GLB-4.04's cleanup
+    of a test container): read-only, through an authorizer that allows the key of the digests, the
+    three columns of `contacts_written` and nothing else, and no database is made or migrated. None
+    where the file is not there, has no key or has no such table (no sync has written to it)."""
+    if not path.is_file():
+        return None
+    readable = {
+        ("meta", "key"),
+        ("meta", "value"),
+        ("contacts_written", "digest"),
+        ("contacts_written", "kind"),
+        ("contacts_written", "state"),
+    }
+    try:
+        with read_only(path, authorizer(readable)) as database:
+            row = database.execute("select value from meta where key = 'handle_key'").fetchone()
+            if row is None:
+                return None
+            entries = read_entries(database)
+    except sqlite3.Error:
+        return None
+    return Written(entries, {}, bytes.fromhex(row[0]))
