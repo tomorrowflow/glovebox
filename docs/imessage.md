@@ -76,6 +76,20 @@ glovebox token issue --account imessage-test --label test-agent
 
 The tests drive it with a real MCP client (`tests/test_imessage.py`): the mapping, freshness and `blocked`, no request but `GET /`, account scope, bearer authentication, cancellation, a gate restart, and a hostile corpus in every field the bridge, a sender or a chat participant controls, including the bridge's error text.
 
+## The iMessage link of the Contacts sync (GLB-4.04)
+
+The Contacts sync (`docs/prd/contacts-sync.md`, "Hard links") may join a number and a mail address when the Messages database itself records that one thread has both, as a fact of the store and not as Contacts' own grouping of handles by card. **That kind is not built.** The sync adds numbers to a card and never a mail address, which the operator accepted for this case (open question 4 of the spec, closed 2026-12-26).
+
+**Why.** No operator report of the Messages schema is in the repository, so nothing here shows that such a join exists. What the repository does know:
+
+- The reader (`src/glovebox/suggest/imessage.py`) selects only the handle, the direction and the date of the chats that have **one** handle. A chat with two handles is a group chat to the reader.
+- `chat.db`'s `handle` and `chat_handle_join` tables record which handles belong to one chat. A chat with two handles in them is, in the reader's terms, a group chat; nothing says that it is one person's number and address.
+- Contacts' own grouping of handles by card is not a fact of the store. Taking a join from it would join by what a card says, which the spec rules out: a hard link is a fact a store recorded.
+
+So the kind is left out, and every other hard link ends in a number.
+
+**How to reopen it.** The operator reports the schema, as counts and yes or no, never a value: the column names of `chat`, `handle` and `chat_handle_join`; how many chats have exactly one handle and how many have two or more (counts); and, for one conversation the operator knows joins a number and an address, whether Messages keeps it as one chat with two handles or as two chats (one word). The kind is built only if that report shows a join that the store records by itself and that does not come from Contacts. Until then the sync's iMessage reads are those of `label suggest`, unchanged.
+
 ## Acceptance on the Mac mini (operator-only)
 
 Run once at merge, as `frogger`, in the GUI session, **in an isolated gate: a scratch database, another port, and a checkout of your own. Not the shared test tier and not the production install.** Production stays parked until this passes. If device access does not work, record the source as `blocked` with the reason; the ticket then closes as blocked, not as delivered.

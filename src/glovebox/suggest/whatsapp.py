@@ -57,7 +57,13 @@ NAME_KINDS: dict[str, Kind] = {
 JIDS_PER_QUERY = 400
 
 
-def read_events(source: SourceConfig, since: datetime, *, reveal: bool = False) -> SourceRead:
+def read_events(
+    source: SourceConfig, since: datetime, *, reveal: bool = False, with_names: bool = True
+) -> SourceRead:
+    """The events of the store. With `with_names` False no name column of `contacts` is named in
+    any statement at all, not even as the flag that a run with no terminal asks for: the Contacts
+    sync reads this way (GLB-4.04), and reads a contact-chosen name only for a candidate it is
+    about to make a card for (`contact_chosen_names`)."""
     started = time.monotonic()
     events: list[Event] = []
     senders: defaultdict[str, set[str]] = defaultdict(set)
@@ -105,7 +111,7 @@ def read_events(source: SourceConfig, since: datetime, *, reveal: bool = False) 
         else lid_map.LidMap({})
     )
     links = _links_of(chats, chat_lids, joined, senders)
-    names = _contact_names(source, chats, joined.numbers, reveal)
+    names = _contact_names(source, chats, joined.numbers, reveal) if with_names else {}
     note = _note_of(
         len(chat_lids),
         len(chat_lids) - len(links.hidden),
@@ -122,6 +128,38 @@ def read_events(source: SourceConfig, since: datetime, *, reveal: bool = False) 
         note=note,
         names=names or {},
     )
+
+
+# The two columns whose author is the contact: what a contact or a business set for itself.
+CHOSEN_COLUMNS = tuple(
+    column for column, kind in NAME_KINDS.items() if kind.author is Author.CONTACT
+)
+
+
+def contact_chosen_names(
+    source: SourceConfig, jids: Iterable[str]
+) -> dict[str, tuple[object, object]]:
+    """The names the contacts of `jids` chose for themselves, `push_name` and `business_name` and
+    no other column, by canonical identity (GLB-4.04): the raw values, for `hint.hint_of` and
+    nothing else. A store whose `contacts` is not the pinned table gives none. The caller asks
+    only for the one candidate a card is being made for."""
+    wanted = sorted({jid.lower() for jid in jids})
+    found: dict[str, tuple[object, object]] = {}
+    try:
+        with open_read_only(source.path()) as database:
+            for start in range(0, len(wanted), JIDS_PER_QUERY):
+                part = wanted[start : start + JIDS_PER_QUERY]
+                cursor = database.execute(
+                    f"select jid, {', '.join(CHOSEN_COLUMNS)} from contacts "
+                    f"where lower(jid) in ({', '.join('?' * len(part))})",
+                    part,
+                )
+                for jid, push, business in cursor:
+                    if isinstance(jid, str) and (identity := sender_identity(jid)) is not None:
+                        found[identity] = (push, business)
+    except (ChatDbBlocked, ChatDbError):
+        return {}
+    return found
 
 
 def _contact_names(

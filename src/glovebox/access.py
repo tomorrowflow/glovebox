@@ -13,7 +13,7 @@ import os
 import re
 import secrets
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,6 +42,13 @@ from glovebox.sync_record import (
     read_record,
     stamp,
     write_record,
+)
+from glovebox.written_record import (
+    Step,
+    Written,
+    WrittenChanges,
+    read_entries,
+    write_steps,
 )
 
 LIST_ACCOUNTS_OPERATION = "list_accounts"
@@ -370,6 +377,8 @@ class Access:
         seen: Sequence[str],
         removed_lines: int,
         read: tuple[int, int] | None,
+        ties: Sequence[LabelTie] = (),
+        written: WrittenChanges | None = None,
     ) -> None:
         """Write one run of the Contacts sync in one transaction, or nothing at all: every line of
         `changes` (checked against the label and the origin it expects, as in a reconciliation),
@@ -378,18 +387,37 @@ class Access:
         missing but still forgets the first miss of each identity it `seen` on a card now),
         the `removed_lines` applied, the containers and cards `read` by a complete run (the
         baseline only rises) and the record of the run. A line whose label is not as the run read
-        it refuses the whole write with `LabelsChanged` and changes nothing."""
+        it refuses the whole write with `LabelsChanged` and changes nothing.
+
+        The sync's gate to Contacts (GLB-4.04) adds to the same transaction the `ties` that a
+        store's own record gave (each checked as in a reconciliation: the identity must end with
+        the label the tie names) and the moves of the `written` record, each checked against the
+        state the run read (`WrittenChanged`, which also changes nothing); the digests of the
+        records that no card holds are remembered as missing, like the identities of a removal."""
         checked = _checked_changes(changes)
+        checked_ties = _checked_ties(ties)
+        extra = written or WrittenChanges()
         with db.transaction(self._path) as database:
             key = db.meta_key(database, "handle_key")
             if not all(_as_planned(database, change) for change in checked):
                 raise LabelsChanged(LABELS_CHANGED)
             for change in checked:
                 _write_change(database, key, change)
+            for tie in checked_ties:
+                if _label_of(database, tie.identity) != tie.label:
+                    raise LabelsChanged(LABELS_CHANGED)
+                database.execute(
+                    "insert or ignore into contact_ties (identity, card_identity) values (?, ?)",
+                    (tie.identity, tie.card_identity),
+                )
+            write_steps(database, extra.steps)
             if missing is not None:
-                _remember_missing(database, key, missing, run.at)
+                wanted = {contact_digest(key, identity) for identity in missing}
+                _remember_missing(database, wanted | set(extra.missing or ()), run.at)
             else:
-                _forget_missing(database, key, seen)
+                _forget_missing(
+                    database, {contact_digest(key, identity) for identity in seen} | set(extra.seen)
+                )
             log_removals(database, run.at, removed_lines)
             if read is not None:
                 raise_baseline(database, run.at, *read)
@@ -399,6 +427,28 @@ class Access:
         """Record a run that read nothing, or whose write was refused: its time and its state."""
         with db.transaction(self._path) as database:
             write_record(database, run)
+
+    def written(self) -> Written:
+        """The written record as it is now, with the keyed digest of an identity and the minute a
+        complete read first missed each digest (GLB-4.04). The key is made here if the gate has
+        none yet: nothing is recorded under it before."""
+        with db.transaction(self._path) as database:
+            key = db.meta_key(database, "handle_key")
+            entries = read_entries(database)
+            missed = {
+                str(digest): from_stamp(seen)
+                for digest, seen in database.execute(
+                    "select digest, first_missed from contacts_missing"
+                )
+            }
+        return Written(entries, missed, key)
+
+    def record_intents(self, steps: Sequence[Step]) -> None:
+        """Record what the sync is about to write to Contacts, in a transaction of its own and
+        before the save, so that a run that dies between the two stores leaves a record the next
+        run can settle (GLB-4.04, "The written record")."""
+        with db.transaction(self._path) as database:
+            write_steps(database, steps)
 
     def apply_reconciliation(
         self,
@@ -784,20 +834,15 @@ def _as_planned(database: sqlite3.Connection, change: LabelChange) -> bool:
     return row[0] == change.expected and change.expected_origin in (None, row[1])
 
 
-def _forget_missing(database: sqlite3.Connection, key: bytes, identities: Sequence[str]) -> None:
-    """Forget the first miss of each of `identities`: a read saw it on a card."""
-    for identity in identities:
-        database.execute(
-            "delete from contacts_missing where digest = ?", (contact_digest(key, identity),)
-        )
+def _forget_missing(database: sqlite3.Connection, digests: Collection[str]) -> None:
+    """Forget the first miss of each of `digests`: a read saw it on a card."""
+    for digest in digests:
+        database.execute("delete from contacts_missing where digest = ?", (digest,))
 
 
-def _remember_missing(
-    database: sqlite3.Connection, key: bytes, identities: Sequence[str], now: datetime
-) -> None:
-    """Keep the minute each of `identities` was first missed, and forget every other one: an
-    identity that is back on a card is no longer missed."""
-    wanted = {contact_digest(key, identity) for identity in identities}
+def _remember_missing(database: sqlite3.Connection, wanted: set[str], now: datetime) -> None:
+    """Keep the minute each of `wanted` (digests) was first missed, and forget every other one:
+    an identity that is back on a card is no longer missed."""
     held = {row[0] for row in database.execute("select digest from contacts_missing")}
     for digest in held - wanted:
         database.execute("delete from contacts_missing where digest = ?", (digest,))

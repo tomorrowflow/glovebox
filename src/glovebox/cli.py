@@ -36,7 +36,9 @@ from glovebox.contacts.lock import container_lock
 from glovebox.contacts.marker import NOTE
 from glovebox.contacts.marking import CardMarker, UpdaterFactory
 from glovebox.contacts.newcards import CardMaker, WriterFactory
+from glovebox.contacts.outward import Outward
 from glovebox.contacts.reconcile import reconcile
+from glovebox.contacts.sources import Stores, read_stores, sync_sources
 from glovebox.contacts.sync import status, status_lines, sync
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
 from glovebox.formats import minute
@@ -414,7 +416,7 @@ def run(
         if args.command == "contacts" and args.action == "handover":
             return _contacts_handover(args, env, out, stdin, framework, updater, now)
         if args.command == "contacts" and args.action == "sync":
-            return _contacts_sync(args, env, out, book, framework, now)
+            return _contacts_sync(args, env, out, book, framework, writer, updater, now)
         if args.command == "contacts" and args.action == "status":
             return _contacts_status(args, env, out, now)
         if args.command == "contacts":
@@ -641,13 +643,15 @@ def _contacts_sync(
     out: TextIO,
     book: LiveBook | None,
     framework: FrameworkFactory | None,
+    writer: WriterFactory | None,
+    updater: UpdaterFactory | None,
     now: datetime | None,
 ) -> int:
-    """`contacts sync` (GLB-4.02): one run, under the lock of the container, which sits beside
-    the gate's database. As with `label import`, the sidecar names the gate's database itself and
-    the live reader is opened first, so that a test config over a live gate database is refused
-    before that database is opened; a container that is not pinned is the one refusal that is
-    recorded before there is a book. A run that finds the lock held writes nothing at all."""
+    """`contacts sync` (GLB-4.02, GLB-4.04): one run, under the lock of the container, which sits
+    beside the gate's database. As with `label import`, the sidecar names the gate's database
+    itself and the live reader is opened first, so that a test config over a live gate database is
+    refused before that database is opened; a container that is not pinned is the one refusal that
+    is recorded before there is a book. A run that finds the lock held writes nothing at all."""
     config = load_contacts_config(args.config)
     if config.gate_db is None:
         raise AccessError("the config file needs `gate_db`, the path of the gate's database")
@@ -673,7 +677,33 @@ def _contacts_sync(
             region=config.default_region,
             scheduled=args.scheduled,
             out=out,
+            outward=_outward(args.config, config, framework, writer, updater, when),
         )
+
+
+def _outward(
+    path: Path,
+    config: ContactsConfig,
+    framework: FrameworkFactory | None,
+    writer: WriterFactory | None,
+    updater: UpdaterFactory | None,
+    now: datetime,
+) -> Outward:
+    """Steps 4 and 5 of the sync (GLB-4.04) for this config: the book as stored, the writers (made
+    only when a card is to be written) and the message stores (read only when a card might be
+    written, and only `imessage` and `whatsapp`)."""
+
+    def read() -> Stores | None:
+        sources, window = sync_sources(path)
+        return read_stores(sources, window, now) if sources else None
+
+    return Outward(
+        config,
+        GroupBook(config, framework, config.gate_db.parent if config.gate_db else None),
+        writer or pyobjc_writer,
+        updater or contacts_app_updater,
+        read,
+    )
 
 
 def _contacts_status(

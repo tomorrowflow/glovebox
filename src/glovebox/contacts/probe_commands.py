@@ -52,6 +52,7 @@ from glovebox.contacts.probe_writes import (
     probe_updates,
     stocked_card,
 )
+from glovebox.written_record import read_written
 
 AGENT_LABEL = "glovebox.contacts-probe"  # the label of deploy/launchd/glovebox.contacts-probe.plist
 
@@ -376,7 +377,13 @@ def cmd_cleanup(
     """Remove from the test container what an earlier run of the probe left behind, and only what
     it can prove is the probe's (`find_owned`): never a card that only carries the shared marker,
     never a group that only has a probe-like name. Those are counted and left."""
-    writer = Writer(backend, args.container, load_cast(context.cast), None)
+    gate = None
+    if args.gate_db is not None:
+        # The sync's candidate cards, proven by what is on the card and in the scratch gate's
+        # written record, never a token (GLB-4.04): what the operator's run of the sync left.
+        gate = read_written(args.gate_db)
+        report.line("cleanup_gate_record", gate is not None)
+    writer = Writer(backend, args.container, load_cast(context.cast), None, gate)
     if _verify(report, writer) is None:
         return 1
     owned = writer.owned()
@@ -406,6 +413,9 @@ def cmd_cleanup(
     outcome = writer.save(owned.deletions())
     report.line("cleanup_save", outcome.ok)
     report.line("cards_after", len(writer.raw_cards()))
+    if gate is not None:
+        left = writer.owned()
+        report.line("cleanup_candidate_cards_left", len(left.cards))
     return 0 if outcome.ok else 1
 
 
@@ -456,6 +466,12 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         command = commands.add_parser(name, help=text)
         command.add_argument("--container", required=True, help="identifier from `read --ids`")
+    commands.choices["cleanup"].add_argument(
+        "--gate-db",
+        type=Path,
+        default=None,
+        help="the scratch gate's database: also removes the sync's candidate cards it proves",
+    )
     check = commands.add_parser(
         "write-check", help="the three updates on the hand-edited card or the merged card"
     )

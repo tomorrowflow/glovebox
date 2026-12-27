@@ -79,6 +79,11 @@ class CardRecord:
     # no organization either, so its proof is the department (`find_owned`).
     organization: str = ""
     department: str = ""
+    # Only with `CardKeys(contacts=True)` (GLB-4.04): the numbers and addresses the card holds,
+    # which the cleanup of the sync's nameless candidate cards proves ownership with, against the
+    # gate's written record. Never reported, never printed.
+    numbers: tuple[str, ...] = ()
+    addresses: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -119,6 +124,7 @@ class CardKeys:
 
     note: bool = False
     dates: bool = False
+    contacts: bool = False  # the numbers and addresses (GLB-4.04's cleanup of candidate cards)
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,6 @@
 # Spec: Contacts leads: automatic sync and complete Glovebox cards (GLB-4.00)
 
-**Status: decided by the operator on 2026-12-25 (the grilling answers recorded on the ticket); specified here; nothing is built. Open questions 1 to 4 were closed by the operator on 2026-12-26, each as proposed.** Every command, option, table, file and tool this document names is planned unless it is said to be shipped. What the code does today is in "What is shipped today", in the [contact-labels guide](../contact-labels.md) and in the [GLB-3.00 spec](contacts-source-of-truth.md), which this spec amends ("What this spec supersedes"). Vocabulary follows `CONTEXT.md`. The code was read at `08d5c04`. No session of this ticket read the operator's Contacts, a message store or the production host, and none of its tickets' automated proofs may. The numbers about the operator's book (112, 33, 11, 6, 1608) are the operator's reports.
+**Status: decided by the operator on 2026-12-25 (the grilling answers recorded on the ticket); specified here; the parts that are built are marked "Shipped by" at their sections (GLB-4.04: "The gate to Contacts"). Open questions 1 to 4 were closed by the operator on 2026-12-26, each as proposed.** Every command, option, table, file and tool this document names is planned unless it is said to be shipped. What the code does today is in "What is shipped today", in the [contact-labels guide](../contact-labels.md) and in the [GLB-3.00 spec](contacts-source-of-truth.md), which this spec amends ("What this spec supersedes"). Vocabulary follows `CONTEXT.md`. The code was read at `08d5c04`. No session of this ticket read the operator's Contacts, a message store or the production host, and none of its tickets' automated proofs may. The numbers about the operator's book (112, 33, 11, 6, 1608) are the operator's reports.
 
 ## The problem
 
@@ -163,6 +163,8 @@ None of these tells the operator's edit from another author's. The ADR 0001 adde
 
 Runs only with `write_contacts`, only after a complete read, and only in the pinned container.
 
+**Shipped by GLB-4.04.** This section, and the `add identities` and `remove the hint` rows of "The narrow change to the no-update contract", are built, off unless the config says `"sync": {"write_contacts": true}`, with one exception: **the iMessage kind of hard link is left out.** No operator report of the Messages schema exists in the repository, so by open question 4 (closed 2026-12-26) the sync adds numbers only and never a mail address ([`docs/imessage.md`](../imessage.md), "The iMessage link of the Contacts sync (GLB-4.04)", says why and how to reopen it). The hint is shipped as removal, untested on the real application until the operator's run (ADR 0001 addendum GLB-4.00). The operator's steps are in [`docs/environments.md`](../environments.md), "The Automation permission of the LaunchAgent (GLB-4.04)" and "The gate to Contacts: the operator's run (GLB-4.04)".
+
 ### Sources
 
 The sync takes its message metadata from the `sources` of the sidecar's config, through the readers `label suggest` uses, and **only the local messenger stores: `imessage` and `whatsapp`** (with the LID map of `session.db`, under the bounds of the GLB-2.00 addendum). It reads no mail source and not Signal Desktop (interpretation 5): a mail read is a network login every 15 minutes and mail has neither a hard link nor a hint, and Signal Desktop needs the Keychain and is a one-off run by its own guide. Mail senders and Signal contacts stay with `label suggest` on the terminal. A source that fails is counted and the others carry on; with no source that could be read, this part does nothing.
@@ -283,7 +285,7 @@ Today nothing can change a card. The sync and the handover need exactly three ch
 
 | Operation | Fetches (and may therefore change) | Does | Used by |
 |---|---|---|---|
-| add identities | the card's phone numbers and mail addresses | appends numbers and addresses that are not on the card; removes and reorders none | the sync, on a writable card |
+| add identities | the card's phone numbers and mail addresses | adds numbers and addresses that are not on the card; removes and changes none (Contacts.app puts a new number first in the list, operator run of 2026-12-27, so no check depends on where it lands) | the sync, on a writable card |
 | add the marker | the card's labeled dates | appends one date labeled `added by Glovebox`; refuses a card that has one; changes and removes no other date | the handover |
 | remove the hint | the card's related names | removes the entries labeled exactly `name chosen by sender (Glovebox hint)`; every other related name stays | the sync, on a card that holds a hint |
 

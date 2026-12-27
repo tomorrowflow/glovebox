@@ -153,6 +153,8 @@ class FrameworkBackend:
             fetched.append(self._c.CNContactNoteKey)
         if keys.dates:
             fetched.append(self._c.CNContactDatesKey)
+        if keys.contacts:
+            fetched += [self._c.CNContactPhoneNumbersKey, self._c.CNContactEmailAddressesKey]
         contacts = self._fetch(self._in_container(container), fetched, unified=unified)
         return [self._record(contact, keys) for contact in contacts]
 
@@ -362,6 +364,12 @@ class FrameworkBackend:
             dates=dates,
             organization=str(contact.organizationName() or ""),
             department=str(contact.departmentName() or ""),
+            numbers=tuple(str(each.value().stringValue()) for each in contact.phoneNumbers())
+            if keys.contacts
+            else (),
+            addresses=tuple(str(each.value()) for each in contact.emailAddresses())
+            if keys.contacts
+            else (),
         )
 
     def _in_container(self, identifier: str) -> Any:

@@ -57,6 +57,8 @@ class StoredCard:
     postal_addresses: int = 0
     images: int = 0
     link: str | None = None  # cards with the same link are one unified card
+    numbers: tuple[str, ...] = ()  # the values, which `CardKeys(contacts=True)` reads (GLB-4.04)
+    addresses: tuple[str, ...] = ()
 
 
 @dataclass
@@ -125,10 +127,19 @@ class FakeBackend:
         *,
         dates: tuple[DateField, ...] = (),
         organization: str = "",
+        numbers: tuple[str, ...] = (),
+        addresses: tuple[str, ...] = (),
     ) -> str:
         identifier = self._next("seed")
         self.containers_by_id[container].cards[identifier] = StoredCard(
-            identifier, given, family, note, dates, organization
+            identifier,
+            given,
+            family,
+            note,
+            dates,
+            organization,
+            numbers=numbers,
+            addresses=addresses,
         )
         return identifier
 
@@ -382,4 +393,6 @@ class FakeBackend:
             card.dates if keys.dates else (),
             card.organization,
             card.department,
+            card.numbers if keys.contacts else (),
+            card.addresses if keys.contacts else (),
         )

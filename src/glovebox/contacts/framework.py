@@ -19,10 +19,11 @@ no card. It names no call that changes or deletes a card, merges or links, or de
 Every fetch names its keys, and the framework refuses access to a key that was not fetched, so
 what is read is bound by construction: the given, family and organization names, the nickname, the
 phone numbers, the mail addresses and the field that holds the marker. Never a photo, a postal
-address, a birthday, a URL, a social profile, an instant-message address, a related name, a
-phonetic name, a prefix, a middle name or a suffix. The marker's field is the one place where more
-text than needed is fetched, a note holding whatever its author wrote: `_marked` reduces it to yes
-or no and the text goes no further.
+address, a birthday, a URL, a social profile, an instant-message address, a phonetic name, a
+prefix, a middle name or a suffix, and no related name except in `hinted_cards` (GLB-4.04), which
+fetches the relation field of the cards it is asked about and reduces it to yes or no. The marker's
+field is the one other place where more text than needed is fetched, a note holding whatever its
+author wrote: `_marked` reduces it to yes or no and the text goes no further.
 
 It cannot run on the factory nodes (Linux). Its shape comes from Apple's documentation, the PyObjC
 bridge's rules (a method's trailing `NSError **` is passed as `None` and comes back in the result
@@ -31,7 +32,7 @@ of the framework's module, and the real one is the operator's acceptance run.
 """
 
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import Any
 
 from glovebox.contacts.card import Card
@@ -44,6 +45,7 @@ from glovebox.contacts.framework_api import (
 )
 from glovebox.contacts.guard import ContainerRecord
 from glovebox.contacts.marker import NOTE, has_date_marker, has_note_marker
+from glovebox.contacts.writer_api import HINT_LABEL
 
 # CNAuthorizationStatus and CNContainerType (Contacts/CNContactStore.h, CNContainer.h).
 STATUS_WORDS = {0: "not_determined", 1: "restricted", 2: "denied", 3: "authorized", 4: "limited"}
@@ -160,6 +162,31 @@ class PyObjCFramework:
             lambda contact: str(contact.identifier()),
         )
         return frozenset(members)
+
+    def hinted_cards(self, container: str, cards: Collection[str]) -> frozenset[str]:
+        """Which of `cards` carry a related name labeled exactly `HINT_LABEL`: the relation field
+        is fetched and reduced to yes or no here, and nothing of a related name goes further."""
+        if not container:
+            raise FrameworkFailed
+        wanted = set(cards)
+
+        def hinted(contact: Any) -> str | None:
+            found = str(contact.identifier())
+            if found not in wanted:
+                return None
+            return (
+                found
+                if any(
+                    str(relation.label() or "") == HINT_LABEL
+                    for relation in contact.contactRelations()
+                )
+                else None
+            )
+
+        found = self._enumerate(
+            self._in_container(container), [self._c.CNContactRelationsKey], False, hinted
+        )
+        return frozenset(each for each in found if each is not None)
 
     # -- writing: the groups of `contacts duplicates`, and nothing else
 

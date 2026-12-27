@@ -14,7 +14,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 
+from glovebox.contacts.candidates import owned_candidate, owned_group
+from glovebox.contacts.card import Card
 from glovebox.contacts.guard import ContainerRecord, GuardRefused, check_test_container
+from glovebox.contacts.identities import card_identities
 from glovebox.contacts.marker import MARKER_WORDS, marker_line
 from glovebox.contacts.probe_model import (
     AddCard,
@@ -39,11 +42,15 @@ from glovebox.contacts.probe_model import (
     Report,
     SaveOutcome,
     SaveRequest,
+    date_markers,
     group_name,
     group_token,
+    note_markers,
     owner_name,
     owner_token,
 )
+from glovebox.contacts.writer_api import CONFIRM_GROUP_NAME
+from glovebox.written_record import Written
 
 # Which person of the fictional cast (fixtures/cast.json) each step uses.
 NOTE_PERSON = 0
@@ -56,6 +63,7 @@ NO_KEYS = CardKeys()
 NOTE_KEYS = CardKeys(note=True)
 DATE_KEYS = CardKeys(dates=True)
 MARKER_KEYS = CardKeys(note=True, dates=True)
+GATE_KEYS = CardKeys(dates=True, contacts=True)
 
 
 @dataclass(frozen=True)
@@ -124,6 +132,42 @@ def find_owned(
     return Artifacts(tuple(sorted(owner_of)), tuple(owned_groups), skipped_cards, skipped_groups)
 
 
+def find_gate_owned(
+    cards: Sequence[CardRecord], groups: Sequence[GroupRecord], written: Written
+) -> Artifacts:
+    """The sync's candidate cards and their group, proven by what is on the card and in the gate's
+    written record, never by a token held in memory (GLB-4.04): so it holds after a restart.
+
+    A card is the sync's if it carries the marker, has no name and every number and address it
+    holds has a live candidate record (`candidates.owned_candidate`). The group `Glovebox: to
+    confirm` is, if every member is such a card; an empty one counts only where the gate has made a
+    record at all. A nameless marked card with no record, or a group of that name with a member
+    that is not proven, is a lookalike and is left (a group of that name is counted as skipped)."""
+    proven: dict[str, bool] = {}
+    for card in cards:
+        held = Card(
+            organization=card.organization,
+            numbers=card.numbers,
+            emails=card.addresses,
+            marked=bool(date_markers(card) or note_markers(card.note)),
+        )
+        identities = tuple(each.value for each in card_identities(held, None))
+        proven[card.identifier] = _nameless(card) and owned_candidate(identities, held, written)
+    owned_cards = sorted(identifier for identifier, ours in proven.items() if ours)
+    owned_groups: list[str] = []
+    skipped = 0
+    for group in groups:
+        if group.name != CONFIRM_GROUP_NAME:
+            continue
+        if owned_group(
+            group.name, group.member_ids, owned_cards, may_be_empty=bool(written.entries)
+        ):
+            owned_groups.append(group.identifier)
+        else:
+            skipped += 1
+    return Artifacts(tuple(owned_cards), tuple(owned_groups), 0, skipped)
+
+
 def _targets(operation: Operation) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The cards and groups that already exist and that an operation deletes, changes or takes
     a member out of: the ones that need proof that the probe made them."""
@@ -151,12 +195,20 @@ class Writer:
     it, nothing else goes."""
 
     def __init__(
-        self, backend: Backend, container: str, cast: Sequence[Person], token: str | None
+        self,
+        backend: Backend,
+        container: str,
+        cast: Sequence[Person],
+        token: str | None,
+        gate: Written | None = None,
     ) -> None:
         self.backend = backend
         self.container = container
         self.cast = cast
         self.token = token  # a run's own token, or None to prove ownership by any token
+        # The gate's written record (GLB-4.04), where the cleanup also proves the sync's own
+        # candidate cards and their group by it: what is on the card and in the gate.
+        self.gate = gate
 
     def verify(self) -> ContainerRecord:
         return check_test_container(self.backend.containers(), self.container)
@@ -173,9 +225,18 @@ class Writer:
         return [card for card in cards if (card.given, card.family) == (named.given, named.family)]
 
     def owned(self) -> Artifacts:
-        """What the container holds that the probe can prove it made."""
-        return find_owned(
-            self.raw_cards(), self.backend.groups(self.container), self.cast, self.token
+        """What the container holds that the probe can prove it made, and, with the gate's record,
+        the candidate cards of the sync that the record proves."""
+        groups = self.backend.groups(self.container)
+        ours = find_owned(self.raw_cards(), groups, self.cast, self.token)
+        if self.gate is None:
+            return ours
+        theirs = find_gate_owned(self.raw_cards(GATE_KEYS), groups, self.gate)
+        return Artifacts(
+            tuple(sorted({*ours.cards, *theirs.cards})),
+            tuple(sorted({*ours.groups, *theirs.groups})),
+            ours.skipped_cards,
+            ours.skipped_groups + theirs.skipped_groups,
         )
 
     def save(self, operations: Sequence[Operation]) -> SaveOutcome:

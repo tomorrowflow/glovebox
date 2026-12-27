@@ -14,8 +14,10 @@ link**, and a request with no container is refused before anything is built, so 
 default container is never meant. What the framework did with a request is not taken from its
 answer: the callers read the book back (`contacts/newcards.py`).
 
-A card holds what `NewCard` says and no other field: the given and family name, the phone numbers,
-the mail addresses and the mark, as a note or as a date labeled with the mark's words.
+A card holds what `NewCard` says and no other field: the given and family name (both empty on a
+candidate card, GLB-4.04), the phone numbers, the mail addresses, the mark, as a note or as a date
+labeled with the mark's words, and on a candidate card the hint, one related name labeled
+`HINT_LABEL`.
 
 It cannot run on the factory nodes (Linux). Its shape comes from Apple's documentation, the PyObjC
 bridge's rules (a method's trailing `NSError **` is passed as `None` and comes back in the result
@@ -31,6 +33,7 @@ from glovebox.contacts.framework_api import FrameworkFailed, NotInstalled
 from glovebox.contacts.guard import ContainerRecord
 from glovebox.contacts.marker import DATE_FIELD, MARKER_WORDS
 from glovebox.contacts.writer_api import (
+    HINT_LABEL,
     AddCard,
     AddGroup,
     GroupRecord,
@@ -130,6 +133,14 @@ class PyObjCWriter:
                 for address in card.emails
             ]
         )
+        if card.hint is not None:
+            contact.setContactRelations_(
+                [
+                    c.CNLabeledValue.labeledValueWithLabel_value_(
+                        HINT_LABEL, c.CNContactRelation.contactRelationWithName_(card.hint)
+                    )
+                ]
+            )
         if card.marker.note is not None:
             contact.setNote_(card.marker.note)
         if card.marker.day is not None:
