@@ -231,7 +231,7 @@ candidates: 1 confirmed, 0 declined, 3 waiting, 0 named with no valid label
 to Contacts: 1 numbers added, 1 candidate cards, 0 duplicates groups
 ```
 
-A line `left alone: N numbers with another label, N cards not writable` follows when either count is not zero, and `a write to Contacts was stopped: ...` (a fixed phrase) when a write failed and the run stopped.
+A line `left alone: N numbers with another label, N cards not writable` follows when either count is not zero, a line `added to no card: N numbers that two cards ask for` when stores tie one new number, through identities of two different marked cards, to both (GLB-4.06: the number is added to neither card and nothing is recorded for it, the conflict is counted once however many identities ask, the cards get a duplicates group as for any other conflict, and the run's other additions go on; it is counted again on every run while the conflict stands, and the number is added when it no longer does, the operator having merged the two cards or a store having changed its record), and `a write to Contacts was stopped: ...` (a fixed phrase) when a write failed and the run stopped.
 
 `glovebox contacts status` shows the last run's counts, and `get_contacts_sync` serves the number of waiting candidates to an agent whose token names it (counts only). An empty `Glovebox: to confirm` and `0 waiting` mean that nothing is offered at the moment, not that something broke; a run that could not read the whole book, or lost the permission, says so in its state and writes no candidate.
 

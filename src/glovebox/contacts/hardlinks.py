@@ -29,7 +29,12 @@ store ties it to (`Fact`). The cases of the spec's table are decided by `plan_li
 5. `I` belongs to one card and `K` is on another: no label changes, the second tie is recorded and
    the two cards are a conflict, for a duplicates group (and so is an `I` the gate has tied to two
    cards already, which makes the group again if the operator deleted it while the conflict stands);
-6. `K` was added before: a record of any state but `intended` says so and it is never added again.
+6. `K` was added before: a record of any state but `intended` says so and it is never added again;
+7. `K` is on no card and two identities, each tied to a different writable card, are both tied to
+   it (GLB-4.06): `K` is added to neither card and no record is made for it, the number is counted
+   once as competing, and the cards are a conflict, for a duplicates group. Nothing is decided
+   between them; the operator merging the cards, or a store changing its record, ends it. The
+   other additions of the run are not affected.
 
 An identity that two stores tie to different numbers, or that a store records for more than one
 chat, joins nothing (`Links` has already taken it out). **A card is only ever found by its
@@ -80,9 +85,11 @@ class LinkPlan:
     additions: tuple[Link, ...]  # case 2: add the number to the card, then label and tie
     settled: tuple[Link, ...]  # the number is on the card already and its record says intended
     second_ties: tuple[tuple[str, str], ...]  # case 5: the tie to record
-    conflicts: tuple[frozenset[str], ...]  # case 5: the stored cards a hard link joins
+    conflicts: tuple[frozenset[str], ...]  # case 5 and case 7: the stored cards a link joins
     clashes: int  # case 3
     not_writable: int  # case 4
+    competing: int = 0  # case 7: the numbers that links of different cards ask for
+    joins: tuple[tuple[str, str], ...] = ()  # case 7: an identity and a card identity of another
 
 
 def facts_of(links: Links) -> tuple[Fact, ...]:
@@ -178,6 +185,8 @@ def plan_links(
             label = _label_of(readable[place])
             if place in adopted and label is not None:
                 labeled.append(Link(identity, number, label))
+    additions, rivals = _without_competing(additions)
+    conflicts += [frozenset(cards) for cards, _ in rivals]
     return LinkPlan(
         tuple(labeled),
         tuple(additions),
@@ -186,7 +195,35 @@ def plan_links(
         tuple(conflicts),
         clashes,
         not_writable,
+        len(rivals),
+        tuple(sorted({join for _, joins in rivals for join in joins})),
     )
+
+
+def _without_competing(
+    additions: Sequence[Link],
+) -> tuple[list[Link], list[tuple[set[str], list[tuple[str, str]]]]]:
+    """`additions` without those for a number that the links of more than one card ask for, and
+    for each such number the cards that ask and, for the grouping, each of its identities with a
+    card identity (an anchor) of another card that asks: where it is added is not decided here."""
+    asking: dict[str, list[Link]] = {}
+    for link in additions:
+        asking.setdefault(link.number, []).append(link)
+    rivals: list[tuple[set[str], list[tuple[str, str]]]] = []
+    competing: set[str] = set()
+    for number, links in asking.items():
+        cards = {link.card for link in links if link.card is not None}
+        if len(cards) < 2:
+            continue
+        competing.add(number)
+        joins = [
+            (link.identity, other.anchors[0])
+            for link in links
+            for other in links
+            if other.card != link.card and other.anchors
+        ]
+        rivals.append((cards, joins))
+    return [link for link in additions if link.number not in competing], rivals
 
 
 def _label_of(stored: StoredCard) -> str | None:

@@ -197,6 +197,7 @@ Let `I` be a messenger-only identity, and `K` a number or address a store ties i
 | The same, and the card is adopted but not marked, or is in another container | nothing is written to Contacts. Counted as `not writable`: the handover, or the operator's own edit, is what completes that card |
 | `I` belongs to one card and a store ties it to a `K` on **another card** | no label changes. The second tie is recorded, as a fact the store gave, so that the plan counts `I` under "tied to two cards" and renames it for neither, as it does today. The two cards are a conflict set and get a duplicates group ("Conflicts") |
 | `K` was added by the sync before and is on no card now | never added again ("The written record") |
+| `K` is on no card and two identities, each tied to a different writable card, are both tied to it (GLB-4.06) | added to neither card, no record made for it, counted once as `numbers that two cards ask for`; the cards are a conflict set and get a duplicates group ("Conflicts"). The rest of the run goes on |
 
 **Add-only, on a writable card, one card at a time.** An addition is one save for one card: the new number or address is appended, with the framework's neutral label, as a new card's are. The book is read afresh before the save (the card is looked for by its identities and must be exactly one card of the pinned container, marked, with `K` on no card), and again after it, and **what is there decides, never what a save answered**. A run changes at most 10 existing cards; the rest wait for the next run.
 

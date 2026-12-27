@@ -121,6 +121,7 @@ class OutwardCounts:
     groups: int = 0
     clashes: int = 0
     not_writable: int = 0
+    competing: int = 0  # numbers that links of two cards ask for, added to neither
     left: int = 0  # cards the application would not change (its permission, a timeout)
     stopped: str | None = None
     sources_failed: int = 0
@@ -414,6 +415,7 @@ class Outward:
             country_code,
         )
         counts.clashes, counts.not_writable = links.clashes, links.not_writable
+        counts.competing = links.competing
         self._gate_only_links(links, labels, written, steps, made, new_ties, counts)
         if self._add_numbers(
             access, written, links, labels, steps, made, new_ties, counts, country_code
@@ -681,7 +683,7 @@ class Outward:
         removed."""
         if not links.conflicts:
             return
-        joined = [*ties, *links.second_ties]
+        joined = [*ties, *links.second_ties, *links.joins]
         plan = find_duplicates(scene.read, labels.keys(), joined, country_code)
         held = tuple(
             scene.read.members.get(group.identifier, frozenset()) for group in scene.read.earlier
@@ -771,7 +773,7 @@ class _Tally:
     def __init__(self) -> None:
         self.confirmed = self.declined = self.no_valid_label = self.added = 0
         self.candidate_cards = self.groups = self.left = 0
-        self.clashes = self.not_writable = self.sources_failed = 0
+        self.clashes = self.not_writable = self.competing = self.sources_failed = 0
         self.stopped: str | None = None
 
     def freeze(self, waiting: int) -> OutwardCounts:
@@ -786,6 +788,7 @@ class _Tally:
             left=self.left,
             clashes=self.clashes,
             not_writable=self.not_writable,
+            competing=self.competing,
             stopped=self.stopped,
             sources_failed=self.sources_failed,
         )

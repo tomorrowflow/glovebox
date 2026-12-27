@@ -244,6 +244,8 @@ def outward_lines(contribution: Contribution, tidied: int) -> list[str]:
             f"left alone: {counts.clashes} numbers with another label,"
             f" {counts.not_writable} cards not writable"
         )
+    if counts.competing:
+        lines.append(f"added to no card: {counts.competing} numbers that two cards ask for")
     if counts.stopped is not None:
         lines.append(f"a write to Contacts was stopped: {STOPPED_WORDS[counts.stopped]}")
     if tidied:
