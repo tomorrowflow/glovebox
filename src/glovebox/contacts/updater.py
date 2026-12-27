@@ -5,7 +5,8 @@ The operator runs it on the Mac mini, in Terminal, which must be allowed to cont
 the sync runs it from the LaunchAgent, whose process needs that permission of its own (probed
 first: `docs/environments.md`, "The Automation permission of the LaunchAgent"). It implements the
 five operations of `updater_api.py`: add the marker, add a card to a reserved group, take a card
-out of `Glovebox: to confirm`, add numbers and addresses, and remove the hint. It does so by
+out of `Glovebox: to confirm` (under its exact name or the quoted form of GLB-4.06), add numbers
+and addresses, and remove the hint. It does so by
 running **one fixed script**, `contacts_app.applescript`, with `osascript`. The framework's
 save is not used, because it refuses every save of a card that carries a note (Core Data error
 134092: the note needs an entitlement that a Python process cannot have, even when only the dates

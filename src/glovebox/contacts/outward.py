@@ -163,9 +163,11 @@ class Scene:
     def of(cls, read: GroupRead, country_code: str | None, written: Written) -> "Scene":
         """The book as stored. A group is the sync's `Glovebox: to confirm` when it has exactly
         that name, or the quoted form iCloud gave it (GLB-4.06) and every member is a card the
-        sync made: a marked card with an identity that a candidate record of any state names (a
-        card the operator has named since is still one, until the sync takes it out). A quoted
-        group that holds any other card is somebody's own group, and is left alone."""
+        sync made: a marked card of which every number and address has a candidate record of any
+        state (a card the operator has named since is still one, until the sync takes it out; one
+        that holds a number of its own is not). A quoted group that holds any other card is
+        somebody's own group, and is left alone. An empty one is adopted, as an empty group of
+        the exact name always was: only the sync names a group so."""
         stored = tuple(each for each in read.cards if each.card.problem is None)
         identities: dict[str, frozenset[str]] = {}
         holders: dict[str, list[StoredCard]] = {}
@@ -182,7 +184,8 @@ class Scene:
             each.identifier
             for each in stored
             if each.card.marked
-            and any(
+            and identities[each.identifier]
+            and all(
                 (entry := written.entry(identity)) is not None and entry.kind == CANDIDATE
                 for identity in identities[each.identifier]
             )
@@ -215,12 +218,15 @@ class Scene:
 
     @property
     def confirm_target(self) -> str | None:
-        """The group a new candidate card goes in: the one group of the exact name, or where there
-        is none the one quoted group; None where there is no group or more than one to choose
-        from (a group is made only where there is none at all)."""
+        """The group a new candidate card goes in: the one group of the exact name (two of them
+        are two groups somebody made: None, and the writes stop), or where there is none the
+        quoted one with the lowest identifier (each is proven the sync's own, and iCloud renames
+        a group again after every edit on the phone, so the group it quoted last time may be the
+        only kind left). None too where there is no group at all: one is made then."""
         exact = [group for group in self.confirm_groups if group.name == CONFIRM_GROUP_NAME]
-        chosen = exact or list(self.confirm_groups)
-        return chosen[0].identifier if len(chosen) == 1 else None
+        if exact:
+            return exact[0].identifier if len(exact) == 1 else None
+        return self.confirm_groups[0].identifier if self.confirm_groups else None
 
     def holder(self, identity: str) -> list[Holder]:
         return [
@@ -658,7 +664,7 @@ class Outward:
             return
         group = scene.confirm_target
         if group is None and scene.confirm_groups:
-            counts.stopped = "group"  # more than one to choose from: none is made beside them
+            counts.stopped = "group"  # two of the exact name: none is chosen, none is made
             return
         writer = self._writer_or_refused()
         day = now.date()
@@ -789,18 +795,18 @@ class Outward:
         updater = self._updater_or_refused()
         # A card leaves each of the sync's groups that holds it (an earlier run may have made a
         # second one, which is read as one: `Scene.confirm_groups`).
-        calls = [
-            ("leave", card, group.identifier)
+        calls: list[tuple[str, str | None]] = [  # (card, the group it leaves; None: its hint goes)
+            (card, group.identifier)
             for group in scene.confirm_groups
             for card in leaving
             if card in scene.read.members.get(group.identifier, frozenset())
         ]
-        calls += [("hint", card, "") for card in hinted]
+        calls += [(card, None) for card in hinted]
         done = 0
-        for kind, card, group in calls:
+        for card, group in calls:
             try:
                 pin = pinned_container(updater.containers(), self._config).identifier
-                if kind == "leave":
+                if group is not None:
                     saved = updater.leave_group(pin, group, card)
                 else:
                     saved = updater.remove_hint(pin, card)
@@ -955,9 +961,9 @@ def _candidate_card(scene: Scene, offer: Offer) -> tuple[str | None, str | None]
     cards = {
         each.identifier for identity in offer.identities for each in scene.holders.get(identity, ())
     }
-    if not cards:
+    if not cards or any(not scene.holders.get(i) for i in offer.identities):
         return None, "candidate_missing"
-    if len(cards) != 1 or any(len(scene.holders.get(i, ())) != 1 for i in offer.identities):
+    if len(cards) != 1 or any(len(scene.holders[i]) != 1 for i in offer.identities):
         return None, "candidate_twice"
     [identifier] = cards
     held = scene.card(identifier)

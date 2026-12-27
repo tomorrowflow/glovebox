@@ -71,7 +71,8 @@ class GroupRead:
     # one, and for the sync (GLB-4.04), which reads who is in `Glovebox` and `Glovebox: to confirm`.
     members: Mapping[str, frozenset[str]] = field(default_factory=dict)
     # The groups of the pinned container that carry one of the names the caller asked for (the
-    # sync asks for `Glovebox` and `Glovebox: to confirm`): none, one or several of each name.
+    # sync asks for `Glovebox` and `Glovebox: to confirm`, and a group quoted as iCloud quotes
+    # the latter is listed with it): none, one or several of each name.
     named: tuple[GroupRecord, ...] = ()
 
 
@@ -133,7 +134,8 @@ class GroupBook:
         """The groups of the pinned container and, unless `with_cards` is False, every card (a
         test container's alone), and with `with_members` the cards of each group. `with_named`
         also lists the groups of those exact names, with their members (the sync reads who is in
-        `Glovebox` and `Glovebox: to confirm`)."""
+        `Glovebox` and `Glovebox: to confirm`), and with `Glovebox: to confirm` the one quoted
+        form of it that iCloud gave it (GLB-4.06; whose it is, `outward.Scene` decides)."""
         framework = connect(self._factory, self._config.marker)
         try:
             open_access(framework)

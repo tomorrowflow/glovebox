@@ -5,11 +5,12 @@ group only when every member is a card the sync made (a card of the written reco
 named by the operator since or not); the sync never makes a second group beside it. Over fakes;
 nothing touches Contacts."""
 
+from dataclasses import replace
 from pathlib import Path
 
 from glovebox.contacts.updater import ContactsAppUpdater
 from glovebox.contacts.updater_api import UpdaterFailed
-from glovebox.written_record import CANDIDATE, CONFIRMED, WAITING
+from glovebox.written_record import CANDIDATE, CONFIRMED, INTENDED, WAITING
 from tests.fake_framework import FakeGroup
 from tests.outward_world import (
     ANNA,
@@ -154,19 +155,100 @@ def test_the_state_the_first_icloud_runs_left_is_one_group_and_nothing_new(
     assert scene.state_of(ANNA) == (CANDIDATE, CONFIRMED)
 
 
-def test_two_renamed_groups_and_no_exact_one_stop_the_writes_and_make_none(
+def test_two_renamed_groups_and_no_exact_one_get_the_card_in_the_first_and_none_is_made(
     tmp_path: Path,
 ) -> None:
+    """The exact group the earlier runs made was quoted in its turn by the next edit on the
+    phone: the writes must not stop for good."""
     scene = make_scene(tmp_path)
     two_candidates(scene)
-    renamed_by_icloud(scene)
-    scene.container.named.append(FakeGroup("g-second", QUOTED))
+    first = renamed_by_icloud(scene)
+    second = FakeGroup("zz-second", QUOTED)
+    scene.container.named.append(second)
     scene.converse(CLARA_JID)
 
     result = scene.sync(later(minutes=15))
 
-    assert group_names(scene) == [QUOTED, QUOTED] and len(scene.container.cards) == 2
-    assert "a write to Contacts was stopped" in result.out and scene.state_of(CLARA) is None
+    assert result.status == 0, result.err
+    assert group_names(scene) == [QUOTED, QUOTED] and len(first.members) == 3
+    assert second.members == [] and scene.state_of(CLARA) == (CANDIDATE, WAITING)
+    assert "a write to Contacts was stopped" not in result.out
+
+
+def test_two_groups_of_the_exact_name_still_stop_the_writes(tmp_path: Path) -> None:
+    scene = make_scene(tmp_path)
+    two_candidates(scene)
+    scene.container.named.append(FakeGroup("g-second", CONFIRM_GROUP_NAME))
+    scene.converse(CLARA_JID)
+
+    result = scene.sync(later(minutes=15))
+
+    assert len(scene.container.cards) == 2 and scene.state_of(CLARA) is None
+    assert "a write to Contacts was stopped: the group could not be found or made" in result.out
+
+
+def test_an_empty_quoted_group_is_the_group_as_an_empty_exact_one_always_was(
+    tmp_path: Path,
+) -> None:
+    scene = make_scene(tmp_path)
+    scene.container.named.append(FakeGroup("g-empty", QUOTED))
+    scene.converse(ANNA_JID)
+
+    scene.sync()
+
+    assert group_names(scene) == [QUOTED] and len(scene.container.named[0].members) == 1
+
+
+def test_a_card_that_holds_a_number_of_its_own_makes_the_quoted_group_somebodys_own(
+    tmp_path: Path,
+) -> None:
+    """A candidate card the operator named and gave a number of their own is theirs now."""
+    scene = make_scene(tmp_path)
+    anna, _ = two_candidates(scene)
+    renamed_by_icloud(scene)
+    at = scene.container.ids.index(anna)
+    scene.container.cards[at] = replace(
+        scene.container.cards[at], numbers=(ANNA, "+4915550190"), given_name="Anna"
+    )
+    scene.converse(CLARA_JID)
+
+    scene.sync(later(minutes=15))
+
+    assert sorted(group_names(scene)) == sorted([QUOTED, CONFIRM_GROUP_NAME])
+
+
+def test_the_existing_icloud_state_is_settled_with_no_third_group(tmp_path: Path) -> None:
+    """The book of the first iCloud runs: a quoted group with two candidates, a group of the exact
+    name with more, a card named and moved on the phone, and one card whose record is `intended`
+    because its read-back stopped the run."""
+    scene = make_scene(tmp_path)
+    anna, _ = two_candidates(scene)
+    renamed_by_icloud(scene)
+    scene.group(CONFIRM_GROUP_NAME)
+    scene.converse(CLARA_JID)
+    scene.sync(later(minutes=15))  # Clara goes in the exact group
+    scene.writer.normalise = lambda card: replace(card, given_name="x")
+    scene.converse("4915550153@s.whatsapp.net")
+    scene.sync(later(minutes=30))  # the card is made and the read-back stops: `intended`
+    dana = scene.container.ids[-1]
+    assert scene.state_of("+4915550153") == (CANDIDATE, INTENDED)
+    scene.writer.normalise = None
+    at = scene.container.ids.index(dana)
+    scene.container.cards[at] = replace(scene.container.cards[at], given_name="")
+    before = group_names(scene)
+
+    scene.named(anna, "Anna", "Sender")
+    scene.group(GROUP_NAME, anna)
+    result = scene.sync(later(minutes=45))
+
+    assert result.status == 0, result.err
+    assert group_names(scene) == sorted([*before, GROUP_NAME])  # no third group of the sync's
+    assert scene.state_of("+4915550153") == (CANDIDATE, WAITING)
+    assert scene.state_of(ANNA) == (CANDIDATE, CONFIRMED)
+    assert all(
+        anna not in each.members for each in scene.container.named if each.name != GROUP_NAME
+    )
+    assert "a write to Contacts was stopped" not in result.out
 
 
 def test_the_application_leaves_a_group_only_under_the_name_or_its_quoted_form(
