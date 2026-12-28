@@ -76,16 +76,13 @@ def supervise(
     seconds from now: its status, or, past the limit, the whole group killed. A termination or an
     interrupt that reaches the supervisor (launchd's `bootout`) kills the group too, so that no
     worker outlives the job."""
-    started: list[subprocess.Popen[bytes]] = []
-    termination = _Termination(started)
+    termination = _Termination()
     earlier = termination.install()  # before the worker exists: no gap to orphan it in
     try:
         worker = subprocess.Popen(  # noqa: S603 - this interpreter and the program's own arguments
             list(command), env=None if env is None else dict(env), start_new_session=True
         )
-        started.append(worker)
-        termination.starting = False
-        termination.act_on_pending()  # a signal that came while the worker was being started
+        termination.register(worker)
         try:
             status = worker.wait(timeout=limit)
         except subprocess.TimeoutExpired:
@@ -93,7 +90,7 @@ def supervise(
             return Supervised(1, timed_out=True)
         return Supervised(1 if status < 0 else status, died=status < 0)
     finally:
-        for each in started:  # whatever ended this early, no worker outlives the job
+        for each in termination.started:  # whatever ended this early, no worker outlives the job
             _kill(each)
         for number, handler in earlier.items():
             signal.signal(number, handler)
@@ -114,16 +111,16 @@ class _Termination:
     conventional status. A second signal while that is done is ignored, so that it cannot wait for
     the worker twice. Only the main thread can take a signal; elsewhere nothing is installed.
 
-    While `starting` is true the worker may exist, inside `Popen`, without being in `started`, so
-    a signal then is only noted: the handler cannot stop what it cannot see. The caller acts on it
-    through `act_on_pending` once the worker is registered, by the same path as any other."""
+    Until `register` is called the worker may exist, inside `Popen`, without being in `started`, so
+    a signal then is only noted: the handler cannot stop what it cannot see. `register` acts on
+    it, by the same path as any other, as soon as the worker is known."""
 
     NUMBERS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
-    def __init__(self, started: list[subprocess.Popen[bytes]]) -> None:
-        self.started = started
-        self.starting = True
-        self.pending: int | None = None
+    def __init__(self) -> None:
+        self.started: list[subprocess.Popen[bytes]] = []
+        self._starting = True
+        self._pending: int | None = None
 
     def install(self) -> dict[int, Any]:
         """Take the three signals; what they were before, to put back."""
@@ -132,14 +129,17 @@ class _Termination:
         earlier = {number: signal.signal(number, self._handle) for number in self.NUMBERS}
         return {number: signal.SIG_DFL if old is None else old for number, old in earlier.items()}
 
-    def act_on_pending(self) -> None:
-        if self.pending is not None:
-            self._stop(self.pending)
+    def register(self, worker: subprocess.Popen[bytes]) -> None:
+        """Make the worker known, and stop it at once if a signal came while it was started."""
+        self.started.append(worker)
+        self._starting = False
+        if self._pending is not None:
+            self._stop(self._pending)
 
     def _handle(self, number: int, frame: FrameType | None) -> None:
-        if self.starting:
-            if self.pending is None:  # the first one is the one that is acted on
-                self.pending = number
+        if self._starting:
+            if self._pending is None:  # the first one is the one that is acted on
+                self._pending = number
             return
         self._stop(number)
 

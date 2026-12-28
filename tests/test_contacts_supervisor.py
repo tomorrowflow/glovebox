@@ -179,7 +179,10 @@ def test_a_termination_of_the_supervisor_ends_the_worker_too(tmp_path: Path) -> 
     assert gone(pid)
 
 
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
+TERMINATIONS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+@pytest.mark.parametrize("number", TERMINATIONS)
 def test_a_termination_between_the_worker_and_its_registration_still_stops_the_worker_group(
     monkeypatch: pytest.MonkeyPatch, number: signal.Signals
 ) -> None:
@@ -188,7 +191,7 @@ def test_a_termination_between_the_worker_and_its_registration_still_stops_the_w
     is run for real but a sleeping child."""
     real = subprocess.Popen
     created: list[subprocess.Popen[bytes]] = []
-    stopped_before_exit: list[bool] = []
+    stopped_before_exit = False
 
     def popen_then_signal(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
         worker = real(*args, **kwargs)
@@ -196,25 +199,23 @@ def test_a_termination_between_the_worker_and_its_registration_still_stops_the_w
         os.kill(os.getpid(), number)
         return worker
 
-    before = [signal.getsignal(each) for each in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)]
+    before = [signal.getsignal(each) for each in TERMINATIONS]
     try:
         # Only for the call under test: `gone` below starts `ps` through the same `Popen`.
-        with monkeypatch.context() as patch, pytest.raises(SystemExit) as exit_:
+        with monkeypatch.context() as patch, pytest.raises(SystemExit) as raised:
             patch.setattr("glovebox.contacts.supervisor.subprocess.Popen", popen_then_signal)
             supervise([sys.executable, "-c", "import time; time.sleep(600)"], limit=600)
-        stopped_before_exit.append(created[0].poll() is not None)
+        stopped_before_exit = created[0].poll() is not None
     finally:
         for worker in created:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(worker.pid, signal.SIGKILL)
             worker.wait()
 
-    assert exit_.value.code == 128 + number
-    assert stopped_before_exit == [True]  # the group was ended, and reaped, before the exit
+    assert raised.value.code == 128 + number
+    assert stopped_before_exit  # the group was ended, and reaped, before the exit
     assert gone(created[0].pid)
-    assert [signal.getsignal(each) for each in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)] == (
-        before
-    )
+    assert [signal.getsignal(each) for each in TERMINATIONS] == before
 
 
 def test_the_real_worker_runs_in_a_process_of_its_own_and_its_words_reach_the_stream(
