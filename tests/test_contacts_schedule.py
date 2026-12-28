@@ -8,6 +8,7 @@ starts or reads a launchd job.
 
 import plistlib
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -263,6 +264,42 @@ def test_a_scheduled_run_says_when_it_began_and_one_by_hand_does_not(scene: Scen
 
     assert scheduled.out.splitlines()[0] == "contacts sync: scheduled run at 2026-12-21T09:45Z"
     assert "scheduled run" not in by_hand.out
+
+
+@pytest.mark.parametrize(
+    ("refusal", "scheduled_line", "says_how_to_be_asked_again"),
+    [
+        (Refusal.PERMISSION_DENIED, Refusal.SCHEDULED_PERMISSION_DENIED, True),
+        (Refusal.PERMISSION_UNANSWERED, Refusal.SCHEDULED_PERMISSION_UNANSWERED, True),
+        (Refusal.PERMISSION_LIMITED, Refusal.SCHEDULED_PERMISSION_LIMITED, False),
+    ],
+)
+def test_a_scheduled_run_denied_contacts_names_its_interpreter_and_one_by_hand_names_terminal(
+    scene: Scene, refusal: Refusal, scheduled_line: Refusal, says_how_to_be_asked_again: bool
+) -> None:
+    """The LaunchAgent's grant is the interpreter's, not Terminal's (docs/environments.md, "The
+    grant"): the log of the agent must not send the operator to Terminal."""
+    scheduled = scene.sync(FakeBook(BOB_CARD, refuses=refusal), now=at(15), scheduled=True)
+    by_hand = scene.sync(FakeBook(BOB_CARD, refuses=refusal), now=at(30))
+
+    assert scheduled.status == 1 and by_hand.status == 1
+    assert scheduled.err == f"glovebox: {scheduled_line.value}\n"
+    assert by_hand.err == f"glovebox: {refusal.value}\n"  # the terminal run keeps its line
+    assert "Terminal" not in scheduled.err and "Terminal" in by_hand.err
+    assert "the Python interpreter behind .venv/bin/glovebox" in scheduled.err
+    assert ("tccutil reset AddressBook" in scheduled.err) is says_how_to_be_asked_again
+    assert sys.executable not in scheduled.err  # fixed words: the program is named, not located
+    assert str(scene.config) not in scheduled.err
+    assert scene.status(now=at(30)).out.startswith("contacts sync: permission_lost")
+
+
+@pytest.mark.parametrize("refusal", [Refusal.PERMISSION_RESTRICTED, Refusal.CONTAINER_MISSING])
+def test_a_scheduled_run_refused_for_another_reason_keeps_the_line_of_the_refusal(
+    scene: Scene, refusal: Refusal
+) -> None:
+    result = scene.sync(FakeBook(BOB_CARD, refuses=refusal), scheduled=True)
+
+    assert result.err == f"glovebox: {refusal.value}\n"
 
 
 def test_a_scheduled_run_that_fails_has_already_said_when_it_began(scene: Scene) -> None:

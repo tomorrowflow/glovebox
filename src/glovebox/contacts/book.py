@@ -17,6 +17,11 @@ FILE_REFUSED = (
     "a file is not accepted: the people are read from Contacts, "
     "so give --config with a `contacts` section that pins the container"
 )
+# The words of a scheduled run's permission lines (GLB-4.07): the program is named, never located.
+_SCHEDULED_PROGRAM = (
+    "the program that runs the scheduled sync (the Python interpreter behind .venv/bin/glovebox)"
+)
+_ASK_AGAIN = "to be asked again: tccutil reset AddressBook (every program then asks again)"
 
 
 class Refusal(Enum):
@@ -44,6 +49,21 @@ class Refusal(Enum):
     PERMISSION_LIMITED = (
         "Contacts access is limited to a selection: give Terminal full access under "
         "System Settings, Privacy & Security, Contacts"
+    )
+    # The same three refusals for a scheduled run (`--scheduled`, GLB-4.07): the grant is the
+    # interpreter's that runs the LaunchAgent, not Terminal's (docs/environments.md, "The grant").
+    # No path: the operator finds the interpreter with the command that section gives.
+    SCHEDULED_PERMISSION_UNANSWERED = (
+        f"Contacts access was not answered for {_SCHEDULED_PROGRAM}: answer the question at the "
+        f"screen of the Mac; {_ASK_AGAIN}"
+    )
+    SCHEDULED_PERMISSION_DENIED = (
+        f"Contacts access is denied to {_SCHEDULED_PROGRAM}: enable it under System Settings, "
+        f"Privacy & Security, Contacts; {_ASK_AGAIN}"
+    )
+    SCHEDULED_PERMISSION_LIMITED = (
+        f"Contacts access is limited to a selection for {_SCHEDULED_PROGRAM}: give it full "
+        "access under System Settings, Privacy & Security, Contacts"
     )
     PERMISSION_UNKNOWN = "Contacts access is in a state this release does not know: nothing read"
     NO_PIN = (
@@ -97,6 +117,13 @@ class Refusal(Enum):
         "another command is changing this container or its labels (`contacts sync`, "
         "`contacts duplicates`, `label import` or `label suggest`): wait for it, then run again"
     )
+
+
+SCHEDULED_WORDS = {
+    Refusal.PERMISSION_UNANSWERED: Refusal.SCHEDULED_PERMISSION_UNANSWERED,
+    Refusal.PERMISSION_DENIED: Refusal.SCHEDULED_PERMISSION_DENIED,
+    Refusal.PERMISSION_LIMITED: Refusal.SCHEDULED_PERMISSION_LIMITED,
+}  # what a scheduled run says in place of the line that names Terminal
 
 
 class BookRefused(Exception):
