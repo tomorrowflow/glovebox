@@ -8,6 +8,7 @@ The worker is a fake: a child process that takes the container's lock and then *
 hung native call looks like from outside. Nothing touches Contacts and no launchd job is read.
 """
 
+import contextlib
 import io
 import os
 import signal
@@ -16,6 +17,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -175,6 +177,44 @@ def test_a_termination_of_the_supervisor_ends_the_worker_too(tmp_path: Path) -> 
 
     assert process.wait(timeout=10) == 128 + signal.SIGTERM
     assert gone(pid)
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
+def test_a_termination_between_the_worker_and_its_registration_still_stops_the_worker_group(
+    monkeypatch: pytest.MonkeyPatch, number: signal.Signals
+) -> None:
+    """The window the signal handler used to miss: the worker exists, the supervisor does not yet
+    know it. The signal is delivered there, from the fake `Popen`, as launchd's would be; nothing
+    is run for real but a sleeping child."""
+    real = subprocess.Popen
+    created: list[subprocess.Popen[bytes]] = []
+    stopped_before_exit: list[bool] = []
+
+    def popen_then_signal(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        worker = real(*args, **kwargs)
+        created.append(worker)
+        os.kill(os.getpid(), number)
+        return worker
+
+    before = [signal.getsignal(each) for each in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)]
+    try:
+        # Only for the call under test: `gone` below starts `ps` through the same `Popen`.
+        with monkeypatch.context() as patch, pytest.raises(SystemExit) as exit_:
+            patch.setattr("glovebox.contacts.supervisor.subprocess.Popen", popen_then_signal)
+            supervise([sys.executable, "-c", "import time; time.sleep(600)"], limit=600)
+        stopped_before_exit.append(created[0].poll() is not None)
+    finally:
+        for worker in created:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(worker.pid, signal.SIGKILL)
+            worker.wait()
+
+    assert exit_.value.code == 128 + number
+    assert stopped_before_exit == [True]  # the group was ended, and reaped, before the exit
+    assert gone(created[0].pid)
+    assert [signal.getsignal(each) for each in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)] == (
+        before
+    )
 
 
 def test_the_real_worker_runs_in_a_process_of_its_own_and_its_words_reach_the_stream(

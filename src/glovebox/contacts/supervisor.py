@@ -77,12 +77,15 @@ def supervise(
     interrupt that reaches the supervisor (launchd's `bootout`) kills the group too, so that no
     worker outlives the job."""
     started: list[subprocess.Popen[bytes]] = []
-    earlier = _forward_termination(started)  # before the worker exists: no gap to orphan it in
+    termination = _Termination(started)
+    earlier = termination.install()  # before the worker exists: no gap to orphan it in
     try:
         worker = subprocess.Popen(  # noqa: S603 - this interpreter and the program's own arguments
             list(command), env=None if env is None else dict(env), start_new_session=True
         )
         started.append(worker)
+        termination.starting = False
+        termination.act_on_pending()  # a signal that came while the worker was being started
         try:
             status = worker.wait(timeout=limit)
         except subprocess.TimeoutExpired:
@@ -106,20 +109,43 @@ def _kill(worker: subprocess.Popen[bytes]) -> None:
     worker.wait()
 
 
-def _forward_termination(started: list[subprocess.Popen[bytes]]) -> dict[int, Any]:
+class _Termination:
     """On SIGTERM, SIGINT or SIGHUP kill the worker's group and exit with the signal's
     conventional status. A second signal while that is done is ignored, so that it cannot wait for
-    the worker twice. Only the main thread can take a signal; elsewhere nothing is installed."""
-    if threading.current_thread() is not threading.main_thread():
-        return {}
-    numbers = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    the worker twice. Only the main thread can take a signal; elsewhere nothing is installed.
 
-    def stop(number: int, frame: FrameType | None) -> None:
-        for each in numbers:
+    While `starting` is true the worker may exist, inside `Popen`, without being in `started`, so
+    a signal then is only noted: the handler cannot stop what it cannot see. The caller acts on it
+    through `act_on_pending` once the worker is registered, by the same path as any other."""
+
+    NUMBERS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+    def __init__(self, started: list[subprocess.Popen[bytes]]) -> None:
+        self.started = started
+        self.starting = True
+        self.pending: int | None = None
+
+    def install(self) -> dict[int, Any]:
+        """Take the three signals; what they were before, to put back."""
+        if threading.current_thread() is not threading.main_thread():
+            return {}
+        earlier = {number: signal.signal(number, self._handle) for number in self.NUMBERS}
+        return {number: signal.SIG_DFL if old is None else old for number, old in earlier.items()}
+
+    def act_on_pending(self) -> None:
+        if self.pending is not None:
+            self._stop(self.pending)
+
+    def _handle(self, number: int, frame: FrameType | None) -> None:
+        if self.starting:
+            if self.pending is None:  # the first one is the one that is acted on
+                self.pending = number
+            return
+        self._stop(number)
+
+    def _stop(self, number: int) -> None:
+        for each in self.NUMBERS:
             signal.signal(each, signal.SIG_IGN)
-        for worker in started:
+        for worker in self.started:
             _kill(worker)
         raise SystemExit(128 + number)
-
-    earlier = {number: signal.signal(number, stop) for number in numbers}
-    return {number: signal.SIG_DFL if old is None else old for number, old in earlier.items()}
