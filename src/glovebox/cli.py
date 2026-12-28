@@ -19,14 +19,7 @@ from urllib.parse import urlsplit
 from glovebox import answered_stats, classification_stats, davcalendar, imapmail, label_diagnose
 from glovebox.access import OPERATIONS, Access, AccessError, Reconciled
 from glovebox.config import ConfigError, Settings
-from glovebox.contacts.book import (
-    FILE_REFUSED,
-    SCHEDULED_WORDS,
-    YES_REFUSED,
-    BookRefused,
-    LiveBook,
-    Refusal,
-)
+from glovebox.contacts.book import FILE_REFUSED, YES_REFUSED, BookRefused, LiveBook, Refusal
 from glovebox.contacts.check import check as check_contacts
 from glovebox.contacts.config import ContactsConfig, load_contacts_config
 from glovebox.contacts.duplicates_command import duplicates as contacts_duplicates
@@ -695,22 +688,15 @@ def _contacts_sync(
         if isinstance(reader, BookRefused):
             access.record_failed_sync(SyncRun(when, args.scheduled, BLOCKED))
             raise reader
-        try:
-            return sync(
-                access,
-                reader,
-                now=when,
-                region=config.default_region,
-                scheduled=args.scheduled,
-                out=out,
-                outward=_outward(args.config, config, framework, writer, updater, when),
-            )
-        except BookRefused as refused:
-            # The run has recorded the refusal itself; only the words differ: a LaunchAgent's
-            # grant is its interpreter's, and Terminal is not what the operator is to enable.
-            if args.scheduled and refused.reason in SCHEDULED_WORDS:
-                raise BookRefused(SCHEDULED_WORDS[refused.reason]) from None
-            raise
+        return sync(
+            access,
+            reader,
+            now=when,
+            region=config.default_region,
+            scheduled=args.scheduled,
+            out=out,
+            outward=_outward(args.config, config, framework, writer, updater, when),
+        )
 
 
 def supervised_sync(

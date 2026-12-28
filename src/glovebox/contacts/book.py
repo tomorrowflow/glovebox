@@ -17,6 +17,11 @@ FILE_REFUSED = (
     "a file is not accepted: the people are read from Contacts, "
     "so give --config with a `contacts` section that pins the container"
 )
+# The words of a scheduled run's permission lines (GLB-4.07): the program is named, never located.
+_SCHEDULED_PROGRAM = (
+    "the program that runs the scheduled sync (the Python interpreter behind .venv/bin/glovebox)"
+)
+_ASK_AGAIN = "to be asked again: tccutil reset AddressBook (every program then asks again)"
 
 
 class Refusal(Enum):
@@ -49,20 +54,16 @@ class Refusal(Enum):
     # interpreter's that runs the LaunchAgent, not Terminal's (docs/environments.md, "The grant").
     # No path: the operator finds the interpreter with the command that section gives.
     SCHEDULED_PERMISSION_UNANSWERED = (
-        "Contacts access was not answered for the program that runs the scheduled sync (the "
-        "Python interpreter behind .venv/bin/glovebox): answer the question at the screen of the "
-        "Mac; to be asked again: tccutil reset AddressBook (it clears Terminal's grant too)"
+        f"Contacts access was not answered for {_SCHEDULED_PROGRAM}: answer the question at the "
+        f"screen of the Mac; {_ASK_AGAIN}"
     )
     SCHEDULED_PERMISSION_DENIED = (
-        "Contacts access is denied to the program that runs the scheduled sync (the Python "
-        "interpreter behind .venv/bin/glovebox): enable it under System Settings, Privacy & "
-        "Security, Contacts; to be asked again: tccutil reset AddressBook (it clears Terminal's "
-        "grant too)"
+        f"Contacts access is denied to {_SCHEDULED_PROGRAM}: enable it under System Settings, "
+        f"Privacy & Security, Contacts; {_ASK_AGAIN}"
     )
     SCHEDULED_PERMISSION_LIMITED = (
-        "Contacts access is limited to a selection for the program that runs the scheduled sync "
-        "(the Python interpreter behind .venv/bin/glovebox): give it full access under System "
-        "Settings, Privacy & Security, Contacts"
+        f"Contacts access is limited to a selection for {_SCHEDULED_PROGRAM}: give it full "
+        "access under System Settings, Privacy & Security, Contacts"
     )
     PERMISSION_UNKNOWN = "Contacts access is in a state this release does not know: nothing read"
     NO_PIN = (

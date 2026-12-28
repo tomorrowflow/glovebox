@@ -34,7 +34,7 @@ from datetime import datetime
 from typing import TextIO
 
 from glovebox.access import Access, AccessError, LabelChange
-from glovebox.contacts.book import BookRefused, LiveBook, Refusal
+from glovebox.contacts.book import SCHEDULED_WORDS, BookRefused, LiveBook, Refusal
 from glovebox.contacts.outward import STOPPED_WORDS, Contribution, Outward
 from glovebox.contacts.plan import Line, Plan
 from glovebox.contacts.reconcile import plan_of
@@ -139,7 +139,8 @@ def sync(
 ) -> int:
     """One run, under the lock the caller holds; the exit status. A read the book refuses is
     recorded (`permission_lost` for the permission, `blocked` for anything else) and raised as its
-    fixed line, and so is a write the gate refuses (`blocked`): nothing else is changed. With
+    fixed line (a scheduled run's permission lines name its interpreter, not Terminal, GLB-4.07),
+    and so is a write the gate refuses (`blocked`): nothing else is changed. With
     `outward` (GLB-4.04) the run also settles the candidates the operator answered and, where the
     config says `write_contacts`, writes to Contacts (`contacts/outward.py`). The run's time limit
     is not enforced here but by the process that supervises it (`contacts/supervisor.py`)."""
@@ -148,6 +149,9 @@ def sync(
     except BookRefused as refused:
         state = PERMISSION_LOST if refused.reason in PERMISSION_REFUSALS else BLOCKED
         access.record_failed_sync(SyncRun(now, scheduled, state))
+        if scheduled and refused.reason in SCHEDULED_WORDS:
+            # Only the words differ: a LaunchAgent's grant is its interpreter's, not Terminal's.
+            raise BookRefused(SCHEDULED_WORDS[refused.reason]) from None
         raise
     code = country_code(region) if region is not None else None
     plan = plan_of(access, read, region, code, False)
