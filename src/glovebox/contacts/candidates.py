@@ -113,7 +113,9 @@ class Verdict(Enum):
     """What a read says of a candidate record that is still live."""
 
     WAIT = "waits"
-    SETTLED = "its card is there as the sync made it: waiting"
+    SETTLED = (
+        "recorded before the save, and a marked card of the pinned container holds it: waiting"
+    )
     CONFIRM = "named and moved into Glovebox: confirmed"
     LABELED = "labeled by Contacts (merged into a card of somebody adopted): confirmed"
     CLOSED = "labeled on the terminal: closed"
@@ -129,16 +131,16 @@ class Holder:
     identifier: str
     pinned: bool  # in the pinned container
     marked: bool
-    nameless: bool  # no given name, family name or organization
     label: str | None  # `card_label`, only where it passes the label rule
     in_glovebox: bool
     in_confirm: bool
 
-    @property
-    def made_by_the_sync(self) -> bool:
-        """The form of a candidate card as it was made: marked, nameless, in the pinned
-        container."""
-        return self.pinned and self.marked and self.nameless
+
+def all_covered(holders: Sequence[Holder]) -> bool:
+    """Every card is in the pinned container and carries the mark: the only cards a candidate's
+    record may be settled on. A card that is not is somebody else's, or one nothing says the sync
+    made."""
+    return all(each.pinned and each.marked for each in holders)
 
 
 def holder_of(
@@ -149,7 +151,6 @@ def holder_of(
         identifier,
         pinned,
         card.marked,
-        card_name(card) is None,
         label if label is not None and is_label(label) else None,
         in_glovebox,
         in_confirm,
@@ -167,18 +168,21 @@ def settle(
         return (Verdict.LABELED if label_now[1] == CONTACTS_ORIGIN else Verdict.CLOSED), None
     if not holders:
         return (Verdict.RETRY if state == INTENDED else Verdict.MISSING), None
+    if not all_covered(holders):
+        return Verdict.WAIT, None
     if len(holders) != 1:
-        return Verdict.WAIT, None  # two cards hold it: nobody's to name
+        # Two cards hold it: nobody's to name. A record that only waits to be settled is settled
+        # all the same, since a card is there for it; the rest is the operator's to clear.
+        settled = state == INTENDED and not any(each.in_glovebox for each in holders)
+        return (Verdict.SETTLED if settled else Verdict.WAIT), None
     [holder] = holders
-    if not holder.pinned or not holder.marked:
-        return Verdict.WAIT, None  # somebody else's card, or one the mark does not cover
     if holder.in_glovebox:
         if holder.label is None:
             return Verdict.NO_LABEL, holder
         return Verdict.CONFIRM, holder
-    if state == INTENDED and holder.made_by_the_sync:
-        return Verdict.SETTLED, holder
-    return Verdict.WAIT, holder
+    # The card is there, whatever the container or the operator has made of it since: a name typed
+    # on the phone, a group it was taken out of. What the save made was checked when it was made.
+    return (Verdict.SETTLED if state == INTENDED else Verdict.WAIT), holder
 
 
 # -- whose a nameless card is, from the card and the gate alone

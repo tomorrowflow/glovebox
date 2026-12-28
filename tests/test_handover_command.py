@@ -237,6 +237,26 @@ def test_an_adopted_card_of_another_container_is_counted_and_never_marked(tmp_pa
     assert f"stored_cards:{CLOUD}" in scene.framework.read_calls()
 
 
+def test_cards_read_counts_every_container_where_check_counts_the_pinned_one(
+    tmp_path: Path,
+) -> None:
+    """The operator's 2026-12-26 run read 1,610 cards "in the default container" where `contacts
+    check` said 1,609: the handover's line names the pinned container but counts the cards of every
+    container it read (to count the adopted ones elsewhere), and `check` counts one container at a
+    time. One card in another container makes exactly that difference (docs/environments.md)."""
+    scene = Scene(tmp_path, BOB_CARD, ELLA_CARD, test=False)  # one more card, in `cloud`
+
+    handover = scene.run(terminal=False)
+    check = scene.world.cli(
+        ["contacts", "check", "--config", str(scene.config)],
+        framework=factory_of(scene.framework),
+    )
+
+    assert "contacts: the local container, 3 cards read, region DE\n" in handover.out
+    assert "container 1: local, cards 2, groups 0, not default\n" in check.out
+    assert "container 2: CardDAV, cards 1, groups 0, default\n" in check.out
+
+
 def test_a_marked_card_is_counted_and_not_marked_twice(tmp_path: Path) -> None:
     scene = Scene(tmp_path, replace(BOB_CARD, marked=True), ELLA_CARD)
 

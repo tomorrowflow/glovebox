@@ -271,7 +271,7 @@ The gate's database keeps, for every number and address the sync writes to Conta
 
 | State | Meaning | Next |
 |---|---|---|
-| `intended` | recorded in a transaction of its own **before** the save to Contacts | the next read settles it: on a card as the sync would have written it, `waiting` or `added`; on no card, the save is tried again. Never `declined` from here: nothing shows that the operator ever saw it |
+| `intended` | recorded in a transaction of its own **before** the save to Contacts | the next read settles it: on a marked card of the pinned container (as the sync wrote it, or as the container or the operator has changed it since: GLB-4.05), `waiting` or `added`; on no card, the save is tried again. Never `declined` from here: nothing shows that the operator ever saw it |
 | `waiting` | a candidate card is there, and no label | `confirmed`, `closed` or `declined` |
 | `added` | an addition is on its card and labeled | `declined` if the operator takes it off |
 | `confirmed` | the operator named the candidate and it is labeled | final |
@@ -329,7 +329,7 @@ same label on a marked card and another adopted card, not joined (2)
 
 - **A LaunchAgent of `frogger`**, in the GUI session, label `glovebox.prod.contacts-sync`, from a template `deploy/launchd/glovebox.prod.contacts-sync.plist`: `StartInterval` 900, `RunAtLoad`, no `KeepAlive`, running `@REPO@/.venv/bin/glovebox contacts sync --config @CONFIG@`, with its output in `~/Library/Logs/glovebox/contacts-sync.log` (counts and fixed words only). The operator installs it, as the gate's agent is installed; no ticket or agent administers production.
 - **Not in the gate.** A second agent, a second process. The gate's agent and its plist do not change.
-- **A run that outlasts 5 minutes** ends itself with the state `blocked`; launchd starts no second run of a job that is still running.
+- **A run that outlasts 5 minutes** ends itself with the state `blocked`; launchd starts no second run of a job that is still running. (As built, GLB-4.05: "ends itself" is a supervisor process that starts the run as a worker, waits for it from its own start and kills the worker's process group at the limit, then records `blocked`: an alarm inside the run cannot end a call that never returns, nor a stall before the book is open. `docs/contact-labels.md`, "A run has 5 minutes".)
 - **Which program holds the grant is not known.** Started from Terminal, the request is attributed to Terminal. Started by launchd, there is no Terminal: whether macOS shows a dialog for a Python interpreter in a virtualenv, what it attributes the grant to, and whether a program with no usage description of its own is refused outright, are the questions of ticket 1. The runbook already records that the Full Disk Access grant is tied to the real interpreter and is lost when Homebrew moves it; the same may hold here.
 - **Reading the message stores** needs what the gate's process has today: Full Disk Access for the interpreter that opens `chat.db`.
 - **If the probe fails** (no grant without Terminal, or a grant that does not survive a reboot or a virtualenv rebuild), tickets 2 to 5 do not start. The fallback the operator named is a signed helper app (a login item, started by a change notification of the Contacts store), which is a different runtime and a different trust; it is grilled then, not specified here.

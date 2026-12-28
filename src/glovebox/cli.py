@@ -8,6 +8,7 @@ issue`, and cannot be read back.
 
 import argparse
 import os
+import sqlite3
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -39,6 +40,14 @@ from glovebox.contacts.newcards import CardMaker, WriterFactory
 from glovebox.contacts.outward import Outward
 from glovebox.contacts.reconcile import reconcile
 from glovebox.contacts.sources import Stores, read_stores, sync_sources
+from glovebox.contacts.supervisor import (
+    DIED,
+    RUN_LIMIT_SECONDS,
+    TIMED_OUT,
+    WORKER_FLAG,
+    supervise,
+    worker_command,
+)
 from glovebox.contacts.sync import status, status_lines, sync
 from glovebox.credentials import CredentialsError, Secret, read_credentials, write_credentials
 from glovebox.formats import minute
@@ -152,6 +161,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--scheduled",
         action="store_true",
         help="a run the scheduler started: only such runs make the sync look stopped",
+    )
+    contacts_sync_parser.add_argument(
+        WORKER_FLAG,
+        action="store_true",
+        help=argparse.SUPPRESS,  # the run itself, under the supervisor that holds its time limit
     )
     contacts_status_parser = contacts_commands.add_parser(
         "status",
@@ -664,6 +678,10 @@ def _contacts_sync(
         reader = refused
     when = now or Settings.from_env(env).clock()()
     with container_lock(config.gate_db.parent, config.container):
+        if args.scheduled:
+            # The log of the LaunchAgent has no times of its own: each run says when it began,
+            # first, so that a run that then fails is told apart from the one before it.
+            print(f"contacts sync: scheduled run at {minute(when)}", file=out)
         # Opened under the lock: opening makes and migrates the database, which a run that
         # finds the lock held must not do.
         access = Access(config.gate_db)
@@ -679,6 +697,44 @@ def _contacts_sync(
             out=out,
             outward=_outward(args.config, config, framework, writer, updater, when),
         )
+
+
+def supervised_sync(
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    err: TextIO,
+    *,
+    command: Sequence[str] | None = None,
+    limit: float = RUN_LIMIT_SECONDS,
+    now: datetime | None = None,
+) -> int:
+    """`contacts sync` as the operator or launchd starts it (GLB-4.05): the run is done by a worker
+    process (`contacts/supervisor.py`) that this one waits for, so that a run that stalls where no
+    timer of its own could stop it is ended at `limit` seconds from here. Its output is the
+    worker's, on the same streams. A worker killed at the limit, or that a signal ended, leaves the
+    lock to the operating system and no record, so the state `blocked` is recorded here, under the
+    lock again (a command that holds it meanwhile has the say: nothing is written) and in one
+    fixed line. `command` replaces the worker, for tests."""
+    args = build_parser().parse_args(argv)
+    try:
+        when = now or Settings.from_env(env).clock()()
+    except ConfigError as error:  # the worker would refuse the same environment
+        print(f"glovebox: {error}", file=err)
+        return 1
+    outcome = supervise(command or worker_command(argv), limit=limit, env=env)
+    if not (outcome.timed_out or outcome.died):
+        return outcome.status
+    print(f"glovebox: {TIMED_OUT if outcome.timed_out else DIED}", file=err)
+    try:
+        config = load_contacts_config(args.config)
+        if config.gate_db is None:
+            raise AccessError("the config file needs `gate_db`, the path of the gate's database")
+        with container_lock(config.gate_db.parent, config.container):
+            Access(config.gate_db).record_failed_sync(SyncRun(when, args.scheduled, BLOCKED))
+    except (AccessError, ConfigError, SuggestError, BookRefused, sqlite3.Error) as error:
+        # The worker would have refused the same config, or another command holds the lock.
+        print(f"glovebox: nothing was recorded: {error}", file=err)
+    return outcome.status
 
 
 def _outward(

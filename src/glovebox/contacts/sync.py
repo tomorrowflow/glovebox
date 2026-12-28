@@ -141,7 +141,8 @@ def sync(
     recorded (`permission_lost` for the permission, `blocked` for anything else) and raised as its
     fixed line, and so is a write the gate refuses (`blocked`): nothing else is changed. With
     `outward` (GLB-4.04) the run also settles the candidates the operator answered and, where the
-    config says `write_contacts`, writes to Contacts (`contacts/outward.py`)."""
+    config says `write_contacts`, writes to Contacts (`contacts/outward.py`). The run's time limit
+    is not enforced here but by the process that supervises it (`contacts/supervisor.py`)."""
     try:
         read = book.read()
     except BookRefused as refused:
@@ -246,6 +247,11 @@ def outward_lines(contribution: Contribution, tidied: int) -> list[str]:
         )
     if counts.hint_unread:
         lines.append(f"candidate cards whose hint was not read back: {counts.hint_unread}")
+    if counts.unsettled:
+        lines.append(
+            f"candidates left unsettled: {counts.unsettled} on a card that is not marked"
+            " or not in the pinned container"
+        )
     if counts.competing:
         lines.append(f"added to no card: {counts.competing} numbers that two cards ask for")
     if counts.stopped is not None:

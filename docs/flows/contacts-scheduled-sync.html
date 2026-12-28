@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glovebox — User Flow Report</title>
+<style>
+  :root{--ink:#111;--muted:#666;--line:#ddd;--accent:#0b5fff;--ok:#0a7d33;--warn:#b45309;--bad:#b91c1c;--bg:#fafafa;--card:#fff}
+  *{box-sizing:border-box;margin:0}
+  body{font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);padding:48px 24px;max-width:880px;margin:0 auto}
+  h1{font-size:28px;letter-spacing:-.02em}
+  h2{font-size:20px;margin:48px 0 8px;padding-top:24px;border-top:1px solid var(--line)}
+  h3{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:28px 0 12px}
+  .meta{color:var(--muted);font-size:14px;margin:6px 0 4px}
+  .skills{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 0}
+  .chip{font-size:13px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:var(--card)}
+  .flow{list-style:none;padding:0;margin:16px 0}
+  .flow>li{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;position:relative}
+  .flow>li+li{margin-top:34px}
+  .flow>li+li::before{content:"";position:absolute;top:-27px;left:32px;width:2px;height:20px;background:var(--accent)}
+  .flow>li+li::after{content:"";position:absolute;top:-12px;left:28px;border:5px solid transparent;border-top-color:var(--accent)}
+  .step-n{display:inline-block;font-size:12px;font-weight:700;color:var(--accent);border:1.5px solid var(--accent);border-radius:999px;padding:1px 9px;margin-right:8px;vertical-align:1px}
+  .step-t{font-weight:650}
+  .step-d{color:var(--muted);font-size:14px;margin-top:6px}
+  .cta{font-size:13px;margin-top:8px}
+  .cta b{color:var(--ok)}
+  .branch{font-size:13px;margin-top:8px;padding:8px 12px;background:#f4f6ff;border-left:3px solid var(--accent);border-radius:0 6px 6px 0}
+  table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+  th,td{text-align:left;padding:9px 12px;border:1px solid var(--line);vertical-align:top}
+  th{background:var(--bg);font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+  .pass{color:var(--ok);font-weight:650}.warn{color:var(--warn);font-weight:650}.fail{color:var(--bad);font-weight:650}
+  .overflow{overflow-x:auto}
+  footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+  @media print{body{background:#fff;padding:0}.flow>li{break-inside:avoid}}
+</style>
+</head>
+<body>
+
+<h1>Glovebox — User Flow Report</h1>
+<p class="meta">2026-12-27 · How the operator learns that the scheduled Contacts sync is held, incomplete, without permission, blocked or stopped, and gets back to a working sync</p>
+<div class="skills">
+  <span class="chip">flow-errors</span>
+</div>
+
+<h2>Summary</h2>
+<p>Last changed by GLB-4.05. The Contacts sync now runs every 15 minutes as a LaunchAgent that nobody watches, so every failure is a state that the operator learns of through an OpenClaw notice, in counts, and answers on the terminal of the Mac mini. The journey has no app screen: the "screens" are the sync's log, <code>glovebox contacts status</code>, a message in the operator's channel, the terminal prompt of <code>label import</code> and macOS System Settings. Two decisions carry it. First, work is preserved before any message, and the boundary is told as it is: the change to the gate's labels is one transaction, so a run that fails, or is killed at its 5 minutes while still inside it, has changed no label, while one killed after the transaction committed keeps what it applied and is recorded <code>blocked</code> all the same; either way the next run starts again from what both stores hold, and a save to Contacts that was not yet settled in the gate's written record is joined by it, never made twice. Second, a notice is sent once for each change of state and repeated once a day, never at every poll, and it releases nothing: only the terminal answers a hold. There are no screenshots, because there is no screen.</p>
+
+<h2>Flow: A scheduled Contacts sync that needs the operator</h2>
+<p class="meta">Pattern source: flow-errors · Entry point: the operator has installed the LaunchAgent (<code>glovebox.prod.contacts-sync</code>) and set up an OpenClaw automation that polls <code>get_contacts_sync</code></p>
+
+<h3>Steps</h3>
+<ol class="flow">
+  <li>
+    <span class="step-n">1</span><span class="step-t">A run ends in a state, and nothing is lost</span>
+    <p class="step-d">launchd starts <code>glovebox contacts sync --scheduled</code> every 15 minutes and at login. Each run records its time, its state (<code>ok</code>, <code>held</code>, <code>incomplete_read</code>, <code>permission_lost</code>, <code>blocked</code>) and counts in the gate's database, and its log block starts with <code>scheduled run at MINUTE</code>. The process launchd starts only supervises: it starts the run as a worker and kills it, with the application call it made, if it outlasts 5 minutes, then records <code>blocked</code> itself. A run that fails changes no label. A run killed at the limit changes none if it was still inside the one transaction that writes the labels, and keeps what it applied if that transaction had already committed (its record then says <code>blocked</code> and keeps the counts that run committed, since a run that did not finish records no counts of its own); the next run repairs the rest from what both stores hold.</p>
+    <p class="cta">Primary action: <b>none (automatic)</b> → the record is the one place every later step reads</p>
+    <div class="branch">If a run finds the lock held → it writes nothing, not even the record, and says so; the next run is 15 minutes away.</div>
+  </li>
+  <li>
+    <span class="step-n">2</span><span class="step-t">The automation polls the state</span>
+    <p class="step-d">The operator's OpenClaw automation calls <code>get_contacts_sync</code> every 15 minutes: a state word, two minutes and three counts, no name. A sync that nobody ran for 45 minutes reads <code>stopped</code>, derived by the gate from its clock, because a sync cannot report its own absence.</p>
+    <p class="cta">Primary action: <b>poll</b> → the state, or "could not look" if the gate or the token fails</p>
+  </li>
+  <li>
+    <span class="step-n">3</span><span class="step-t">One notice for each change</span>
+    <p class="step-d">When the state is not <code>ok</code> the automation messages the operator once, in counts: for example "6 removals and 0 renames are held since MINUTE". It does not repeat at each poll; it repeats once a day while the state stays wrong, and a failed poll is a notice of its own.</p>
+    <p class="cta">Primary action: <b>read the message</b> → what it says and the one command that answers it</p>
+    <div class="branch">If the state changes again (held to blocked, say) → one more notice for the new state, not a second stacked one.</div>
+  </li>
+  <li>
+    <span class="step-n">4</span><span class="step-t">Look on the mini</span>
+    <p class="step-d">The operator runs <code>glovebox contacts status</code>: the state, the last run, last scheduled run and last complete run, what the last run changed, what is held and since when, and the removals applied in the last 24 hours (of 5). Counts and fixed words only, so it can be pasted anywhere.</p>
+    <p class="cta">Primary action: <b>glovebox contacts status</b> → the cause, in fixed words</p>
+  </li>
+  <li>
+    <span class="step-n">5</span><span class="step-t">Answer it where the answer is</span>
+    <p class="step-d">Each state has one recovery. <code>held</code>: <code>glovebox label import</code> shows the held lines with their names and asks <code>remove N labels? [y/N/p]</code> (default no; <code>n</code> keeps the hold). <code>incomplete_read</code>: wait one run, or <code>--fewer-cards</code> if the book really shrank. <code>permission_lost</code>: switch the program on again in System Settings, Privacy &amp; Security. <code>blocked</code>: fix the named cause in the log. <code>stopped</code>: is the mini on and logged in, and <code>launchctl print</code> shows the job.</p>
+    <p class="cta">Primary action: <b>the command of the state</b> → the next run reads the book again</p>
+    <div class="branch">If the answer is "keep it" → <code>label add</code> types a label whose card is gone again, and the hold ends without a removal.</div>
+  </li>
+  <li>
+    <span class="step-n">6</span><span class="step-t">Back to ok, confirmed once</span>
+    <p class="step-d">The next scheduled run reads the whole book and holds nothing: <code>state: ok</code>. The automation says so once ("Contacts sync is ok again") and then stays quiet.</p>
+    <p class="cta">Primary action: <b>none</b> → the all-clear is the confirmation that the queue flushed</p>
+  </li>
+  <li>
+    <span class="step-n">7</span><span class="step-t">Taking it out on purpose, and the way back</span>
+    <p class="step-d">The operator can stop the agent (<code>launchctl bootout</code>), which is reversible at once (<code>launchctl bootstrap</code>). A sync taken out would read <code>stopped</code> for ever and the notice would never end, so the way back ends with <code>glovebox contacts status --unscheduled</code>, which forgets the last scheduled run and nothing else.</p>
+    <p class="cta">Primary action: <b>bootout, then status --unscheduled</b> → the state is that of the last run, and a run by hand never looks stopped</p>
+  </li>
+</ol>
+
+<h3>Screen inventory</h3>
+<div class="overflow"><table>
+  <tr><th>Screen</th><th>Purpose</th><th>Primary action</th><th>States (empty/loading/error)</th></tr>
+  <tr><td>The sync's log (<code>contacts-sync.log</code>, mode 0600)</td><td>What each run did, in counts and fixed words</td><td>Read it</td><td>Empty: the agent has not run yet (the install step says to expect a first block at once). Loading: a run in progress shows its first line only. Error: one fixed line, for example <code>the Contacts sync ran longer than 5 minutes and was stopped</code>, naming the state and that the next run starts again.</td></tr>
+  <tr><td>Terminal: <code>glovebox contacts status</code></td><td>The record, for the operator on the mini</td><td>Run it</td><td>Empty: <code>contacts sync: never</code> before the first run. Error: with no database, one line and nothing is made. A state other than <code>ok</code> is shown first, with its counts.</td></tr>
+  <tr><td>The OpenClaw notice (the operator's channel)</td><td>Tell the operator that something waits or stopped</td><td>Read it</td><td>Empty: nothing is sent while the state is <code>ok</code>. Error: "could not look" when the gate or the token fails. The text carries a state, minutes and counts, never a name, and a command to answer it; it is a message in a channel, not a toast, and it is repeated once a day.</td></tr>
+  <tr><td>Terminal: <code>glovebox label import</code></td><td>Answer a hold, with names, on a terminal only</td><td><code>y</code> or <code>n</code></td><td>Empty: <code>nothing to change</code>. Error: a stale plan writes nothing and says to run again. Default is no.</td></tr>
+  <tr><td>macOS System Settings, Privacy &amp; Security</td><td>Give the sync's interpreter its Contacts, Automation and Full Disk Access grants back</td><td>Switch on</td><td>Not asked again by the sync: it records <code>permission_lost</code> and waits. A Homebrew upgrade moves the interpreter and withdraws the grants without a message; the runbook says what to read after one.</td></tr>
+</table></div>
+
+<h3>Anti-pattern audit</h3>
+<div class="overflow"><table>
+  <tr><th>Check (from flow-errors)</th><th>Verdict</th><th>Note</th></tr>
+  <tr><td>"Something went wrong" with no action</td><td class="pass">PASS</td><td>Every state has a cause in fixed words and one command that answers it (<code>docs/contact-labels.md</code>, "The scheduled sync", the table of notices).</td></tr>
+  <tr><td>Blocking error shown only in a 5s toast</td><td class="pass">PASS</td><td>No toast. The state persists in the record until a run clears it, and the notice repeats once a day while it stays.</td></tr>
+  <tr><td>Confirm dialog on every delete</td><td class="pass">PASS</td><td>Only a removal over the threshold asks, once for the batch, and the sync's own small removals are not asked because a label can be typed again with <code>label add</code>.</td></tr>
+  <tr><td>"Are you sure?" with no object or consequence</td><td class="pass">PASS</td><td>The question is <code>remove 6 labels? [y/N/p]</code>: the count and the object.</td></tr>
+  <tr><td>Form cleared on server error</td><td class="pass">PASS</td><td>No form. A failed run changes no label. A run stopped at 5 minutes changed none if it was inside the one transaction of the labels, and keeps what it had committed if not; the written intents let the next run settle a save to Contacts, so nothing is lost and nothing is made twice.</td></tr>
+  <tr><td>Silent auto-retry forever</td><td class="warn">WARN</td><td>The next run is the retry, every 15 minutes, with no cap. Kept: each run is idempotent, its state is visible in <code>contacts status</code> and the notice, and capping would stop a sync the operator wants running.</td></tr>
+  <tr><td>Raw exception / stack / status code shown</td><td class="pass">PASS</td><td>Output and log are fixed words and counts, on a terminal too; an exception is one fixed line.</td></tr>
+  <tr><td>Offline = whole app disabled</td><td class="pass">PASS</td><td>A mini that is off or logged out is <code>stopped</code>; the gate keeps serving the labels it has.</td></tr>
+  <tr><td>Queued offline writes lost on tab close</td><td class="pass">PASS</td><td>No queue. An intent to write to Contacts is recorded in the gate before the save and settled by the next run.</td></tr>
+  <tr><td>Sync conflicts silently overwritten</td><td class="pass">PASS</td><td>A <code>label add</code> that lands during a run fails the transaction whole; a hard link to another card makes a duplicates group; nothing is decided by name.</td></tr>
+  <tr><td>Batch error as one blob</td><td class="pass">PASS</td><td>Counts for each kind (renamed, new, removed, held, left as they are, stores not read).</td></tr>
+  <tr><td>Red destructive button as default focus</td><td class="pass">PASS</td><td>The prompt's default is <code>N</code>; Enter keeps the hold.</td></tr>
+  <tr><td>Undo toast under 5 seconds</td><td class="pass">PASS</td><td>No undo toast; a removal waits for two complete reads 10 minutes apart and is within a limit of 5 in 24 hours.</td></tr>
+  <tr><td>Repeated failures spawn stacked toasts</td><td class="pass">PASS</td><td>One notice for each change of state, a daily reminder, never one per poll.</td></tr>
+  <tr><td>Error modal steals focus mid-typing</td><td class="pass">PASS</td><td>No modal. The one macOS dialog is the operating system's and is answered at the install, at the screen.</td></tr>
+  <tr><td>Same visual style for errors, warnings, promos</td><td class="pass">PASS</td><td>Only states that need the operator are sent; candidate cards waiting are information, named so, and not a fault.</td></tr>
+  <tr><td>Joke-heavy 500 during an outage</td><td class="pass">PASS</td><td>Plain, calm sentences with minutes and counts.</td></tr>
+</table></div>
+
+<h2>Open questions &amp; parked items</h2>
+<ul>
+  <li>The automation, its schedule, its channel and its words are the operator's and live in OpenClaw; nothing in this repository sends a notice. The runbook (<code>docs/environments.md</code>) says what it must ask and say, and the operator's run records that the notice for a provoked <code>permission_lost</code> arrived once.</li>
+  <li>Whether the real interpreter behind <code>.venv/bin/glovebox</code> gets and keeps the Contacts and Automation grants under launchd is the operator's check on the installed agent; the GLB-4.04 probe proved only a <code>/bin/sh</code> parent.</li>
+  <li>The 5-minute limit is held by the supervising process, so a hung call into the macOS framework is ended too. A run killed after its labels committed says <code>blocked</code> although it applied them (the counts beside it are the ones it committed);<code>glovebox label list --origins</code> shows what was applied, and the next run is <code>ok</code>.</li>
+</ul>
+
+<footer>Generated with <a href="https://github.com/jpoindexter/ux-flow-skills">ux-flow-skills</a> · patterns proven by shipped products, audited against each skill's anti-pattern list.</footer>
+
+</body>
+</html>

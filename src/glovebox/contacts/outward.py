@@ -40,6 +40,7 @@ from glovebox.contacts.candidates import (
     Holder,
     Offer,
     Verdict,
+    all_covered,
     card_identities_of,
     holder_of,
     offers,
@@ -127,6 +128,7 @@ class OutwardCounts:
     not_writable: int = 0
     competing: int = 0  # numbers that links of two cards ask for, added to neither
     hint_unread: int = 0  # candidate cards made whose hint the book did not show afterwards
+    unsettled: int = 0  # records `intended` that a card holds which is not marked or not pinned
     left: int = 0  # cards the application would not change (its permission, a timeout)
     stopped: str | None = None
     sources_failed: int = 0
@@ -382,6 +384,8 @@ class Outward:
                 counts.confirmed += verdict is Verdict.LABELED
             elif verdict is Verdict.SETTLED:
                 steps[entry.digest] = Step(entry.digest, CANDIDATE, INTENDED, WAITING)
+            elif entry.state == INTENDED and not all_covered(held):
+                counts.unsettled += 1  # a card holds it that no mark says the sync made
             elif verdict is Verdict.NO_LABEL:
                 counts.no_valid_label += 1
             elif verdict is Verdict.RETRY:
@@ -839,7 +843,7 @@ class _Tally:
         self.confirmed = self.declined = self.no_valid_label = self.added = 0
         self.candidate_cards = self.groups = self.left = 0
         self.clashes = self.not_writable = self.competing = self.sources_failed = 0
-        self.hint_unread = 0
+        self.hint_unread = self.unsettled = 0
         self.stopped: str | None = None
 
     def freeze(self, waiting: int) -> OutwardCounts:
@@ -856,6 +860,7 @@ class _Tally:
             not_writable=self.not_writable,
             competing=self.competing,
             hint_unread=self.hint_unread,
+            unsettled=self.unsettled,
             stopped=self.stopped,
             sources_failed=self.sources_failed,
         )
