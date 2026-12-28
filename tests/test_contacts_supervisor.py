@@ -187,8 +187,12 @@ def test_a_termination_between_the_worker_and_its_registration_still_stops_the_w
     monkeypatch: pytest.MonkeyPatch, number: signal.Signals
 ) -> None:
     """The window the signal handler used to miss: the worker exists, the supervisor does not yet
-    know it. The signal is delivered there, from the fake `Popen`, as launchd's would be; nothing
-    is run for real but a sleeping child."""
+    know it. The signal is delivered there, from a wrapper of `Popen`, as launchd's would be.
+
+    The child is real, and could not be a fake: what the supervisor must end is a process group
+    that the operating system holds (`start_new_session`, `killpg`), and only a live process shows
+    that the group is gone before the supervisor exits. It runs a bounded `sleep` (30 seconds, and
+    the test kills it in any case): no Contacts, no launchd, no sync."""
     real = subprocess.Popen
     created: list[subprocess.Popen[bytes]] = []
     stopped_before_exit = False
@@ -204,7 +208,7 @@ def test_a_termination_between_the_worker_and_its_registration_still_stops_the_w
         # Only for the call under test: `gone` below starts `ps` through the same `Popen`.
         with monkeypatch.context() as patch, pytest.raises(SystemExit) as raised:
             patch.setattr("glovebox.contacts.supervisor.subprocess.Popen", popen_then_signal)
-            supervise([sys.executable, "-c", "import time; time.sleep(600)"], limit=600)
+            supervise([sys.executable, "-c", "import time; time.sleep(30)"], limit=60)
         stopped_before_exit = created[0].poll() is not None
     finally:
         for worker in created:
