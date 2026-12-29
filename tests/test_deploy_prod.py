@@ -901,7 +901,7 @@ def test_an_untracked_file_in_the_checkout_is_refused(world: DeployWorld) -> Non
 
 
 def test_a_first_run_that_is_not_seen_is_said_so(world: DeployWorld) -> None:
-    world.flag("no_sync_run")
+    world.flag("sync_run", "none")
 
     run = world.run()
 
@@ -1230,3 +1230,117 @@ def test_the_documented_first_use_works_without_the_deploy_directory(world: Depl
 
     assert run.code == 0, run.out
     assert world.head() == world.shas["with-script"]
+
+
+# --- the unfinished mark: what a stale one must not do --------------------------------------------
+
+
+def test_a_stopped_attempt_is_not_hidden_by_a_run_that_finds_the_target_already_there(
+    world: DeployWorld,
+) -> None:
+    """The services were stopped and the backup did not check: the old release is checked out, the
+    gate is down, and 'deploy HEAD' must not answer 'already deployed'."""
+    world.flag("backup_drops_row")
+    assert world.run().code == 1
+    world.unflag("backup_drops_row")
+
+    run = world.run(world.shas["old"])
+
+    assert run.code == 1
+    assert "already deployed" not in run.out
+    assert "an earlier attempt stopped the services and did not finish" in run.out
+    assert world.unfinished.exists()
+
+
+def test_a_stop_that_was_not_confirmed_leaves_a_mark_that_the_next_run_starts_over_from(
+    world: DeployWorld,
+) -> None:
+    world.flag("stuck_gate")
+    assert world.run().code == 1
+    assert world.unfinished.read_text().startswith("phase=stopped\n")
+    world.unflag("stuck_gate")
+
+    run = world.run()
+
+    assert run.code == 0, run.out
+    assert "starting again" in run.out
+
+
+def test_a_sync_agent_loaded_by_hand_after_a_stopped_attempt_is_still_loaded_again(
+    world: DeployWorld,
+) -> None:
+    world.flag("backup_drops_row")
+    assert world.run().code == 1
+    world.unflag("backup_drops_row")
+    (world.state / "loaded" / SYNC).touch()  # the operator loaded it again meanwhile
+
+    run = world.run()
+
+    assert run.code == 0, run.out
+    assert f"started sync at {world.short('new')}" in run.calls
+
+
+# --- a resumed deployment ------------------------------------------------------------------------
+
+
+def test_resume_loads_the_sync_agent_again_that_the_stopped_deployment_had_stopped(
+    world: DeployWorld,
+) -> None:
+    failed_install(world)
+    assert not (world.state / "loaded" / SYNC).exists()
+
+    run = world.run("--resume")
+
+    assert run.code == 0, run.out
+    assert f"started sync at {world.short('new')}" in run.calls
+    assert "first run: finished, state ok" in run.out
+
+
+def test_resume_compares_the_start_with_the_file_as_it_is_not_with_the_backup(
+    world: DeployWorld,
+) -> None:
+    """Between the stop and the resume the file was written to (a label, say): that is not the
+    release's doing and no reason for a rollback that would restore the older backup."""
+    failed_install(world)
+    connection = sqlite3.connect(world.db)
+    connection.execute("insert into contact_labels values ('id-9', 'Zed')")
+    connection.commit()
+    connection.close()
+
+    run = world.run("--resume")
+
+    assert run.code == 0, run.out
+    assert "(resumed: the live file is not compared with it)" in run.out
+    assert "counts labels/accounts/tokens equal to before: yes" in run.out
+    assert counts(world)[0] == 4
+
+
+def test_a_rollback_after_a_resume_restores_the_backup_the_first_run_took(
+    world: DeployWorld,
+) -> None:
+    world.publish("broken", {}, broken=True, migrate=True, ci=GOOD)
+    world.flag("gate_never_listens")
+    assert world.run(answers="y\nn\n").code == 1  # migrated, and the gate did not start
+    world.unflag("gate_never_listens")
+
+    run = world.run("--resume", answers="y\ny\n")  # the check fails, and the rollback is wanted
+
+    assert run.code == 1
+    assert "the database was migrated: restoring the backup" in run.out
+    assert (world.db.parent / "gate.db.migrated").exists()
+    assert "release_table" not in world.tables()
+    assert world.head() == world.shas["old"]
+    assert not world.unfinished.exists()
+
+
+def test_a_migrated_file_of_an_earlier_rollback_is_not_overwritten(world: DeployWorld) -> None:
+    world.publish("broken", {}, broken=True, migrate=True, ci=GOOD)
+    kept = world.db.parent / "gate.db.migrated"
+    kept.write_text("an earlier rollback's file")
+
+    run = world.run(answers="y\ny\n")
+
+    assert run.code == 1
+    assert "of an earlier rollback is still there" in run.out
+    assert kept.read_text() == "an earlier rollback's file"
+    assert "release_table" in world.tables()  # nothing was restored

@@ -134,7 +134,7 @@ def launchctl(args: list[str]) -> int:
             migrate()
             if flag("gate_never_listens") is None:
                 (STATE / "listening").touch()
-        elif flag("no_sync_run") is None:
+        else:
             first_run()
         return 0
     return refuse("launchctl", args)
@@ -142,9 +142,12 @@ def launchctl(args: list[str]) -> int:
 
 def first_run() -> None:
     """The log of a scheduled run: it says when it began, first (the marker), and `state:` last.
-    `sync_run` is `unfinished` (the marker, and the run goes on for ever), `no_outcome` (the
-    marker and a fixed line of a run the limit ended, never a state) or, by default, whole."""
+    `sync_run` is `none` (no run begins), `unfinished` (the marker, and the run goes on for ever),
+    `no_outcome` (the marker and a fixed line of a run the limit ended, never a state) or, by
+    default, whole."""
     mode = flag("sync_run") or "whole"
+    if mode == "none":
+        return
     log_file = HOME / "Library" / "Logs" / "glovebox" / "contacts-sync.log"
     log_file.parent.mkdir(parents=True, exist_ok=True)
     with log_file.open("a", encoding="utf-8") as handle:

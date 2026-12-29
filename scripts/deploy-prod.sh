@@ -5,7 +5,7 @@
 # deployment notes ("The Contacts sync: the LaunchAgent"). Run it in the tmux session `glb` started
 # from Terminal.app.
 #
-#   bash scripts/deploy-prod.sh [--url URL] [--skip-ci] [COMMIT]
+#   bash scripts/deploy-prod.sh [--url URL] [--skip-ci] [--resume] [COMMIT]
 #
 #   COMMIT      what to deploy; default origin/main
 #   --url URL   the production MCP URL for `env.py check`; else GLOVEBOX_PROD_URL. It is never kept
@@ -18,7 +18,8 @@
 # Exit status: 0 done; 1 stopped or rolled back; 3 deployed, but the sync agent's first run is not
 # known to have finished.
 #
-# It shows counts, yes/no and fixed words only, never a token, a label, a name or a secret, and
+# It shows counts, yes/no and fixed words only, never a token, a name or a secret (the label of its
+# own temporary token, deploy-check-..., is named only when that token could not be revoked), and
 # writes commits and outcomes only to ~/glovebox-deploy/deploy.log. macOS bash 3.2 compatible.
 
 R=$HOME/glovebox
@@ -148,7 +149,7 @@ case "$URL" in
   http://?* | https://?*) ;;
   *) echo "the production URL is missing: --url URL or GLOVEBOX_PROD_URL" >&2; usage 2 ;;
 esac
-case "$HOME" in *[\&\|\<]*) die "the home directory has a character that sed does not escape for XML" ;; esac
+case "$HOME" in *[\&\|\<\\]*) die "the home directory has a character that sed does not escape for XML" ;; esac
 [ -r "$ENVFILE" ] || die "no $ENVFILE"
 set -a; . "$ENVFILE" || die "$ENVFILE could not be read"; set +a
 [ -n "${GLOVEBOX_DB:-}" ] || die "GLOVEBOX_DB is not set by gate.env (the gate would write into the checkout)"
@@ -173,7 +174,7 @@ if [ -f "$MARK" ]; then
   case "$(markval phase)" in
     stopped)
       echo "an earlier attempt stopped the services and went no further; the old release is still checked out: starting again"
-      SYNC_WAS_LOADED=$(markval sync_was_loaded)
+      [ $SYNC_WAS_LOADED = 1 ] || SYNC_WAS_LOADED=$(markval sync_was_loaded)  # loaded by hand since: still loaded
       ;;
     building)
       [ $RESUME = 1 ] || die "an earlier deployment of $(markval new | cut -c1-7) (from $(markval old | cut -c1-7)) did not finish: the gate may be stopped and the virtualenv incomplete; backup $(basename "$(markval backup)"). Run again with --resume to go on from the backup, or roll back by hand (Rolling back in docs/environments.md) and delete $MARK"
@@ -186,7 +187,7 @@ elif [ $RESUME = 1 ]; then
 fi
 if [ $RESUMING = 1 ]; then
   OLD=$(markval old); NEW=$(markval new); BACKUP=$(markval backup)
-  SYNC_WAS_LOADED=$(markval sync_was_loaded)
+  [ $SYNC_WAS_LOADED = 1 ] || SYNC_WAS_LOADED=$(markval sync_was_loaded)
   RENDERED_GATE=$(markval rendered_gate); RENDERED_SYNC=$(markval rendered_sync)
   [ -z "$TARGET" ] || [ "$(git -C "$R" rev-parse --verify -q "$TARGET^{commit}")" = "$NEW" ] \
     || die "the unfinished deployment is of $(short "$NEW"): resume it without another target"
@@ -197,7 +198,10 @@ else
 fi
 echo "deployed: $(git -C "$R" log --oneline -1 "$OLD" | cut -c1-70)"
 echo "target:   $(git -C "$R" log --oneline -1 "$NEW" | cut -c1-70)"
-[ "$OLD" != "$NEW" ] || { echo "already deployed - nothing to do"; exit 0; }
+if [ "$OLD" = "$NEW" ]; then
+  [ ! -f "$MARK" ] || die "the target is checked out, but an earlier attempt stopped the services and did not finish: the gate may be stopped (start it by hand, launchctl bootstrap $D $LA/$GATE.plist, and the sync agent if it was loaded), then delete $MARK"
+  echo "already deployed - nothing to do"; exit 0
+fi
 git -C "$R" merge-base --is-ancestor "$OLD" "$NEW" || echo "NOTE: the target is not a descendant of the deployed commit"
 echo "commits: $(git -C "$R" rev-list --count "$OLD..$NEW")"
 git -C "$R" log --oneline --no-merges "$OLD..$NEW" | cut -c1-90 | head -20
@@ -258,10 +262,9 @@ echo "gate stopped: yes; sync agent stopped: $([ $SYNC_INSTALLED = 1 ] && echo y
 
 step "4 backup (old release still checked out)"
 if [ $RESUMING = 1 ]; then
-  # the backup of the deployment that stopped: the live file may be migrated since, so its counts and
-  # schema are the backup's, which is what the old release had
+  # the backup of the deployment that stopped: the live file may be migrated, or written to, since,
+  # so the schema to go back to is the backup's, which is what the old release had
   [ -f "$BACKUP" ] || die "the backup of the unfinished deployment, $(basename "$BACKUP"), is gone"
-  CL=$(counts "$BACKUP")
   S0=$(schema "$BACKUP")
 else
   install -d -m 700 "$BACKUPS" || die "no backup directory"
@@ -272,17 +275,23 @@ else
   sqlite3 "$GLOVEBOX_DB" ".timeout 10000" ".backup '$BACKUP'" || die "backup failed"
   chmod 600 "$BACKUP" || die "backup failed"
   echo "$OLD" > "$BACKUP.commit"
-  CL=$(counts "$GLOVEBOX_DB")
   S0=$(schema "$GLOVEBOX_DB")
 fi
+# what the live file holds with the services stopped: the release's start is compared with it
+CSTART=$(counts "$GLOVEBOX_DB")
 IC=$(sqlite3 "$BACKUP" "pragma integrity_check")
 CB=$(counts "$BACKUP")
 MODE_OK=NO; [ "$(mode_of "$BACKUP")" = "-rw-------" ] && MODE_OK=yes
-echo "backup: mode 600: $MODE_OK, integrity $IC, counts labels/accounts/tokens $CB, equal to the live ones: $([ "$CB" = "$CL" ] && echo yes || echo NO)"
+if [ $RESUMING = 1 ]; then
+  echo "backup: mode 600: $MODE_OK, integrity $IC, counts labels/accounts/tokens $CB (resumed: the live file is not compared with it)"
+else
+  echo "backup: mode 600: $MODE_OK, integrity $IC, counts labels/accounts/tokens $CB, equal to the live ones: $([ "$CB" = "$CSTART" ] && echo yes || echo NO)"
+fi
 [ $MODE_OK = yes ] || die "backup mode is not 600"
 [ "$IC" = ok ] || die "backup integrity check failed"
-[ -n "$CB" ] && [ "$CB" = "$CL" ] || die "backup counts differ from the live database"
-[ -n "$S0" ] || die "the live database's schema could not be read"
+[ -n "$CB" ] || die "the backup's counts could not be read"
+[ $RESUMING = 1 ] || [ "$CB" = "$CSTART" ] || die "backup counts differ from the live database"
+[ -n "$S0" ] || die "the schema to go back to could not be read"
 [ "$(cat "$BACKUP.commit")" = "$OLD" ] || die "backup commit file does not hold the deployed commit"
 note "backup $(basename "$BACKUP")"
 mark building
@@ -320,7 +329,7 @@ render() { # only the templates that changed, and only for what is installed; th
     f=$LA/$SYNC.plist
     if [ $RENDERED_SYNC = 1 ]; then cfg=$(/usr/bin/python3 -c "$PLIST_ARG" "$f.before-deploy"); else cfg=$(/usr/bin/python3 -c "$PLIST_ARG" "$f"); fi
     [ -n "$cfg" ] || return 1
-    case "$cfg" in *[\&\|\<]*) return 1 ;; esac
+    case "$cfg" in *[\&\|\<\\]*) return 1 ;; esac
     if [ $RENDERED_SYNC = 0 ]; then
       cp -p "$f" "$f.before-deploy" || return 1
       RENDERED_SYNC=1; mark building
@@ -375,6 +384,7 @@ rollback() { # the order of "Rolling back" in docs/environments.md
     echo "the database was migrated: restoring the backup (the migrated file is kept beside it)"
     [ "$(sqlite3 "$BACKUP" "pragma integrity_check")" = ok ] && [ "$(counts "$BACKUP")" = "$CB" ] \
       || die "the backup no longer verifies; nothing was restored"
+    [ ! -e "$GLOVEBOX_DB.migrated" ] || die "$(basename "$GLOVEBOX_DB").migrated of an earlier rollback is still there (it holds secrets) and is not overwritten: nothing was restored; move or delete it, then restore by hand (Rolling back, step 3 in docs/environments.md)"
     mv "$GLOVEBOX_DB" "$GLOVEBOX_DB.migrated" || die "the migrated file could not be put aside"
     if [ -e "$GLOVEBOX_DB-journal" ]; then
       mv "$GLOVEBOX_DB-journal" "$GLOVEBOX_DB.migrated-journal" || die "the journal could not be put aside"
@@ -432,8 +442,8 @@ start_gate || failed "the gate did not start"
 S1=$(schema "$GLOVEBOX_DB")
 echo "database migrated by this release: $([ "$S1" != "$S0" ] && echo yes || echo no)"
 CN=$(counts "$GLOVEBOX_DB")
-echo "counts labels/accounts/tokens equal to before: $([ "$CN" = "$CB" ] && echo yes || echo NO)"
-if [ "$CN" != "$CB" ]; then
+echo "counts labels/accounts/tokens equal to before: $([ "$CN" = "$CSTART" ] && echo yes || echo NO)"
+if [ "$CN" != "$CSTART" ]; then
   # the rollback restores the backup only after a schema change; counts that differ with the same
   # schema are not that, so nothing is replaced: the operator looks at the live file first
   [ "$S1" != "$S0" ] || die "the counts are not what they were before the release, and the schema is the same, so nothing is restored: the gate runs the new release on the live database; look at it (backup $(basename "$BACKUP") is untouched)"
@@ -468,7 +478,11 @@ if [ $SYNC_INSTALLED = 1 ] && [ $SYNC_WAS_LOADED = 1 ]; then
     SYNC_OUTCOME="finished, state $RUN_STATE"
   fi
   echo "first run: $SYNC_OUTCOME"
-  SYNC_CFG=$(/usr/bin/python3 -c "$PLIST_ARG" "$LA/$SYNC.plist") && gb contacts status --config "$SYNC_CFG" | head -1
+  if SYNC_CFG=$(/usr/bin/python3 -c "$PLIST_ARG" "$LA/$SYNC.plist"); then
+    gb contacts status --config "$SYNC_CFG" | head -1
+  else
+    echo "status: the sync agent's config could not be read from its plist"
+  fi
   echo "interpreter path unchanged: $([ "$(readlink -f "$R/.venv/bin/python")" = "$P0" ] && echo yes || echo NO)"
 elif [ $SYNC_INSTALLED = 1 ]; then
   echo "installed but was not loaded: left unloaded"
