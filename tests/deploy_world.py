@@ -330,4 +330,5 @@ class DeployWorld:
         assert process.stdin is not None
         process.stdin.write(answers)
         process.stdin.close()
+        process.stdin = None
         return process
