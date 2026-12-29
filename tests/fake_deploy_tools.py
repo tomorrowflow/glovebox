@@ -24,6 +24,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 STATE = Path(os.environ.get("FAKE_STATE", "/nonexistent"))
@@ -128,6 +129,12 @@ def launchctl(args: list[str]) -> int:
         if flag(f"bootstrap_fails_{short}") is not None or (STATE / "loaded" / label).exists():
             print("Bootstrap failed: 5: Input/output error", file=sys.stderr)
             return 5
+        if flag(f"bootstrap_hangs_{short}") is not None:
+            (STATE / "bootstrap_started").touch()
+            time.sleep(60)  # a signal ends it before the agent is loaded
+            return 0
+        if flag(f"bootstrap_unlisted_{short}") is not None:
+            return 0  # launchctl said yes, and `print` never lists the agent
         (STATE / "loaded" / label).touch()
         log(f"started {short} at {head()}")
         if short == "gate":

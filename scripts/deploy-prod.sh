@@ -13,7 +13,10 @@
 #   --skip-ci   deploy a commit whose GitHub check-runs are not green (the log says it was skipped)
 #   --resume    continue a deployment that stopped after its backup (a failed install, say): the
 #               file ~/glovebox-deploy/unfinished says which; without it such a run is refused, and
-#               a target that is already checked out is never taken for a deployed one
+#               a target that is already checked out is never taken for a deployed one. It also
+#               finishes a deployment or a rollback whose sync agent reload failed or was interrupted:
+#               `unfinished` stays until launchd lists the agent as loaded again, and a retry
+#               without --resume is refused
 #
 # Exit status: 0 done; 1 stopped or rolled back; 3 deployed, but the sync agent's first run is not
 # known to have finished.
@@ -110,10 +113,12 @@ mode_of() { ls -ld "$1" | cut -c1-10; }
 short() { git -C "$R" rev-parse --short "$1"; }
 gb() { "$R/.venv/bin/glovebox" "$@"; }
 # What a run that is interrupted leaves for the next one: where it stopped (`stopped`: the services,
-# nothing else; `building`: after the backup; `rollback`) and what the next needs to go on from there.
+# nothing else; `building`: after the backup; `rollback`; `reload` and `rollback-reload`: the gate
+# answers its check and only the sync agent is not confirmed loaded again) and what the next needs
+# to go on from there. `sync_was_loaded` is the original obligation, kept by every later mark.
 mark() {
-  printf 'phase=%s\nold=%s\nnew=%s\nbackup=%s\nsync_was_loaded=%s\nrendered_gate=%s\nrendered_sync=%s\n' \
-    "$1" "$OLD" "$NEW" "${BACKUP:-}" "$SYNC_WAS_LOADED" "$RENDERED_GATE" "$RENDERED_SYNC" > "$MARK.tmp" \
+  printf 'phase=%s\nold=%s\nnew=%s\nbackup=%s\nsync_was_loaded=%s\nrendered_gate=%s\nrendered_sync=%s\nsync_runs=%s\n' \
+    "$1" "$OLD" "$NEW" "${BACKUP:-}" "$SYNC_WAS_LOADED" "$RENDERED_GATE" "$RENDERED_SYNC" "${SYNC_RUNS:-}" > "$MARK.tmp" \
     && mv "$MARK.tmp" "$MARK" || die "could not write $MARK"
 }
 markval() { sed -n "s/^$1=//p" "$MARK"; }
@@ -124,6 +129,13 @@ pending_save() {
   printf '%s\n' $PENDING > "$PENDING_FILE.tmp" && mv "$PENDING_FILE.tmp" "$PENDING_FILE"
 }
 runs() { local n; n=$(grep -c "scheduled run at" "$SYNC_LOG" 2>/dev/null); echo "${n:-0}"; }
+# The sync agent is back only when launchd lists it again: a bootstrap that answered is not that.
+load_sync() {
+  if loaded $SYNC; then echo "sync agent: loaded"; return 0; fi
+  [ -f "$LA/$SYNC.plist" ] || { echo "the sync agent's plist is gone"; return 1; }
+  launchctl bootstrap "$D" "$LA/$SYNC.plist" || return 1
+  loaded $SYNC || { echo "launchctl accepted the sync agent, but it is not listed as loaded"; return 1; }
+}
 
 die() {
   echo; echo "STOP: $*"; note "STOP $*"
@@ -161,6 +173,96 @@ revoke_check_token() {
 }
 trap revoke_check_token EXIT
 trap 'revoke_check_token; exit 130' INT TERM
+
+# Step 7, and the end of a deployment whose gate answers its check. A sync agent that was loaded
+# when the deployment began keeps `unfinished` (phase `reload`) until it is listed as loaded again:
+# a failed or interrupted reload is neither a finished deployment nor something a retry reports as one.
+finish_deploy() {
+  local i
+  step "7 the sync agent"
+  SYNC_SETTLED=1
+  if [ "$SYNC_WAS_LOADED" = 1 ]; then
+    N0=$SYNC_RUNS
+    load_sync || die "the sync agent is not confirmed loaded again (the gate is fine): the deployment stays unfinished; run again with --resume, or bootstrap it by hand (launchctl bootstrap $D $LA/$SYNC.plist) and then run with --resume"
+    SERVICES_DOWN=0
+    rm -f "$MARK"
+    echo "loaded; waiting for its first run (up to 3 min)"
+    for i in $(seq 1 36); do sleep 5; [ "$(runs)" -gt "$N0" ] && ! running $SYNC && break; done
+    # The run says when it began, first, and its state last: a start with no state is not an outcome.
+    BLOCK=$(awk -v n=$((N0 + 1)) '/scheduled run at/ {c++} c == n' "$SYNC_LOG" 2>/dev/null)
+    RUN_STATE=$(printf '%s\n' "$BLOCK" | sed -n 's/^state: //p' | tail -n 1)
+    printf '%s\n' "$BLOCK" | grep -E "scheduled run at|state:|stopped|left as they are|could not be read|denied|longer than"
+    if [ "$(runs)" -le "$N0" ]; then
+      SYNC_OUTCOME="NOT SEEN: no scheduled run began (look at the log of the agent)"; SYNC_SETTLED=0
+    elif running $SYNC; then
+      SYNC_OUTCOME="UNFINISHED: the run began and is still running"; SYNC_SETTLED=0
+    elif [ -z "$RUN_STATE" ]; then
+      SYNC_OUTCOME="UNKNOWN: the run began and ended without a state (look at the log of the agent)"; SYNC_SETTLED=0
+    else
+      SYNC_OUTCOME="finished, state $RUN_STATE"
+    fi
+    echo "first run: $SYNC_OUTCOME"
+    if SYNC_CFG=$(/usr/bin/python3 -c "$PLIST_ARG" "$LA/$SYNC.plist"); then
+      gb contacts status --config "$SYNC_CFG" | head -1
+    else
+      echo "status: the sync agent's config could not be read from its plist"
+    fi
+    echo "interpreter path unchanged: $([ "$(readlink -f "$R/.venv/bin/python")" = "$P0" ] && echo yes || echo NO)"
+  elif [ $SYNC_INSTALLED = 1 ]; then
+    echo "installed but was not loaded: left unloaded"
+  else
+    echo "not installed"
+  fi
+
+  if [ $SYNC_SETTLED = 1 ]; then
+    note "deploy done at $(short HEAD)${SYNC_OUTCOME:+; sync first run $SYNC_OUTCOME}"
+    echo; echo "deployed $(short HEAD). Backup: $(basename "$BACKUP") (delete by hand once you no longer want to go back)."
+  else
+    note "deployed $(short HEAD); sync first run $SYNC_OUTCOME"
+    echo; echo "deployed $(short HEAD), gate checked, BUT the sync agent's first run is not known to have finished: $SYNC_OUTCOME. Backup: $(basename "$BACKUP")."
+    exit 3
+  fi
+}
+
+# The end of a rollback whose old release answers its check: it is finished only when the sync agent
+# that was loaded is listed as loaded again (phase `rollback-reload` until then). 0: finished.
+finish_rollback() {
+  if [ "$SYNC_WAS_LOADED" = 1 ]; then
+    load_sync || {
+      echo "THE SYNC AGENT IS NOT CONFIRMED LOADED: the rollback is not finished (run again with --resume, or bootstrap it by hand: launchctl bootstrap $D $LA/$SYNC.plist, and then run with --resume)"
+      note "rolled back to $(short "$OLD"), check pass; sync agent NOT confirmed loaded"
+      return 1
+    }
+    echo "sync agent loaded again"
+  fi
+  SERVICES_DOWN=0
+  note "rolled back to $(short "$OLD"), check pass"
+  rm -f "$MARK"
+}
+
+# A run with --resume after `reload` or `rollback-reload`: everything else is done, so only the
+# sync agent is brought back, and success is reported only once it is.
+resume_reload() { # $1 the phase
+  local at
+  OLD=$(markval old); NEW=$(markval new); BACKUP=$(markval backup)
+  SYNC_WAS_LOADED=$(markval sync_was_loaded)
+  SYNC_RUNS=$(markval sync_runs); [ -n "$SYNC_RUNS" ] || SYNC_RUNS=$(runs)
+  SERVICES_DOWN=1
+  [ -z "$TARGET" ] || die "the unfinished $1 takes no other target: run --resume alone"
+  [ -z "$PENDING" ] || die "a temporary check token is not confirmed revoked (labels: $PENDING): revoke it, then run --resume again"
+  at=$NEW; [ "$1" = rollback-reload ] && at=$OLD
+  [ "$(git -C "$R" rev-parse HEAD)" = "$at" ] || die "the checkout is not at $(short "$at") any more: $MARK is of an earlier run"
+  listening || die "the gate is not listening on port $PORT any more: start it, then run --resume again"
+  echo "resuming: the gate answered its check; only the sync agent is not confirmed loaded again"
+  if [ "$1" = reload ]; then
+    finish_deploy
+    exit 0
+  fi
+  finish_rollback || exit 1
+  [ ! -e "$GLOVEBOX_DB.migrated" ] || echo "delete $(basename "$GLOVEBOX_DB").migrated by hand once the old release is confirmed healthy (it holds the same secrets)"
+  echo "rolled back to $(short "$OLD"): the release is NOT deployed"
+  exit 1
+}
 
 # --- before anything is touched -----------------------------------------------------------------
 
@@ -204,7 +306,15 @@ if [ -f "$MARK" ]; then
       [ $RESUME = 1 ] || die "an earlier deployment of $(markval new | cut -c1-7) (from $(markval old | cut -c1-7)) did not finish: the gate may be stopped and the virtualenv incomplete; backup $(basename "$(markval backup)"). Run again with --resume to go on from the backup, or roll back by hand (Rolling back in docs/environments.md) and delete $MARK"
       RESUMING=1
       ;;
-    *) die "an earlier rollback did not finish: finish it by hand (Rolling back in docs/environments.md), then delete $MARK" ;;
+    reload)
+      [ $RESUME = 1 ] || die "an earlier deployment of $(markval new | cut -c1-7) (from $(markval old | cut -c1-7)) passed its check, but the sync agent that it stopped is not confirmed loaded again, so it did not finish. Run again with --resume to load it (or bootstrap it by hand, launchctl bootstrap $D $LA/$SYNC.plist, and then run with --resume)"
+      resume_reload reload
+      ;;
+    rollback-reload)
+      [ $RESUME = 1 ] || die "an earlier rollback to $(markval old | cut -c1-7) answered its check, but the sync agent that it stopped is not confirmed loaded again, so it did not finish. Run again with --resume to load it (or bootstrap it by hand, launchctl bootstrap $D $LA/$SYNC.plist, and then run with --resume)"
+      resume_reload rollback-reload
+      ;;
+    *) die "an earlier rollback did not finish: finish it by hand (Rolling back in docs/environments.md)$([ "$(markval sync_was_loaded)" = 1 ] && echo ", which includes loading the sync agent again (it was loaded when the deployment began: launchctl bootstrap $D $LA/$SYNC.plist)"), then delete $MARK" ;;
   esac
 elif [ $RESUME = 1 ]; then
   die "nothing to resume: no deployment was left unfinished"
@@ -434,12 +544,9 @@ rollback() { # the order of "Rolling back" in docs/environments.md
   fi
   if start_gate && check; then
     echo "old release answers: yes"
-    SERVICES_DOWN=0
-    if [ $SYNC_WAS_LOADED = 1 ]; then
-      if launchctl bootstrap "$D" "$LA/$SYNC.plist"; then echo "sync agent loaded again"; else echo "the sync agent did not load: bootstrap it by hand"; fi
-    fi
-    note "rolled back to $(short "$OLD"), check pass"
-    rm -f "$MARK"
+    # the mark says what is left: only the sync agent, if it was loaded when the deployment began
+    [ "$SYNC_WAS_LOADED" != 1 ] || mark rollback-reload
+    finish_rollback || true  # the exit status below is 1 either way; the mark is what says
   else
     echo "OLD RELEASE CHECK FAILED: stop here and investigate (the sync agent stays unloaded)"
     note "rolled back to $(short "$OLD"), check FAILED"
@@ -487,47 +594,13 @@ else
   failed "check failed"
 fi
 [ -z "$PENDING" ] || die "a temporary check token of this or an earlier run is not confirmed revoked (labels: $PENDING): the deployment is not reported done; revoke it, then run again"
-SERVICES_DOWN=0
-rm -f "$MARK"
-
-step "7 the sync agent"
-SYNC_SETTLED=1
-if [ $SYNC_INSTALLED = 1 ] && [ $SYNC_WAS_LOADED = 1 ]; then
-  N0=$(runs)
-  launchctl bootstrap "$D" "$LA/$SYNC.plist" || die "sync agent bootstrap failed (the gate is fine): bootstrap it by hand, launchctl bootstrap $D $LA/$SYNC.plist"
-  echo "loaded; waiting for its first run (up to 3 min)"
-  for i in $(seq 1 36); do sleep 5; [ "$(runs)" -gt "$N0" ] && ! running $SYNC && break; done
-  # The run says when it began, first, and its state last: a start with no state is not an outcome.
-  BLOCK=$(awk -v n=$((N0 + 1)) '/scheduled run at/ {c++} c == n' "$SYNC_LOG" 2>/dev/null)
-  RUN_STATE=$(printf '%s\n' "$BLOCK" | sed -n 's/^state: //p' | tail -n 1)
-  printf '%s\n' "$BLOCK" | grep -E "scheduled run at|state:|stopped|left as they are|could not be read|denied|longer than"
-  if [ "$(runs)" -le "$N0" ]; then
-    SYNC_OUTCOME="NOT SEEN: no scheduled run began (look at the log of the agent)"; SYNC_SETTLED=0
-  elif running $SYNC; then
-    SYNC_OUTCOME="UNFINISHED: the run began and is still running"; SYNC_SETTLED=0
-  elif [ -z "$RUN_STATE" ]; then
-    SYNC_OUTCOME="UNKNOWN: the run began and ended without a state (look at the log of the agent)"; SYNC_SETTLED=0
-  else
-    SYNC_OUTCOME="finished, state $RUN_STATE"
-  fi
-  echo "first run: $SYNC_OUTCOME"
-  if SYNC_CFG=$(/usr/bin/python3 -c "$PLIST_ARG" "$LA/$SYNC.plist"); then
-    gb contacts status --config "$SYNC_CFG" | head -1
-  else
-    echo "status: the sync agent's config could not be read from its plist"
-  fi
-  echo "interpreter path unchanged: $([ "$(readlink -f "$R/.venv/bin/python")" = "$P0" ] && echo yes || echo NO)"
-elif [ $SYNC_INSTALLED = 1 ]; then
-  echo "installed but was not loaded: left unloaded"
+# The gate answers. The deployment is not finished while the sync agent, if it was loaded when it
+# began, is not confirmed loaded again: its mark stays until it is (finish_deploy).
+if [ "$SYNC_WAS_LOADED" = 1 ]; then
+  SYNC_RUNS=$(runs)  # the first run is the first one after this count
+  mark reload
 else
-  echo "not installed"
+  SERVICES_DOWN=0
+  rm -f "$MARK"
 fi
-
-if [ $SYNC_SETTLED = 1 ]; then
-  note "deploy done at $(short HEAD)${SYNC_OUTCOME:+; sync first run $SYNC_OUTCOME}"
-  echo; echo "deployed $(short HEAD). Backup: $(basename "$BACKUP") (delete by hand once you no longer want to go back)."
-else
-  note "deployed $(short HEAD); sync first run $SYNC_OUTCOME"
-  echo; echo "deployed $(short HEAD), gate checked, BUT the sync agent's first run is not known to have finished: $SYNC_OUTCOME. Backup: $(basename "$BACKUP")."
-  exit 3
-fi
+finish_deploy
