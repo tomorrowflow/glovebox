@@ -1370,6 +1370,25 @@ def test_a_rollback_that_does_not_finish_is_not_resumable(world: DeployWorld) ->
     assert world.unfinished.exists()
 
 
+def test_a_rollback_that_does_not_finish_keeps_the_sync_agent_obligation_and_names_it(
+    world: DeployWorld,
+) -> None:
+    world.publish("broken", {}, broken=True, ci=GOOD)
+    world.flag("check_fails")  # the old release does not answer: the sync agent stays unloaded
+    world.run(answers="y\ny\n")
+    world.unflag("check_fails")
+    assert "sync_was_loaded=1\n" in world.unfinished.read_text()
+
+    for args in ((), ("--resume",)):
+        run = world.run(*args)
+
+        assert run.code == 1
+        assert "loading the sync agent again" in run.out
+        assert "already deployed" not in run.out and "deploy done" not in run.log
+        assert "sync_was_loaded=1\n" in world.unfinished.read_text()
+        assert not (world.state / "loaded" / SYNC).exists()
+
+
 def test_a_deployment_that_is_complete_leaves_nothing_unfinished_even_if_the_sync_is_unsettled(
     world: DeployWorld,
 ) -> None:
@@ -1619,7 +1638,7 @@ def test_a_retry_without_resume_is_refused_and_touches_no_service(
     else:
         interrupted_reload(world, kind, signal.SIGKILL)
     before = world.unfinished.read_text()
-    seen = len(world.result(0, "").calls)
+    seen = world.call_count()
 
     retry = world.run()
 
@@ -1680,7 +1699,7 @@ def test_resume_loads_the_agent_and_only_then_finishes(
 
 
 @KINDS
-def test_an_agent_that_is_loaded_by_the_time_of_the_resume_is_confirmed_not_loaded_again(
+def test_an_agent_that_is_loaded_by_the_time_of_the_resume_is_confirmed_not_bootstrapped_again(
     world: DeployWorld, kind: str
 ) -> None:
     log_file = world.home / SYNC_LOG
@@ -1690,7 +1709,7 @@ def test_an_agent_that_is_loaded_by_the_time_of_the_resume_is_confirmed_not_load
     (world.state / "loaded" / SYNC).touch()  # it loaded, and ran, before the kill landed
     with log_file.open("a") as handle:
         handle.write("contacts sync: scheduled run at 2026-12-29T10:00\nstate: held\n")
-    seen = len(world.result(0, "").calls)
+    seen = world.call_count()
 
     run = world.run("--resume")
 

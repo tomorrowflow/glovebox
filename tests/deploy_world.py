@@ -277,6 +277,10 @@ class DeployWorld:
         path = self.state / "issued_tokens"
         return path.read_text().split() if path.exists() else []
 
+    def call_count(self) -> int:
+        """How many calls were recorded so far: `run.calls[seen:]` is what a later run called."""
+        return len((self.state / "calls.log").read_text().splitlines())
+
     def backups(self) -> list[Path]:
         folder = self.home / ".local" / "share" / "glovebox" / "backups"
         return sorted(folder.glob("gate-*.db")) if folder.exists() else []

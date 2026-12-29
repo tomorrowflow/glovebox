@@ -314,7 +314,7 @@ if [ -f "$MARK" ]; then
       [ $RESUME = 1 ] || die "an earlier rollback to $(markval old | cut -c1-7) answered its check, but the sync agent that it stopped is not confirmed loaded again, so it did not finish. Run again with --resume to load it (or bootstrap it by hand, launchctl bootstrap $D $LA/$SYNC.plist, and then run with --resume)"
       resume_reload rollback-reload
       ;;
-    *) die "an earlier rollback did not finish: finish it by hand (Rolling back in docs/environments.md), then delete $MARK" ;;
+    *) die "an earlier rollback did not finish: finish it by hand (Rolling back in docs/environments.md)$([ "$(markval sync_was_loaded)" = 1 ] && echo ", which includes loading the sync agent again (it was loaded when the deployment began: launchctl bootstrap $D $LA/$SYNC.plist)"), then delete $MARK" ;;
   esac
 elif [ $RESUME = 1 ]; then
   die "nothing to resume: no deployment was left unfinished"
