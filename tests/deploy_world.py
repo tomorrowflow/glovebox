@@ -121,6 +121,7 @@ class DeployWorld:
         self._git(self.work, "remote", "add", "origin", str(self.origin))
         launchd = ROOT / "deploy" / "launchd"
         files = {
+            ".gitignore": ".venv/\n",
             "constraints.txt": "pinned==1\n",
             "pyproject.toml": "[project]\nname = 'glovebox'\n",
             f"deploy/launchd/{GATE}.plist": (launchd / f"{GATE}.plist").read_text(),
@@ -236,8 +237,10 @@ class DeployWorld:
     def head(self) -> str:
         return self._git(self.checkout, "rev-parse", "HEAD")
 
-    def plist(self, label: str) -> bytes:
-        return (self.launch_agents / f"{label}.plist").read_bytes()
+    def slept(self) -> int:
+        """The seconds the script asked to wait, in all."""
+        path = self.state / "slept"
+        return sum(int(line) for line in path.read_text().split()) if path.exists() else 0
 
     def rows(self, query: str) -> list[tuple[object, ...]]:
         connection = sqlite3.connect(self.db)

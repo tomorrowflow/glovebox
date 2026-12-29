@@ -261,6 +261,7 @@ def test_a_sync_run_that_does_not_end_stops_nothing(world: DeployWorld) -> None:
     assert "the sync run is still going after 6 minutes; nothing was stopped" in run.out
     assert not run.called("launchctl bootout")
     assert world.backups() == []
+    assert world.slept() == 72 * 5
 
 
 def test_an_uninstalled_sync_agent_is_never_asked_about_and_the_venv_has_no_extra(
@@ -358,7 +359,10 @@ def test_a_glovebox_process_that_ends_in_time_is_waited_for(world: DeployWorld) 
     assert "busy ended" in run.calls
 
 
-def test_a_glovebox_process_that_stays_means_no_backup(world: DeployWorld) -> None:
+@pytest.mark.parametrize("kind", ["venv", "worker"])
+def test_a_glovebox_process_that_stays_means_no_backup(world: DeployWorld, kind: str) -> None:
+    """The gate and the supervisor name the virtualenv; a sync worker is `python -m glovebox`."""
+    world.flag("busy_kind", kind)
     world.process_busy_for("forever")
     (world.state / "listening").unlink()
 
@@ -447,12 +451,19 @@ def test_a_failed_install_fails_the_build(world: DeployWorld) -> None:
     assert "build failed or the interpreter changed" in run.out
 
 
-def test_the_pip_noise_is_not_printed(world: DeployWorld) -> None:
+def test_pip_prints_nothing_on_success_and_only_its_error_on_failure(world: DeployWorld) -> None:
     run = world.run()
 
-    assert "notice" not in run.out
-    assert "===== 5 check out and build" in run.out
+    assert "\n===== 5 check out and build" in run.out
     assert "\n\ninterpreter unchanged" not in run.out
+
+    failing = DeployWorld(world.root / "second")
+    failing.publish("new", {}, ci=GOOD)
+    failing.flag("pip_fails_at", failing.shas["new"])
+    failed = failing.run(answers="y\nn\n")
+
+    assert "no matching distribution found" in failed.out
+    assert "notice" not in failed.out
 
 
 def plist_files(world: DeployWorld) -> dict[str, bytes]:
@@ -704,7 +715,7 @@ def test_a_failed_check_after_a_migration_restores_the_backup_and_keeps_the_migr
     run = world.run(answers="y\ny\n")
 
     assert run.code == 1
-    assert "the database was migrated: restoring the backup" in run.out
+    assert "the database was migrated or changed: restoring the backup" in run.out
     assert "restored counts equal to the backup's: yes" in run.out
     assert "old release answers: yes" in run.out
     assert world.head() == world.shas["old"]
@@ -716,6 +727,23 @@ def test_a_failed_check_after_a_migration_restores_the_backup_and_keeps_the_migr
     assert [label for label, _ in world.tokens()].count("main") == 1
     assert "delete gate.db.migrated by hand" in run.out
     assert run.calls.index(f"started gate at {world.short('old')}") > run.called("pip")[1]
+    # the order of "Rolling back": stop, old commit and venv, then the file, then start and check
+    order = [
+        "===== ROLLBACK",
+        "services stopped: yes",
+        "old commit checked out and virtualenv rebuilt: yes",
+        "restoring the backup",
+        "restored counts equal to the backup's: yes",
+        "old release answers: yes",
+    ]
+    assert [run.out.index(line) for line in order] == sorted(run.out.index(line) for line in order)
+    # no command of the new release runs once the rollback has begun
+    after_stop = run.called("launchctl bootout")[2]
+    assert not [
+        call
+        for call in run.calls[after_stop:]
+        if call.startswith(f"glovebox {world.short('broken')}")
+    ]
     assert all(
         call.startswith(f"glovebox {world.short('old')}")
         for call in run.calls[run.calls.index(f"started gate at {world.short('old')}") :]
@@ -809,3 +837,92 @@ def test_counts_that_differ_after_the_start_are_a_failed_check(world: DeployWorl
     assert run.code == 1
     assert "counts labels/accounts/tokens equal to before: NO" in run.out
     assert "the counts are not what they were before the release" in run.out
+
+
+def test_a_rollback_after_a_counts_failure_restores_the_backup_though_the_schema_is_the_same(
+    world: DeployWorld,
+) -> None:
+    world.publish("deleting", {"migrate.sql": "delete from contact_labels;\n"}, ci=GOOD)
+
+    run = world.run(answers="y\ny\n")
+
+    assert run.code == 1
+    assert "the database was migrated or changed: restoring the backup" in run.out
+    assert (world.db.parent / "gate.db.migrated").exists()
+    assert counts(world) == (3, 2, 2)
+    assert world.head() == world.shas["old"]
+
+
+def test_restored_counts_that_are_not_the_backups_stop_before_the_gate_is_started(
+    world: DeployWorld,
+) -> None:
+    world.publish("broken", {}, broken=True, migrate=True, ci=GOOD)
+    world.flag("restore_counts_lie")
+
+    run = world.run(answers="y\ny\n")
+
+    assert run.code == 1
+    assert "the restored counts are not the backup's: the gate is not started" in run.out
+    assert f"started gate at {world.short('old')}" not in run.calls
+
+
+def test_an_untracked_file_in_the_checkout_is_refused(world: DeployWorld) -> None:
+    (world.checkout / "stray.txt").write_text("not the repository's\n")
+
+    refused(world, world.run(), "the checkout has local changes or files of its own")
+
+
+# --- the sync agent after the check ---------------------------------------------------------------
+
+
+def test_a_first_run_that_is_not_seen_is_said_so(world: DeployWorld) -> None:
+    world.flag("no_sync_run")
+
+    run = world.run()
+
+    assert run.code == 0, run.out
+    assert "first run seen: NO" in run.out
+    assert "scheduled run at" not in run.out.split("===== 7")[1]
+
+
+def test_the_state_of_the_first_run_is_shown_whatever_it_is(world: DeployWorld) -> None:
+    world.flag("sync_state", "held")
+
+    run = world.run()
+
+    assert run.code == 0, run.out
+    assert "first run seen: yes" in run.out
+    assert run.out.split("===== 7")[1].count("state: held") == 2  # the log's and `contacts status`
+
+
+def test_a_sync_agent_that_does_not_load_after_a_good_check_leaves_the_gate_alone(
+    world: DeployWorld,
+) -> None:
+    world.flag("bootstrap_fails_sync")
+
+    run = world.run()
+
+    assert run.code == 1
+    assert "sync agent bootstrap failed (the gate is fine)" in run.out
+    assert "check: pass" in run.out
+    assert world.head() == world.shas["new"]
+
+
+def test_a_gate_that_never_listens_is_a_failed_start(world: DeployWorld) -> None:
+    world.flag("gate_never_listens")
+
+    run = world.run(answers="y\nn\n")
+
+    assert run.code == 1
+    assert "nothing listens on port 8765 after 60 seconds" in run.out
+    assert "the gate did not start" in run.out
+    assert world.slept() >= 60
+
+
+def test_a_token_that_cannot_be_looked_up_is_not_taken_for_revoked(world: DeployWorld) -> None:
+    world.flag("token_list_fails")
+
+    run = world.run(answers="y\nn\n")
+
+    assert "CHECK TOKEN NOT REVOKED" in run.out
+    assert "check token revoked: yes" not in run.out

@@ -149,7 +149,7 @@ def first_run() -> None:
 
 
 def lsof(args: list[str]) -> int:
-    if len(args) == 3 and args[0] == "-nP" and args[2] == "-sTCP:LISTEN":
+    if args == ["-nP", "-iTCP:8765", "-sTCP:LISTEN"]:
         if (STATE / "listening").exists():
             print("glovebox 123 frogger TCP 127.0.0.1:8765 (LISTEN)")
             return 0
@@ -158,13 +158,24 @@ def lsof(args: list[str]) -> int:
 
 
 def pgrep(args: list[str]) -> int:
-    if len(args) == 2 and args[0] == "-f":
-        return 0 if (STATE / "busy").exists() else 1
+    """A process of the checkout is `busy`: of the venv (the gate, the supervisor) or a worker."""
+    if (
+        len(args) == 2
+        and args[0] == "-f"
+        and (".venv/bin/" in args[1] or "-m glovebox " in args[1])
+    ):
+        kind = flag("busy_kind") or "venv"
+        asked = "venv" if ".venv/bin/" in args[1] else "worker"
+        return 0 if (STATE / "busy").exists() and kind == asked else 1
     return refuse("pgrep", args)
 
 
-def sleep(_args: list[str]) -> int:
-    """No waiting: a second passes for what runs in the fake world, by counting down."""
+def sleep(args: list[str]) -> int:
+    """No waiting: the seconds are added up, and a second passes for what runs in the fake world."""
+    if len(args) != 1 or not args[0].isdigit():
+        return refuse("sleep", args)
+    with (STATE / "slept").open("a", encoding="utf-8") as handle:
+        handle.write(args[0] + "\n")
     for path in [*(STATE / "running").glob("*"), STATE / "busy"]:
         if not path.exists() or path.read_text(encoding="utf-8").strip() == "forever":
             continue
@@ -189,6 +200,8 @@ def plutil(args: list[str]) -> int:
 
 def curl(args: list[str]) -> int:
     url = args[-1]
+    if args[:2] != ["-fsS", "--max-time"] or "Accept: application/vnd.github+json" not in args:
+        return refuse("curl", args)
     match = re.fullmatch(r".*/commits/([0-9a-f]{40})/check-runs\?per_page=100", url)
     if match is None:
         return refuse("curl", args)
@@ -232,6 +245,10 @@ def sqlite3_cli(args: list[str]) -> int:
             limit = flag("bad_integrity_from")
             bad = limit is not None and count >= int(limit)
             print("*** in database main ***" if bad else "ok")
+        elif command.startswith("select (select count") and (
+            flag("restore_counts_lie") is not None and Path(args[0] + ".migrated").exists()
+        ):
+            print("9 9 9")  # a restore that did not give the backup's rows back
         else:
             for row in connection.execute(command):
                 print("|".join(str(value) for value in row))
@@ -263,9 +280,9 @@ def pip(args: list[str]) -> int:
     if flag("pip_fails_at") is not None and git("rev-parse", "HEAD").startswith(
         flag("pip_fails_at") or "-"
     ):
+        print("\n[notice] A new release of pip is available\n")
         print("ERROR: no matching distribution found")
         return 1
-    print("\n[notice] A new release of pip is available\n[notice] To update: pip install -U pip\n")
     return 0
 
 
@@ -289,6 +306,8 @@ def glovebox(args: list[str]) -> int:
         print(value)
         print("glovebox: the line above is the token.", file=sys.stderr)
     elif args[:2] == ["token", "list"]:
+        if flag("token_list_fails") is not None:
+            return 1
         for ident, label, revoked in connection.execute("select id, label, revoked from tokens"):
             state = f"revoked {revoked}" if revoked else "active"
             print(f"{ident}\t{state}\tnow\tall\tlist_accounts\t{label}")

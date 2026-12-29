@@ -1,15 +1,16 @@
 #!/bin/bash
 # Glovebox production deploy on the Mac mini (GLB-4.08), as `frogger`, in the GUI session.
-# It does what docs/environments.md says: "Production runbook" steps 2 to 9, "Deploying a release
-# that migrates the database" and, where the Contacts sync agent is installed, its deployment notes
-# ("The Contacts sync: the LaunchAgent"). Run it in the tmux session `glb` started from Terminal.app.
+# It does what docs/environments.md says: "Production runbook" steps 2, 3, 4, 8 and 9, "Deploying a
+# release that migrates the database" and, where the Contacts sync agent is installed, its
+# deployment notes ("The Contacts sync: the LaunchAgent"). Run it in the tmux session `glb` started
+# from Terminal.app.
 #
 #   bash scripts/deploy-prod.sh [--url URL] [--skip-ci] [COMMIT]
 #
 #   COMMIT      what to deploy; default origin/main
 #   --url URL   the production MCP URL for `env.py check`; else GLOVEBOX_PROD_URL. It is never kept
 #               in the repository.
-#   --skip-ci   deploy a commit whose GitHub check-runs are not green (say why in the log by hand)
+#   --skip-ci   deploy a commit whose GitHub check-runs are not green (the log says it was skipped)
 #
 # It shows counts, yes/no and fixed words only, never a token, a label, a name or a secret, and
 # writes commits and outcomes only to ~/glovebox-deploy/deploy.log. macOS bash 3.2 compatible.
@@ -55,6 +56,7 @@ SERVICES_DOWN=0
 CHECK_LABEL=
 RENDERED_GATE=0
 RENDERED_SYNC=0
+DATA_CHANGED=0
 
 usage() {
   echo "usage: bash scripts/deploy-prod.sh [--url URL] [--skip-ci] [COMMIT]   (URL: or GLOVEBOX_PROD_URL)" >&2
@@ -87,7 +89,7 @@ busy() { pgrep -f "$R/.venv/bin/" >/dev/null || pgrep -f "[Pp]ython.* -m glovebo
 counts() {
   sqlite3 "$1" "select (select count(*) from contact_labels)||' '||(select count(*) from accounts)||' '||(select count(*) from tokens)"
 }
-schema() { sqlite3 "$1" ".schema" | shasum | cut -c1-12; }
+schema() { local text; text=$(sqlite3 "$1" ".schema") || return 1; printf %s "$text" | shasum | cut -c1-12; }
 mode_of() { ls -ld "$1" | cut -c1-10; }
 short() { git -C "$R" rev-parse --short "$1"; }
 gb() { "$R/.venv/bin/glovebox" "$@"; }
@@ -104,14 +106,15 @@ die() {
 
 # A check token that is issued is revoked on every way out of the script.
 revoke_check_token() {
-  local id
+  local id listing unrevoked="CHECK TOKEN NOT REVOKED: find it with 'glovebox token list' (label deploy-check-...) and revoke it"
   [ -n "$CHECK_LABEL" ] || return 0
-  id=$(gb token list 2>/dev/null | awk -F'\t' -v l="$CHECK_LABEL" '$6==l && $2=="active"{print $1}')
+  listing=$(gb token list 2>/dev/null) || { echo "$unrevoked"; return 1; }
+  id=$(printf %s "$listing" | awk -F'\t' -v l="$CHECK_LABEL" '$6==l && $2=="active"{print $1}')
   if [ -z "$id" ]; then CHECK_LABEL=; return 0; fi
   if gb token revoke "$id" >/dev/null 2>&1; then
     CHECK_LABEL=; echo "check token revoked: yes"
   else
-    echo "CHECK TOKEN NOT REVOKED: find it with 'glovebox token list' (label deploy-check-...) and revoke it"
+    echo "$unrevoked"
     return 1
   fi
 }
@@ -139,7 +142,8 @@ SYNC_INSTALLED=0; [ -f "$LA/$SYNC.plist" ] && SYNC_INSTALLED=1
 SYNC_WAS_LOADED=0; [ $SYNC_INSTALLED = 1 ] && loaded $SYNC && SYNC_WAS_LOADED=1
 
 step "1 what is deployed, what would be"
-[ -z "$(git -C "$R" status --porcelain --untracked-files=no)" ] || die "the checkout has local changes"
+DIRTY=$(git -C "$R" status --porcelain) || die "git status failed"
+[ -z "$DIRTY" ] || die "the checkout has local changes or files of its own (git status)"
 git -C "$R" fetch -q origin || die "git fetch failed"
 OLD=$(git -C "$R" rev-parse HEAD)
 NEW=$(git -C "$R" rev-parse --verify -q "${TARGET:-origin/main}^{commit}") || die "unknown commit ${TARGET:-origin/main}"
@@ -219,6 +223,7 @@ echo "backup: mode 600: $MODE_OK, integrity $IC, counts labels/accounts/tokens $
 [ $MODE_OK = yes ] || die "backup mode is not 600"
 [ "$IC" = ok ] || die "backup integrity check failed"
 [ -n "$CB" ] && [ "$CB" = "$CL" ] || die "backup counts differ from the live database"
+[ -n "$S0" ] || die "the live database's schema could not be read"
 [ "$(cat "$BACKUP.commit")" = "$OLD" ] || die "backup commit file does not hold the deployed commit"
 note "backup $(basename "$BACKUP")"
 
@@ -294,14 +299,19 @@ rollback() { # the order of "Rolling back" in docs/environments.md
   echo "old commit checked out and virtualenv rebuilt: yes"
   if [ $RENDERED_GATE = 1 ]; then cp -p "$LA/$GATE.plist.before-deploy" "$LA/$GATE.plist" || die "the old gate plist could not be put back"; fi
   if [ $RENDERED_SYNC = 1 ]; then cp -p "$LA/$SYNC.plist.before-deploy" "$LA/$SYNC.plist" || die "the old sync plist could not be put back"; fi
-  if [ "$(schema "$GLOVEBOX_DB")" != "$S0" ]; then
-    echo "the database was migrated: restoring the backup (the migrated file is kept beside it)"
+  # the backup goes back only if the schema is not the old one's, or the counts said the data is not
+  # what it was before the release started (the check of step 6)
+  if [ "$(schema "$GLOVEBOX_DB")" != "$S0" ] || [ $DATA_CHANGED = 1 ]; then
+    echo "the database was migrated or changed: restoring the backup (the migrated file is kept beside it)"
     [ "$(sqlite3 "$BACKUP" "pragma integrity_check")" = ok ] && [ "$(counts "$BACKUP")" = "$CB" ] \
       || die "the backup no longer verifies; nothing was restored"
     mv "$GLOVEBOX_DB" "$GLOVEBOX_DB.migrated" || die "the migrated file could not be put aside"
-    [ ! -e "$GLOVEBOX_DB-journal" ] || mv "$GLOVEBOX_DB-journal" "$GLOVEBOX_DB.migrated-journal"
+    if [ -e "$GLOVEBOX_DB-journal" ]; then
+      mv "$GLOVEBOX_DB-journal" "$GLOVEBOX_DB.migrated-journal" || die "the journal could not be put aside"
+    fi
     cp "$BACKUP" "$GLOVEBOX_DB" && chmod 600 "$GLOVEBOX_DB" || die "the backup could not be put back; the migrated file is $GLOVEBOX_DB.migrated"
-    echo "restored counts equal to the backup's: $([ "$(counts "$GLOVEBOX_DB")" = "$CB" ] && echo yes || echo NO)"
+    [ "$(counts "$GLOVEBOX_DB")" = "$CB" ] || die "the restored counts are not the backup's: the gate is not started; the migrated file is $GLOVEBOX_DB.migrated"
+    echo "restored counts equal to the backup's: yes"
     echo "note: labels, tokens or handles written since the backup are not in it"
     note "database restored from $(basename "$BACKUP")"
   else
@@ -311,7 +321,7 @@ rollback() { # the order of "Rolling back" in docs/environments.md
     echo "old release answers: yes"
     SERVICES_DOWN=0
     if [ $SYNC_WAS_LOADED = 1 ]; then
-      launchctl bootstrap "$D" "$LA/$SYNC.plist" && echo "sync agent loaded again"
+      if launchctl bootstrap "$D" "$LA/$SYNC.plist"; then echo "sync agent loaded again"; else echo "the sync agent did not load: bootstrap it by hand"; fi
     fi
     note "rolled back to $(short "$OLD"), check pass"
   else
@@ -348,7 +358,7 @@ S1=$(schema "$GLOVEBOX_DB")
 echo "database migrated by this release: $([ "$S1" != "$S0" ] && echo yes || echo no)"
 CN=$(counts "$GLOVEBOX_DB")
 echo "counts labels/accounts/tokens equal to before: $([ "$CN" = "$CB" ] && echo yes || echo NO)"
-[ "$CN" = "$CB" ] || failed "the counts are not what they were before the release"
+[ "$CN" = "$CB" ] || { DATA_CHANGED=1; failed "the counts are not what they were before the release"; }
 if check; then
   echo "check: pass"; note "check pass"
 else
@@ -365,7 +375,7 @@ if [ $SYNC_INSTALLED = 1 ] && [ $SYNC_WAS_LOADED = 1 ]; then
   [ "$(runs)" -gt "$N0" ] && echo "first run seen: yes" || echo "first run seen: NO (look at the log of the agent)"
   tail -n 12 "$SYNC_LOG" 2>/dev/null | grep -E "scheduled run at|state:|stopped|left as they are|could not be read|denied|longer than"
   SYNC_CFG=$(/usr/bin/python3 -c "$PLIST_ARG" "$LA/$SYNC.plist") && gb contacts status --config "$SYNC_CFG" | head -1
-  echo "interpreter path unchanged: yes (checked in step 5)"
+  echo "interpreter path unchanged: $([ "$(readlink -f "$R/.venv/bin/python")" = "$P0" ] && echo yes || echo NO)"
 elif [ $SYNC_INSTALLED = 1 ]; then
   echo "installed but was not loaded: left unloaded"
 else
