@@ -36,7 +36,6 @@ import hashlib, json, os, sqlite3, sys, time
 from pathlib import Path
 
 BROKEN = {broken}
-HANG = {hang}
 STATE = Path(os.environ["FAKE_STATE"])
 args = sys.argv[1:]
 token = os.environ.get(args[args.index("--token-env") + 1], "")
@@ -53,7 +52,7 @@ seen = {{
 }}
 with (STATE / "env_check.log").open("a") as handle:
     handle.write(json.dumps(seen) + "\\n")
-if HANG or (STATE / "flags" / "check_hangs").exists():
+if (STATE / "flags" / "check_hangs").exists():
     (STATE / "check_started").touch()
     time.sleep(60)
 if BROKEN or (STATE / "flags" / "check_fails").exists() or not (
@@ -140,13 +139,12 @@ class DeployWorld:
         files: dict[str, str],
         *,
         broken: bool = False,
-        hang: bool = False,
         migrate: bool = False,
         ci: Sequence[tuple[str, str | None]] | None = None,
         total: int | None = None,
     ) -> str:
         """Commit `files` on `main` (with the fake `scripts/env.py`) and give it a CI answer."""
-        files = {**files, "scripts/env.py": ENV_PY.format(broken=broken, hang=hang)}
+        files = {**files, "scripts/env.py": ENV_PY.format(broken=broken)}
         files[f"note-{name}.txt"] = name + "\n"
         if migrate:
             files["migrate.sql"] = "create table if not exists release_table (id integer);\n"

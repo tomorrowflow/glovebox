@@ -20,7 +20,9 @@
 #
 # It shows counts, yes/no and fixed words only, never a token, a name or a secret (the label of its
 # own temporary token, deploy-check-..., is named only when that token could not be revoked), and
-# writes commits and outcomes only to ~/glovebox-deploy/deploy.log. macOS bash 3.2 compatible.
+# writes commits and outcomes only to ~/glovebox-deploy/deploy.log. Beside it, in the same mode 0600
+# directory, it keeps `unfinished` (where an interrupted deployment stopped) and `pending-tokens` (the
+# labels, never the values, of check tokens not yet seen revoked). macOS bash 3.2 compatible.
 
 R=$HOME/glovebox
 REPO_API=https://api.github.com/repos/tomorrowflow/glovebox
@@ -66,6 +68,7 @@ RENDERED_SYNC=0
 RESUME=0
 MARK=$LOGDIR/unfinished
 PENDING_FILE=$LOGDIR/pending-tokens
+DB_READY=0
 
 usage() {
   echo "usage: bash scripts/deploy-prod.sh [--url URL] [--skip-ci] [--resume] [COMMIT]   (URL: or GLOVEBOX_PROD_URL)" >&2
@@ -115,6 +118,7 @@ mark() {
 }
 markval() { sed -n "s/^$1=//p" "$MARK"; }
 # PENDING is kept on disk, label by label and never a token value, from before a token is issued
+# (mode 0600 by the umask above, the directory 0700)
 pending_save() {
   if [ -z "$PENDING" ]; then rm -f "$PENDING_FILE"; return 0; fi
   printf '%s\n' $PENDING > "$PENDING_FILE.tmp" && mv "$PENDING_FILE.tmp" "$PENDING_FILE"
@@ -136,6 +140,11 @@ die() {
 revoke_check_token() {
   local label id ids listing left=
   [ -n "$PENDING" ] || return 0
+  # a listing of whatever database the CLI falls back on is no confirmation of anything
+  [ "$DB_READY" = 1 ] || {
+    echo "CHECK TOKEN NOT REVOKED: the production database is not known yet, so nothing was looked at (labels: $PENDING)"
+    return 1
+  }
   listing=$(gb token list 2>/dev/null) || {
     echo "CHECK TOKEN NOT REVOKED: it is active until 'glovebox token list' and 'token revoke' (labels: $PENDING)"
     return 1
@@ -147,7 +156,7 @@ revoke_check_token() {
     done
   done
   PENDING=${left# }
-  pending_save
+  pending_save || echo "could not update $PENDING_FILE: delete it by hand if no token is left to revoke"
   [ -z "$PENDING" ] || { echo "CHECK TOKEN NOT REVOKED: revoke by hand with 'glovebox token revoke' (labels: $PENDING)"; return 1; }
 }
 trap revoke_check_token EXIT
@@ -170,6 +179,7 @@ P0=$(readlink -f "$R/.venv/bin/python")
 [ -n "$P0" ] && [ -x "$P0" ] || die "no interpreter behind $R/.venv/bin/python"
 [ -f "$LA/$GATE.plist" ] || die "the gate's plist is not installed: a first deployment is the runbook by hand"
 [ -f "$GLOVEBOX_DB" ] || die "there is no production database to back up: a first deployment is the runbook by hand"
+DB_READY=1
 SYNC_INSTALLED=0; [ -f "$LA/$SYNC.plist" ] && SYNC_INSTALLED=1
 SYNC_WAS_LOADED=0; [ $SYNC_INSTALLED = 1 ] && loaded $SYNC && SYNC_WAS_LOADED=1
 if [ -n "$PENDING" ]; then
@@ -214,6 +224,7 @@ echo "deployed: $(git -C "$R" log --oneline -1 "$OLD" | cut -c1-70)"
 echo "target:   $(git -C "$R" log --oneline -1 "$NEW" | cut -c1-70)"
 if [ "$OLD" = "$NEW" ]; then
   [ ! -f "$MARK" ] || die "the target is checked out, but an earlier attempt stopped the services and did not finish: the gate may be stopped (start it by hand, launchctl bootstrap $D $LA/$GATE.plist, and the sync agent if it was loaded), then delete $MARK"
+  [ -z "$PENDING" ] || die "nothing to deploy, but a temporary check token is not confirmed revoked (labels: $PENDING): revoke it, then run again"
   echo "already deployed - nothing to do"; exit 0
 fi
 git -C "$R" merge-base --is-ancestor "$OLD" "$NEW" || echo "NOTE: the target is not a descendant of the deployed commit"
@@ -412,7 +423,10 @@ rollback() { # the order of "Rolling back" in docs/environments.md
     echo "note: labels, tokens or handles written since the backup are not in it"
     if [ -n "$PENDING" ]; then
       echo "WARNING: a check token is still active in $(basename "$GLOVEBOX_DB").migrated (labels: $PENDING): delete that file"
-      PENDING=; pending_save  # it is in the kept file now, not in the live one
+      # the live file no longer holds it, so a listing of it can no longer confirm anything: the log
+      # keeps the labels, and the kept file is what has to go
+      note "check token not confirmed revoked, in $(basename "$GLOVEBOX_DB").migrated: $PENDING"
+      PENDING=; pending_save
     fi
     note "database restored from $(basename "$BACKUP")"
   else

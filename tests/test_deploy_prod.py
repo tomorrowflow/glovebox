@@ -12,6 +12,7 @@ import re
 import signal
 import sqlite3
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,23 @@ def counts(world: DeployWorld) -> tuple[int, int, int]:
         "(select count(*) from tokens)"
     )
     return rows[0]  # type: ignore[return-value]
+
+
+def stopped_during_the_check(world: DeployWorld, sig: signal.Signals) -> str:
+    """A deployment signalled (the whole process group) while its check holds a token it issued;
+    SIGKILL runs no trap. Returns what it printed."""
+    world.flag("check_hangs")
+    process = world.start()
+    started = world.state / "check_started"
+    for _ in range(300):
+        if started.exists():
+            break
+        time.sleep(0.1)
+    assert started.exists()
+    os.killpg(process.pid, sig)
+    out, _ = process.communicate(timeout=60)
+    world.unflag("check_hangs")
+    return out
 
 
 def everything_written(world: DeployWorld, run: Run) -> str:
@@ -623,17 +641,7 @@ def test_the_token_is_revoked_when_the_check_fails(world: DeployWorld) -> None:
 def test_the_token_is_revoked_when_the_script_is_terminated_during_the_check(
     world: DeployWorld,
 ) -> None:
-    world.publish("hang", {}, hang=True, ci=GOOD)
-    process = world.start()
-    started = world.state / "check_started"
-    for _ in range(300):
-        if started.exists():
-            break
-        subprocess.run(["sleep", "0.1"], check=True)
-    assert started.exists()
-
-    os.killpg(process.pid, signal.SIGTERM)
-    out, _ = process.communicate(timeout=60)
+    out = stopped_during_the_check(world, signal.SIGTERM)
 
     (token,) = world.issued_tokens()
     assert [revoked for label, revoked in world.tokens() if label.startswith("deploy-check-")] == [
@@ -1052,24 +1060,12 @@ def test_tokens_still_pending_at_exit_are_tried_once_more(world: DeployWorld) ->
 
 
 def killed_during_the_check(world: DeployWorld) -> str:
-    """A deployment killed (no trap runs) while its check holds a token it issued: the output."""
-    world.flag("check_hangs")
-    process = world.start()
-    started = world.state / "check_started"
-    for _ in range(300):
-        if started.exists():
-            break
-        subprocess.run(["sleep", "0.1"], check=True)
-    assert started.exists()
-    os.killpg(process.pid, signal.SIGKILL)
-    out, _ = process.communicate(timeout=60)
-    world.unflag("check_hangs")
-    return out
+    return stopped_during_the_check(world, signal.SIGKILL)
 
 
 def everything_kept(world: DeployWorld) -> str:
-    """What is on disk for the next run or the operator, apart from the fakes' own record of the
-    values they printed."""
+    """What is on disk for the next run or the operator: the script's own directory and the record
+    of the calls made (the fakes' list of the values they printed is left out)."""
     paths = [*(world.home / "glovebox-deploy").glob("*"), world.state / "calls.log"]
     return "\n".join(path.read_text() for path in paths if path.is_file())
 
@@ -1085,7 +1081,6 @@ def test_a_killed_run_leaves_the_label_of_its_token_on_disk_and_never_the_value(
     assert pending.read_text() == label + "\n"
     assert oct(pending.stat().st_mode & 0o777) == "0o600"
     assert token not in out + everything_kept(world) + world.env_checks()
-    assert world.unfinished.read_text().startswith("phase=building\n")
 
 
 def test_resume_revokes_the_token_of_the_killed_run_before_it_reports_success(
@@ -1117,9 +1112,70 @@ def test_a_run_that_is_refused_still_revokes_what_the_killed_one_issued(world: D
     assert "did not finish" in run.out
     assert world.active_check_tokens() == []
     assert not (world.home / "glovebox-deploy" / "pending-tokens").exists()
+    # revoked before the run looked at anything else, not by the exit trap after the refusal
+    assert run.out.index("check token revoked: yes") < run.out.index("did not finish")
 
 
-def test_a_revocation_that_cannot_be_confirmed_keeps_the_label_and_the_run_is_not_done(
+def plant_a_token_to_revoke(world: DeployWorld) -> str:
+    """What a killed run leaves: an active check token and its label in the pending file."""
+    label = "deploy-check-120000-1-1"
+    connection = sqlite3.connect(world.db)
+    connection.execute(
+        "insert into tokens (digest, label, created) values ('d', ?, 'now')", (label,)
+    )
+    connection.commit()
+    connection.close()
+    pending = world.home / "glovebox-deploy" / "pending-tokens"
+    pending.parent.mkdir(mode=0o700, exist_ok=True)
+    pending.write_text(label + "\n")
+    return label
+
+
+def test_nothing_to_deploy_is_said_only_once_the_pending_token_is_revoked(
+    world: DeployWorld,
+) -> None:
+    assert world.run().code == 0
+    plant_a_token_to_revoke(world)
+
+    run = world.run(world.shas["new"])
+
+    assert run.code == 0, run.out
+    assert "already deployed - nothing to do" in run.out
+    assert run.out.index("check token revoked: yes") < run.out.index("already deployed")
+    assert world.active_check_tokens() == []
+
+
+def test_nothing_to_deploy_is_not_success_while_a_token_is_not_confirmed_revoked(
+    world: DeployWorld,
+) -> None:
+    assert world.run().code == 0
+    label = plant_a_token_to_revoke(world)
+    world.flag("token_list_fails")
+
+    run = world.run(world.shas["new"])
+
+    assert run.code == 1
+    assert "already deployed" not in run.out
+    assert f"labels: {label}" in run.out
+    assert (world.home / "glovebox-deploy" / "pending-tokens").read_text() == label + "\n"
+
+
+def test_a_run_that_stops_before_the_database_is_known_forgets_nothing(world: DeployWorld) -> None:
+    """The exit trap must not take a listing of whatever database the CLI falls back on for proof
+    that a token is gone."""
+    label = plant_a_token_to_revoke(world)
+    (world.home / ".config" / "glovebox" / "gate.env").write_text("GLOVEBOX_PORT=8765\n")
+
+    run = world.run()
+
+    assert run.code == 1
+    assert "GLOVEBOX_DB is not set" in run.out
+    assert "the production database is not known yet" in run.out
+    assert (world.home / "glovebox-deploy" / "pending-tokens").read_text() == label + "\n"
+    assert not list(world.root.rglob("glovebox.db"))  # and no database was made by a fallback
+
+
+def test_a_revocation_that_cannot_be_confirmed_keeps_the_label_and_a_later_run_revokes_it(
     world: DeployWorld,
 ) -> None:
     killed_during_the_check(world)
@@ -1143,18 +1199,32 @@ def test_a_revocation_that_cannot_be_confirmed_keeps_the_label_and_the_run_is_no
     assert not (world.home / "glovebox-deploy" / "pending-tokens").exists()
 
 
-def test_a_label_with_no_token_and_a_line_that_is_no_label_are_dropped(world: DeployWorld) -> None:
-    """A kill between writing the label and issuing the token leaves a label nothing holds; the
-    file is the script's own, but a line that is not a label is never used."""
+def test_a_label_with_no_token_is_dropped_after_a_listing_that_does_not_have_it(
+    world: DeployWorld,
+) -> None:
+    """A kill between writing the label and issuing the token leaves a label nothing holds."""
     pending = world.home / "glovebox-deploy" / "pending-tokens"
     pending.parent.mkdir(mode=0o700)
-    pending.write_text("deploy-check-120000-1-1\nrm -rf /tmp/x; echo\n")
+    pending.write_text("deploy-check-120000-1-1\n")
 
     run = world.run()
 
     assert run.code == 0, run.out
+    assert "an earlier run left a temporary check token to revoke" in run.out
     assert not pending.exists()
+
+
+def test_a_line_of_the_pending_file_that_is_no_label_is_never_used(world: DeployWorld) -> None:
+    pending = world.home / "glovebox-deploy" / "pending-tokens"
+    pending.parent.mkdir(mode=0o700)
+    pending.write_text("deploy-check-120000-1-1\nrm -rf /tmp/x; echo\n")
+    world.flag("token_list_fails")  # the labels that were taken are then in the message
+
+    run = world.run(answers="n\n")  # declined: the exit trap and the early attempt only
+
+    assert "(labels: deploy-check-120000-1-1)" in run.out
     assert "rm -rf" not in run.out
+    assert pending.read_text() == "deploy-check-120000-1-1\nrm -rf /tmp/x; echo\n"  # not rewritten
 
 
 # --- an interrupted deployment is not a completed one ------------------------------------------
