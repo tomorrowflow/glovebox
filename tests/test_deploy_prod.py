@@ -1092,7 +1092,6 @@ def test_resume_revokes_the_token_of_the_killed_run_before_it_reports_success(
     world: DeployWorld,
 ) -> None:
     killed_during_the_check(world)
-    (first,) = world.issued_tokens()
 
     run = world.run("--resume")
 
@@ -1107,7 +1106,6 @@ def test_resume_revokes_the_token_of_the_killed_run_before_it_reports_success(
         token not in everything_written(world, run) + everything_kept(world)
         for token in world.issued_tokens()
     )
-    assert first not in run.out
 
 
 def test_a_run_that_is_refused_still_revokes_what_the_killed_one_issued(world: DeployWorld) -> None:
