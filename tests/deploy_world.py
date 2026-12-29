@@ -53,7 +53,7 @@ seen = {{
 }}
 with (STATE / "env_check.log").open("a") as handle:
     handle.write(json.dumps(seen) + "\\n")
-if HANG:
+if HANG or (STATE / "flags" / "check_hangs").exists():
     (STATE / "check_started").touch()
     time.sleep(60)
 if BROKEN or (STATE / "flags" / "check_fails").exists() or not (

@@ -65,6 +65,7 @@ RENDERED_GATE=0
 RENDERED_SYNC=0
 RESUME=0
 MARK=$LOGDIR/unfinished
+PENDING_FILE=$LOGDIR/pending-tokens
 
 usage() {
   echo "usage: bash scripts/deploy-prod.sh [--url URL] [--skip-ci] [--resume] [COMMIT]   (URL: or GLOVEBOX_PROD_URL)" >&2
@@ -84,6 +85,9 @@ done
 
 D=gui/$(id -u)
 mkdir -p "$LOGDIR" && chmod 700 "$LOGDIR"
+# The labels of check tokens that an earlier run issued and did not see revoked (it was killed, say):
+# a run that starts reads them back and revokes those tokens before it reports anything done.
+if [ -f "$PENDING_FILE" ]; then PENDING=$(echo $(grep -E '^deploy-check-[0-9A-Za-z-]+$' "$PENDING_FILE")); fi
 
 step() { echo; echo "===== $*"; }
 ask() { local r; printf '%s [y/N] ' "$*"; read -r r; [ "$r" = y ] || [ "$r" = Y ]; }
@@ -110,6 +114,11 @@ mark() {
     && mv "$MARK.tmp" "$MARK" || die "could not write $MARK"
 }
 markval() { sed -n "s/^$1=//p" "$MARK"; }
+# PENDING is kept on disk, label by label and never a token value, from before a token is issued
+pending_save() {
+  if [ -z "$PENDING" ]; then rm -f "$PENDING_FILE"; return 0; fi
+  printf '%s\n' $PENDING > "$PENDING_FILE.tmp" && mv "$PENDING_FILE.tmp" "$PENDING_FILE"
+}
 runs() { local n; n=$(grep -c "scheduled run at" "$SYNC_LOG" 2>/dev/null); echo "${n:-0}"; }
 
 die() {
@@ -138,6 +147,7 @@ revoke_check_token() {
     done
   done
   PENDING=${left# }
+  pending_save
   [ -z "$PENDING" ] || { echo "CHECK TOKEN NOT REVOKED: revoke by hand with 'glovebox token revoke' (labels: $PENDING)"; return 1; }
 }
 trap revoke_check_token EXIT
@@ -162,6 +172,10 @@ P0=$(readlink -f "$R/.venv/bin/python")
 [ -f "$GLOVEBOX_DB" ] || die "there is no production database to back up: a first deployment is the runbook by hand"
 SYNC_INSTALLED=0; [ -f "$LA/$SYNC.plist" ] && SYNC_INSTALLED=1
 SYNC_WAS_LOADED=0; [ $SYNC_INSTALLED = 1 ] && loaded $SYNC && SYNC_WAS_LOADED=1
+if [ -n "$PENDING" ]; then
+  echo "an earlier run left a temporary check token to revoke"
+  revoke_check_token || true  # a virtualenv that is not whole cannot say: it is tried again below and at the check
+fi
 
 step "1 what is deployed, what would be"
 DIRTY=$(git -C "$R" status --porcelain) || die "git status failed"
@@ -347,11 +361,14 @@ start_gate() {
 }
 
 check() { # a temporary token: issued, used, revoked; its value is never shown
-  local acct tok rc label
+  local acct tok rc label before
   acct=$(gb account list | head -1 | cut -f1)
   [ -n "$acct" ] || { echo "no account to issue a check token for"; return 1; }
   label=deploy-check-$(date +%H%M%S)-$$-$RANDOM
+  # the label is on disk before the token exists: a kill after the issue still leaves it to revoke
+  before=$PENDING
   PENDING="$PENDING $label"; PENDING=${PENDING# }
+  pending_save || { PENDING=$before; echo "could not record the check token's label: none was issued"; return 1; }
   tok=$(gb token issue --account "$acct" --operation list_accounts --label "$label" 2>/dev/null)
   if [ -z "$tok" ]; then
     revoke_check_token
@@ -395,7 +412,7 @@ rollback() { # the order of "Rolling back" in docs/environments.md
     echo "note: labels, tokens or handles written since the backup are not in it"
     if [ -n "$PENDING" ]; then
       echo "WARNING: a check token is still active in $(basename "$GLOVEBOX_DB").migrated (labels: $PENDING): delete that file"
-      PENDING=
+      PENDING=; pending_save  # it is in the kept file now, not in the live one
     fi
     note "database restored from $(basename "$BACKUP")"
   else
@@ -426,6 +443,7 @@ failed() { # $1 what failed
 step "5 check out and build $(short "$NEW") (same interpreter)"
 build "$NEW" || failed "build failed or the interpreter changed"
 echo "interpreter unchanged: yes"
+[ -z "$PENDING" ] || revoke_check_token || true  # the virtualenv is whole now
 if [ $SYNC_INSTALLED = 1 ]; then
   "$R/.venv/bin/python" -c "import Contacts" 2>/dev/null || failed "the contacts extra is missing"
   echo "contacts extra: yes"
@@ -454,6 +472,7 @@ if check; then
 else
   failed "check failed"
 fi
+[ -z "$PENDING" ] || die "a temporary check token of this or an earlier run is not confirmed revoked (labels: $PENDING): the deployment is not reported done; revoke it, then run again"
 SERVICES_DOWN=0
 rm -f "$MARK"
 

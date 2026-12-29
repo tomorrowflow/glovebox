@@ -1048,6 +1048,117 @@ def test_tokens_still_pending_at_exit_are_tried_once_more(world: DeployWorld) ->
     assert world.active_check_tokens() == []
 
 
+# --- a token issued by a run that was killed is revoked by the next one ------------------------
+
+
+def killed_during_the_check(world: DeployWorld) -> str:
+    """A deployment killed (no trap runs) while its check holds a token it issued: the output."""
+    world.flag("check_hangs")
+    process = world.start()
+    started = world.state / "check_started"
+    for _ in range(300):
+        if started.exists():
+            break
+        subprocess.run(["sleep", "0.1"], check=True)
+    assert started.exists()
+    os.killpg(process.pid, signal.SIGKILL)
+    out, _ = process.communicate(timeout=60)
+    world.unflag("check_hangs")
+    return out
+
+
+def everything_kept(world: DeployWorld) -> str:
+    """What is on disk for the next run or the operator, apart from the fakes' own record of the
+    values they printed."""
+    paths = [*(world.home / "glovebox-deploy").glob("*"), world.state / "calls.log"]
+    return "\n".join(path.read_text() for path in paths if path.is_file())
+
+
+def test_a_killed_run_leaves_the_label_of_its_token_on_disk_and_never_the_value(
+    world: DeployWorld,
+) -> None:
+    out = killed_during_the_check(world)
+
+    (token,) = world.issued_tokens()
+    (label,) = world.active_check_tokens()
+    pending = world.home / "glovebox-deploy" / "pending-tokens"
+    assert pending.read_text() == label + "\n"
+    assert oct(pending.stat().st_mode & 0o777) == "0o600"
+    assert token not in out + everything_kept(world) + world.env_checks()
+    assert world.unfinished.read_text().startswith("phase=building\n")
+
+
+def test_resume_revokes_the_token_of_the_killed_run_before_it_reports_success(
+    world: DeployWorld,
+) -> None:
+    killed_during_the_check(world)
+    (first,) = world.issued_tokens()
+
+    run = world.run("--resume")
+
+    assert run.code == 0, run.out
+    assert world.active_check_tokens() == []
+    assert len(world.issued_tokens()) == 2  # the killed run's and this run's own
+    assert not (world.home / "glovebox-deploy" / "pending-tokens").exists()
+    assert "an earlier run left a temporary check token to revoke" in run.out
+    assert run.out.index("an earlier run left") < run.out.index("===== 1")
+    assert run.out.count("check token revoked: yes") == 2
+    assert all(
+        token not in everything_written(world, run) + everything_kept(world)
+        for token in world.issued_tokens()
+    )
+    assert first not in run.out
+
+
+def test_a_run_that_is_refused_still_revokes_what_the_killed_one_issued(world: DeployWorld) -> None:
+    killed_during_the_check(world)
+
+    run = world.run()  # no --resume: refused
+
+    assert run.code == 1
+    assert "did not finish" in run.out
+    assert world.active_check_tokens() == []
+    assert not (world.home / "glovebox-deploy" / "pending-tokens").exists()
+
+
+def test_a_revocation_that_cannot_be_confirmed_keeps_the_label_and_the_run_is_not_done(
+    world: DeployWorld,
+) -> None:
+    killed_during_the_check(world)
+    (label,) = world.active_check_tokens()
+    world.flag("token_list_fails")
+
+    run = world.run("--resume", answers="y\nn\n")
+
+    assert run.code == 1
+    assert "deploy done" not in run.log
+    assert "CHECK TOKEN NOT REVOKED" in run.out
+    kept = (world.home / "glovebox-deploy" / "pending-tokens").read_text().split()
+    assert label in kept
+    assert world.unfinished.exists()
+    world.unflag("token_list_fails")
+
+    again = world.run("--resume")
+
+    assert again.code == 0, again.out
+    assert world.active_check_tokens() == []
+    assert not (world.home / "glovebox-deploy" / "pending-tokens").exists()
+
+
+def test_a_label_with_no_token_and_a_line_that_is_no_label_are_dropped(world: DeployWorld) -> None:
+    """A kill between writing the label and issuing the token leaves a label nothing holds; the
+    file is the script's own, but a line that is not a label is never used."""
+    pending = world.home / "glovebox-deploy" / "pending-tokens"
+    pending.parent.mkdir(mode=0o700)
+    pending.write_text("deploy-check-120000-1-1\nrm -rf /tmp/x; echo\n")
+
+    run = world.run()
+
+    assert run.code == 0, run.out
+    assert not pending.exists()
+    assert "rm -rf" not in run.out
+
+
 # --- an interrupted deployment is not a completed one ------------------------------------------
 
 
