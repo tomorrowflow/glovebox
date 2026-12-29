@@ -723,14 +723,17 @@ def test_a_failed_check_after_a_migration_restores_the_backup_and_keeps_the_migr
     )
 
 
-def test_a_migrating_release_that_fails_to_start_is_rolled_back_too(world: DeployWorld) -> None:
+def test_a_gate_that_does_not_start_is_rolled_back_too(world: DeployWorld) -> None:
     world.publish("migrating", {}, migrate=True, ci=GOOD)
-    world.flag("bootstrap_fails_gate")
+    world.flag("bootstrap_fails_gate")  # the old release's start fails as well
 
     run = world.run(answers="y\ny\n")
 
     assert run.code == 1
     assert "the gate did not start" in run.out
+    assert world.head() == world.shas["old"]
+    assert "the database was not migrated: it stays as it is" in run.out
+    assert f"rolled back to {world.short('old')}, check FAILED" in run.log
 
 
 def test_a_journal_beside_the_migrated_file_is_put_aside_with_it(world: DeployWorld) -> None:
