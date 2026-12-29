@@ -86,9 +86,12 @@ def test_the_default_target_is_origin_main_and_the_log_holds_commits_and_outcome
     outcomes = [line.split(" ", 1)[1] for line in run.log.splitlines()]
     assert outcomes[0] == f"deploy start {world.short('old')} -> {world.short('new')}"
     assert re.fullmatch(
-        r"backup gate-\d{8}T\d{4}-before-" + world.short("new") + r"\.db", outcomes[1]
+        r"backup gate-\d{8}T\d{6}-before-" + world.short("new") + r"\.db", outcomes[1]
     )
-    assert outcomes[2:] == ["check pass", f"deploy done at {world.short('new')}"]
+    assert outcomes[2:] == [
+        "check pass",
+        f"deploy done at {world.short('new')}; sync first run finished, state ok",
+    ]
 
 
 def test_a_commit_argument_is_deployed_instead_of_origin_main(world: DeployWorld) -> None:
@@ -152,7 +155,8 @@ def test_the_runbook_points_to_the_script_and_its_usage() -> None:
     section = runbook.split("### Deploying a release: `scripts/deploy-prod.sh`")[1]
     section = section.split("### Deploying a release that migrates")[0]
 
-    assert "bash scripts/deploy-prod.sh --url <production MCP URL> [--skip-ci] [COMMIT]" in section
+    usage = "bash scripts/deploy-prod.sh --url <production MCP URL> [--skip-ci] [--resume] [COMMIT]"
+    assert usage in section
     assert "GLOVEBOX_PROD_URL" in section
     for word in ("check-runs", "interpreter", "temporary token", "before-deploy", "Rollback"):
         assert word in section, word
@@ -289,7 +293,7 @@ def test_an_installed_sync_agent_gets_the_contacts_extra_and_is_loaded_again(
     (pip_call,) = [call for call in run.calls if call.startswith("pip")]
     assert pip_call.endswith(f"-e {world.checkout}[contacts]")
     assert "contacts extra: yes" in run.out
-    assert "first run seen: yes" in run.out
+    assert "first run: finished, state ok" in run.out
     assert "state: ok" in run.out
     sync_start = run.calls.index(f"started sync at {world.short('new')}")
     assert sync_start > run.calls.index(f"started gate at {world.short('new')}")
@@ -715,7 +719,7 @@ def test_a_failed_check_after_a_migration_restores_the_backup_and_keeps_the_migr
     run = world.run(answers="y\ny\n")
 
     assert run.code == 1
-    assert "the database was migrated or changed: restoring the backup" in run.out
+    assert "the database was migrated: restoring the backup" in run.out
     assert "restored counts equal to the backup's: yes" in run.out
     assert "old release answers: yes" in run.out
     assert world.head() == world.shas["old"]
@@ -829,25 +833,46 @@ def test_a_declined_rollback_leaves_the_new_release_where_it_is(world: DeployWor
     assert "gate loaded: yes; sync agent loaded: no" in run.out
 
 
-def test_counts_that_differ_after_the_start_are_a_failed_check(world: DeployWorld) -> None:
-    world.publish("deleting", {"migrate.sql": "delete from contact_labels;\n"}, ci=GOOD)
-
-    run = world.run(answers="y\nn\n")
-
-    assert run.code == 1
-    assert "counts labels/accounts/tokens equal to before: NO" in run.out
-    assert "the counts are not what they were before the release" in run.out
-
-
-def test_a_rollback_after_a_counts_failure_restores_the_backup_though_the_schema_is_the_same(
+def test_counts_that_differ_with_the_same_schema_stop_and_replace_nothing(
     world: DeployWorld,
 ) -> None:
+    """The backup goes back only after a schema change: this is neither a rollback nor a restore."""
     world.publish("deleting", {"migrate.sql": "delete from contact_labels;\n"}, ci=GOOD)
 
     run = world.run(answers="y\ny\n")
 
     assert run.code == 1
-    assert "the database was migrated or changed: restoring the backup" in run.out
+    assert "counts labels/accounts/tokens equal to before: NO" in run.out
+    assert "the schema is the same, so nothing is restored" in run.out
+    assert "roll back to" not in run.out
+    assert len(run.called("launchctl bootout")) == 2  # the first stop only: no rollback began
+    assert world.head() == world.shas["deleting"]
+    assert not list(world.db.parent.glob("*.migrated*"))
+    assert counts(world)[0] == 0  # the live file is as the release left it
+    (backup,) = world.backups()
+    assert sqlite3.connect(backup).execute("select count(*) from contact_labels").fetchone() == (3,)
+    assert not world.active_check_tokens()
+
+
+def test_counts_that_differ_after_a_migration_are_a_failed_check_that_restores_the_backup(
+    world: DeployWorld,
+) -> None:
+    world.publish(
+        "migrating-deleting",
+        {
+            "migrate.sql": (
+                "create table if not exists release_table (id integer);\n"
+                "delete from contact_labels;\n"
+            )
+        },
+        ci=GOOD,
+    )
+
+    run = world.run(answers="y\ny\n")
+
+    assert run.code == 1
+    assert "the counts are not what they were before the release" in run.out
+    assert "the database was migrated: restoring the backup" in run.out
     assert (world.db.parent / "gate.db.migrated").exists()
     assert counts(world) == (3, 2, 2)
     assert world.head() == world.shas["old"]
@@ -880,9 +905,50 @@ def test_a_first_run_that_is_not_seen_is_said_so(world: DeployWorld) -> None:
 
     run = world.run()
 
-    assert run.code == 0, run.out
-    assert "first run seen: NO" in run.out
+    assert run.code == 3, run.out
+    assert "first run: NOT SEEN" in run.out
     assert "scheduled run at" not in run.out.split("===== 7")[1]
+    assert "BUT the sync agent's first run is not known to have finished" in run.out
+    assert "deploy done" not in run.log
+    assert f"deployed {world.short('new')}; sync first run NOT SEEN" in run.log
+
+
+def test_a_first_run_that_began_and_has_not_finished_is_not_an_outcome(world: DeployWorld) -> None:
+    """The log's first line says the run began (before the book is read); only `state:` ends it."""
+    world.flag("sync_run", "unfinished")
+
+    run = world.run()
+
+    assert run.code == 3, run.out
+    assert "first run: UNFINISHED: the run began and is still running" in run.out
+    assert "first run: finished" not in run.out
+    assert world.slept() >= 36 * 5
+    assert "deploy done" not in run.log
+    assert "sync first run UNFINISHED" in run.log
+
+
+def test_a_first_run_that_ended_with_no_state_is_unknown(world: DeployWorld) -> None:
+    world.flag("sync_run", "no_outcome")
+
+    run = world.run()
+
+    assert run.code == 3, run.out
+    assert "first run: UNKNOWN: the run began and ended without a state" in run.out
+    assert "longer than 5 minutes" in run.out.split("===== 7")[1]
+    assert "deploy done" not in run.log
+
+
+def test_only_the_first_fresh_run_counts_not_an_older_state_in_the_log(world: DeployWorld) -> None:
+    """An earlier run's `state: ok` is in the log; a new run that began and stopped is not ok."""
+    log_file = world.home / "Library" / "Logs" / "glovebox" / "contacts-sync.log"
+    log_file.parent.mkdir(parents=True)
+    log_file.write_text("contacts sync: scheduled run at 2026-12-28T09:00\nstate: ok\n")
+    world.flag("sync_run", "no_outcome")
+
+    run = world.run()
+
+    assert run.code == 3, run.out
+    assert "first run: UNKNOWN" in run.out
 
 
 def test_the_state_of_the_first_run_is_shown_whatever_it_is(world: DeployWorld) -> None:
@@ -891,8 +957,9 @@ def test_the_state_of_the_first_run_is_shown_whatever_it_is(world: DeployWorld) 
     run = world.run()
 
     assert run.code == 0, run.out
-    assert "first run seen: yes" in run.out
+    assert "first run: finished, state held" in run.out
     assert run.out.split("===== 7")[1].count("state: held") == 2  # the log's and `contacts status`
+    assert f"deploy done at {world.short('new')}; sync first run finished, state held" in run.log
 
 
 def test_a_sync_agent_that_does_not_load_after_a_good_check_leaves_the_gate_alone(
@@ -926,3 +993,240 @@ def test_a_token_that_cannot_be_looked_up_is_not_taken_for_revoked(world: Deploy
 
     assert "CHECK TOKEN NOT REVOKED" in run.out
     assert "check token revoked: yes" not in run.out
+    (label,) = world.active_check_tokens()
+    assert f"labels: {label}" in run.out  # said at the check, and again at exit
+    assert run.out.count("CHECK TOKEN NOT REVOKED") >= 2
+
+
+# --- a cleanup that fails once is not forgotten by the rollback -----------------------------------
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_a_transient_token_failure_followed_by_a_rollback_leaves_no_active_token(
+    world: DeployWorld, failures: int
+) -> None:
+    """The first listing fails after the new release's check; with 2, the one before the rollback
+    fails too, so the rollback's own check is the first to succeed and takes both tokens."""
+    world.publish("broken", {}, broken=True, ci=GOOD)
+    world.flag("token_list_fails_first", str(failures))
+
+    run = world.run(answers="y\ny\n")
+
+    assert run.code == 1
+    assert "CHECK TOKEN NOT REVOKED" in run.out
+    assert "old release answers: yes" in run.out
+    assert len(world.issued_tokens()) == 2
+    assert world.active_check_tokens() == []
+    assert len([call for call in run.calls if " token revoke " in call]) == 2
+
+
+def test_a_token_in_a_migrated_file_that_cannot_be_revoked_is_said_and_the_live_file_has_none(
+    world: DeployWorld,
+) -> None:
+    world.publish("broken", {}, broken=True, migrate=True, ci=GOOD)
+    world.flag("token_list_fails_first", "2")
+
+    run = world.run(answers="y\ny\n")
+
+    assert run.code == 1
+    assert "WARNING: a check token is still active in gate.db.migrated" in run.out
+    assert world.active_check_tokens() == []
+    kept = sqlite3.connect(world.db.parent / "gate.db.migrated")
+    active = kept.execute(
+        "select label from tokens where revoked is null and label like 'deploy-check-%'"
+    )
+    assert len(active.fetchall()) == 1
+
+
+def test_tokens_still_pending_at_exit_are_tried_once_more(world: DeployWorld) -> None:
+    world.publish("broken", {}, broken=True, ci=GOOD)
+    world.flag("token_list_fails_first", "1")
+
+    run = world.run(answers="y\nn\n")  # no rollback: only the exit can take it
+
+    assert run.code == 1
+    assert world.active_check_tokens() == []
+
+
+# --- an interrupted deployment is not a completed one ------------------------------------------
+
+
+def failed_install(world: DeployWorld) -> Run:
+    """A deployment whose install fails after the target is checked out, and no rollback."""
+    world.flag("pip_fails_at", world.shas["new"])
+    run = world.run(answers="y\nn\n")
+    world.unflag("pip_fails_at")
+    return run
+
+
+def test_retrying_the_same_target_after_a_failed_install_is_not_reported_as_deployed(
+    world: DeployWorld,
+) -> None:
+    first = failed_install(world)
+    assert first.code == 1
+    assert world.head() == world.shas["new"]  # the target is checked out, the venv is not whole
+    assert not (world.state / "loaded" / GATE).exists()  # and the gate is stopped
+
+    retry = world.run()
+
+    assert retry.code == 1
+    assert "already deployed" not in retry.out
+    assert "an earlier deployment of" in retry.out and "did not finish" in retry.out
+    assert "--resume" in retry.out
+    assert len(retry.called("launchctl bootstrap")) == 0
+    assert not (world.state / "loaded" / GATE).exists()
+    assert world.unfinished.exists()
+
+
+def test_resume_finishes_the_deployment_from_the_backup_it_took(world: DeployWorld) -> None:
+    failed_install(world)
+    (backup,) = world.backups()
+
+    run = world.run("--resume")
+
+    assert run.code == 0, run.out
+    assert "resuming the unfinished deployment of" in run.out
+    assert world.backups() == [backup]  # no second backup
+    assert "check: pass" in run.out
+    assert (world.state / "loaded" / GATE).exists()
+    assert not world.unfinished.exists()
+    assert world.run().out.count("already deployed - nothing to do") == 1  # now it is
+
+
+def test_resume_after_a_migration_keeps_the_schema_of_the_backup_as_the_old_one(
+    world: DeployWorld,
+) -> None:
+    world.publish("migrating", {}, migrate=True, ci=GOOD)
+    world.flag("gate_never_listens")
+    first = world.run(answers="y\nn\n")  # the gate does not start: migrated, no rollback
+    assert first.code == 1
+    world.unflag("gate_never_listens")
+
+    run = world.run("--resume")
+
+    assert run.code == 0, run.out
+    assert "database migrated by this release: yes" in run.out
+
+
+def test_resume_without_an_unfinished_deployment_is_refused(world: DeployWorld) -> None:
+    refused(world, world.run("--resume"), "nothing to resume")
+
+
+def test_resume_takes_no_other_target(world: DeployWorld) -> None:
+    failed_install(world)
+    world.publish("newer", {}, ci=GOOD)
+
+    run = world.run("--resume", world.shas["newer"])
+
+    assert run.code == 1
+    assert "resume it without another target" in run.out
+    assert world.head() == world.shas["new"]
+
+
+def test_a_resumed_deployment_keeps_the_plist_it_replaced(world: DeployWorld) -> None:
+    template = (world.checkout / "deploy" / "launchd" / f"{GATE}.plist").read_text()
+    world.publish(
+        "gate-template",
+        {
+            f"deploy/launchd/{GATE}.plist": template.replace(
+                "<integer>10</integer>", "<integer>20</integer>"
+            )
+        },
+        ci=GOOD,
+    )
+    original = plist_files(world)[f"{GATE}.plist"]
+    world.flag("bootstrap_fails_gate")
+    assert world.run(answers="y\nn\n").code == 1
+    world.unflag("bootstrap_fails_gate")
+
+    run = world.run("--resume")
+
+    assert run.code == 0, run.out
+    assert plist_files(world)[f"{GATE}.plist.before-deploy"] == original
+    assert b"<integer>20</integer>" in plist_files(world)[f"{GATE}.plist"]
+
+
+def test_an_attempt_that_stopped_only_the_services_starts_again_without_a_flag(
+    world: DeployWorld,
+) -> None:
+    """A backup that does not check leaves the old release checked out: nothing to resume."""
+    world.flag("backup_drops_row")
+    first = world.run()
+    world.unflag("backup_drops_row")
+    assert first.code == 1
+    assert world.head() == world.shas["old"]
+
+    run = world.run()
+
+    assert run.code == 0, run.out
+    assert "starting again" in run.out
+    assert "sync agent loaded: no" in first.out
+    assert (
+        f"started sync at {world.short('new')}" in run.calls
+    )  # it was loaded before the first try
+    assert not world.unfinished.exists()
+
+
+def test_a_finished_rollback_leaves_nothing_unfinished(world: DeployWorld) -> None:
+    world.publish("broken", {}, broken=True, ci=GOOD)
+
+    world.run(answers="y\ny\n")
+
+    assert not world.unfinished.exists()
+    assert world.run(world.shas["old"]).out.count("already deployed - nothing to do") == 1
+
+
+def test_a_rollback_that_does_not_finish_is_not_resumable(world: DeployWorld) -> None:
+    world.publish("broken", {}, broken=True, ci=GOOD)
+    world.flag("check_fails")  # the old release does not answer either
+    assert world.run(answers="y\ny\n").code == 1
+    world.unflag("check_fails")
+
+    run = world.run("--resume")
+
+    assert run.code == 1
+    assert "an earlier rollback did not finish" in run.out
+    assert world.unfinished.exists()
+
+
+def test_a_deployment_that_is_complete_leaves_nothing_unfinished_even_if_the_sync_is_unsettled(
+    world: DeployWorld,
+) -> None:
+    world.flag("sync_run", "unfinished")
+
+    run = world.run()
+
+    assert run.code == 3
+    assert not world.unfinished.exists()  # the gate is deployed and checked; the retry says so
+    assert world.run().out.count("already deployed - nothing to do") == 1
+
+
+# --- the documented bootstrap on an existing installation --------------------------------------
+
+
+def test_the_documented_first_use_works_without_the_deploy_directory(world: DeployWorld) -> None:
+    """The deployed commit has no script yet: the runbook's lines take it from the target."""
+    world.publish("with-script", {"scripts/deploy-prod.sh": SCRIPT.read_text()}, ci=GOOD)
+    section = (ROOT / "docs" / "environments.md").read_text()
+    block = re.search(
+        r"```sh\n((?:[^`]*\n)?[^`]*git -C ~/glovebox show origin/main:[^`]*)```", section
+    )
+    assert block is not None
+    lines = [line for line in block.group(1).splitlines() if line.strip()]
+    assert not (world.home / "glovebox-deploy").exists()
+
+    fetch = subprocess.run(
+        ["sh", "-eu", "-c", "\n".join(line for line in lines if not line.startswith("bash "))],
+        env={**os.environ, "HOME": str(world.home), "GIT_CONFIG_GLOBAL": "/dev/null"},
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert fetch.returncode == 0, fetch.stderr
+    copy = world.home / "glovebox-deploy" / "deploy-prod.sh"
+    assert copy.read_text() == SCRIPT.read_text()
+    (command,) = [line for line in lines if line.startswith("bash ")]
+    assert command == "bash ~/glovebox-deploy/deploy-prod.sh --url <production MCP URL>"
+
+    run = world.run(script=copy)
+
+    assert run.code == 0, run.out
+    assert world.head() == world.shas["with-script"]

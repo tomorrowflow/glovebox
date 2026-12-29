@@ -224,6 +224,14 @@ class DeployWorld:
     def flag(self, name: str, value: str = "yes") -> None:
         (self.state / "flags" / name).write_text(value, encoding="utf-8")
 
+    def unflag(self, name: str) -> None:
+        (self.state / "flags" / name).unlink()
+
+    @property
+    def unfinished(self) -> Path:
+        """What a deployment that is interrupted leaves for the next run."""
+        return self.home / "glovebox-deploy" / "unfinished"
+
     def sync_runs_for(self, sleeps: int | str) -> None:
         """A sync run in progress that ends after `sleeps` seconds (`forever`: never)."""
         (self.state / "running" / SYNC).write_text(str(sleeps), encoding="utf-8")
@@ -259,6 +267,14 @@ class DeployWorld:
             for label, revoked in self.rows("select label, revoked from tokens")
         ]
 
+    def active_check_tokens(self) -> list[str]:
+        """The labels of the script's temporary tokens that are still active in the live file."""
+        return [
+            label
+            for label, revoked in self.tokens()
+            if label.startswith("deploy-check-") and not revoked
+        ]
+
     def issued_tokens(self) -> list[str]:
         path = self.state / "issued_tokens"
         return path.read_text().split() if path.exists() else []
@@ -292,9 +308,10 @@ class DeployWorld:
         answers: str = "y\n",
         url: str | None = URL,
         env: dict[str, str] | None = None,
+        script: Path = SCRIPT,
     ) -> Run:
         done = subprocess.run(
-            ["bash", str(SCRIPT), *args],
+            ["bash", str(script), *args],
             input=answers, capture_output=True, text=True, timeout=120,
             env={**self.environment(url), **(env or {})},
         )  # fmt: skip

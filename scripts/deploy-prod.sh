@@ -11,6 +11,12 @@
 #   --url URL   the production MCP URL for `env.py check`; else GLOVEBOX_PROD_URL. It is never kept
 #               in the repository.
 #   --skip-ci   deploy a commit whose GitHub check-runs are not green (the log says it was skipped)
+#   --resume    continue a deployment that stopped after its backup (a failed install, say): the
+#               file ~/glovebox-deploy/unfinished says which; without it such a run is refused, and
+#               a target that is already checked out is never taken for a deployed one
+#
+# Exit status: 0 done; 1 stopped or rolled back; 3 deployed, but the sync agent's first run is not
+# known to have finished.
 #
 # It shows counts, yes/no and fixed words only, never a token, a label, a name or a secret, and
 # writes commits and outcomes only to ~/glovebox-deploy/deploy.log. macOS bash 3.2 compatible.
@@ -53,18 +59,20 @@ SKIP_CI=0
 TARGET=
 URL=${GLOVEBOX_PROD_URL:-}
 SERVICES_DOWN=0
-CHECK_LABEL=
+PENDING=
 RENDERED_GATE=0
 RENDERED_SYNC=0
-DATA_CHANGED=0
+RESUME=0
+MARK=$LOGDIR/unfinished
 
 usage() {
-  echo "usage: bash scripts/deploy-prod.sh [--url URL] [--skip-ci] [COMMIT]   (URL: or GLOVEBOX_PROD_URL)" >&2
+  echo "usage: bash scripts/deploy-prod.sh [--url URL] [--skip-ci] [--resume] [COMMIT]   (URL: or GLOVEBOX_PROD_URL)" >&2
   exit "${1:-2}"
 }
 while [ $# -gt 0 ]; do
   case "$1" in
     --skip-ci) SKIP_CI=1 ;;
+    --resume) RESUME=1 ;;
     --url) [ $# -ge 2 ] || usage; URL=$2; shift ;;
     -h | --help) usage 0 ;;
     -*) echo "unknown option $1" >&2; usage 2 ;;
@@ -93,6 +101,14 @@ schema() { local text; text=$(sqlite3 "$1" ".schema") || return 1; printf %s "$t
 mode_of() { ls -ld "$1" | cut -c1-10; }
 short() { git -C "$R" rev-parse --short "$1"; }
 gb() { "$R/.venv/bin/glovebox" "$@"; }
+# What a run that is interrupted leaves for the next one: where it stopped (`stopped`: the services,
+# nothing else; `building`: after the backup; `rollback`) and what the next needs to go on from there.
+mark() {
+  printf 'phase=%s\nold=%s\nnew=%s\nbackup=%s\nsync_was_loaded=%s\nrendered_gate=%s\nrendered_sync=%s\n' \
+    "$1" "$OLD" "$NEW" "${BACKUP:-}" "$SYNC_WAS_LOADED" "$RENDERED_GATE" "$RENDERED_SYNC" > "$MARK.tmp" \
+    && mv "$MARK.tmp" "$MARK" || die "could not write $MARK"
+}
+markval() { sed -n "s/^$1=//p" "$MARK"; }
 runs() { local n; n=$(grep -c "scheduled run at" "$SYNC_LOG" 2>/dev/null); echo "${n:-0}"; }
 
 die() {
@@ -104,19 +120,24 @@ die() {
   exit 1
 }
 
-# A check token that is issued is revoked on every way out of the script.
+# Every check token that is issued is revoked on every way out of the script: its label stays in
+# PENDING until a listing shows it is not active, however many checks (the release's, the rollback's)
+# were made meanwhile, and each attempt (before the rollback, after it, at exit) takes them all.
 revoke_check_token() {
-  local id listing unrevoked="CHECK TOKEN NOT REVOKED: find it with 'glovebox token list' (label deploy-check-...) and revoke it"
-  [ -n "$CHECK_LABEL" ] || return 0
-  listing=$(gb token list 2>/dev/null) || { echo "$unrevoked"; return 1; }
-  id=$(printf %s "$listing" | awk -F'\t' -v l="$CHECK_LABEL" '$6==l && $2=="active"{print $1}')
-  if [ -z "$id" ]; then CHECK_LABEL=; return 0; fi
-  if gb token revoke "$id" >/dev/null 2>&1; then
-    CHECK_LABEL=; echo "check token revoked: yes"
-  else
-    echo "$unrevoked"
+  local label id ids listing left=
+  [ -n "$PENDING" ] || return 0
+  listing=$(gb token list 2>/dev/null) || {
+    echo "CHECK TOKEN NOT REVOKED: it is active until 'glovebox token list' and 'token revoke' (labels: $PENDING)"
     return 1
-  fi
+  }
+  for label in $PENDING; do
+    ids=$(printf %s "$listing" | awk -F'\t' -v l="$label" '$6==l && $2=="active"{print $1}')
+    for id in $ids; do
+      if gb token revoke "$id" >/dev/null 2>&1; then echo "check token revoked: yes"; else left="$left $label"; fi
+    done
+  done
+  PENDING=${left# }
+  [ -z "$PENDING" ] || { echo "CHECK TOKEN NOT REVOKED: revoke by hand with 'glovebox token revoke' (labels: $PENDING)"; return 1; }
 }
 trap revoke_check_token EXIT
 trap 'revoke_check_token; exit 130' INT TERM
@@ -145,8 +166,35 @@ step "1 what is deployed, what would be"
 DIRTY=$(git -C "$R" status --porcelain) || die "git status failed"
 [ -z "$DIRTY" ] || die "the checkout has local changes or files of its own (git status)"
 git -C "$R" fetch -q origin || die "git fetch failed"
-OLD=$(git -C "$R" rev-parse HEAD)
-NEW=$(git -C "$R" rev-parse --verify -q "${TARGET:-origin/main}^{commit}") || die "unknown commit ${TARGET:-origin/main}"
+# A checkout at the target is a deployed one only if no deployment was left unfinished: after a
+# failed install the target is checked out, the gate is stopped and the virtualenv is not whole.
+RESUMING=0
+if [ -f "$MARK" ]; then
+  case "$(markval phase)" in
+    stopped)
+      echo "an earlier attempt stopped the services and went no further; the old release is still checked out: starting again"
+      SYNC_WAS_LOADED=$(markval sync_was_loaded)
+      ;;
+    building)
+      [ $RESUME = 1 ] || die "an earlier deployment of $(markval new | cut -c1-7) (from $(markval old | cut -c1-7)) did not finish: the gate may be stopped and the virtualenv incomplete; backup $(basename "$(markval backup)"). Run again with --resume to go on from the backup, or roll back by hand (Rolling back in docs/environments.md) and delete $MARK"
+      RESUMING=1
+      ;;
+    *) die "an earlier rollback did not finish: finish it by hand (Rolling back in docs/environments.md), then delete $MARK" ;;
+  esac
+elif [ $RESUME = 1 ]; then
+  die "nothing to resume: no deployment was left unfinished"
+fi
+if [ $RESUMING = 1 ]; then
+  OLD=$(markval old); NEW=$(markval new); BACKUP=$(markval backup)
+  SYNC_WAS_LOADED=$(markval sync_was_loaded)
+  RENDERED_GATE=$(markval rendered_gate); RENDERED_SYNC=$(markval rendered_sync)
+  [ -z "$TARGET" ] || [ "$(git -C "$R" rev-parse --verify -q "$TARGET^{commit}")" = "$NEW" ] \
+    || die "the unfinished deployment is of $(short "$NEW"): resume it without another target"
+  echo "resuming the unfinished deployment of $(short "$NEW")"
+else
+  OLD=$(git -C "$R" rev-parse HEAD)
+  NEW=$(git -C "$R" rev-parse --verify -q "${TARGET:-origin/main}^{commit}") || die "unknown commit ${TARGET:-origin/main}"
+fi
 echo "deployed: $(git -C "$R" log --oneline -1 "$OLD" | cut -c1-70)"
 echo "target:   $(git -C "$R" log --oneline -1 "$NEW" | cut -c1-70)"
 [ "$OLD" != "$NEW" ] || { echo "already deployed - nothing to do"; exit 0; }
@@ -204,20 +252,31 @@ if [ $SYNC_INSTALLED = 1 ] && running $SYNC; then
   running $SYNC && die "the sync run is still going after 6 minutes; nothing was stopped: rerun later"
 fi
 SERVICES_DOWN=1
+[ $RESUMING = 1 ] || mark stopped
 stop_services || die "shutdown is not confirmed; no backup was taken"
 echo "gate stopped: yes; sync agent stopped: $([ $SYNC_INSTALLED = 1 ] && echo yes || echo 'not installed'); nothing listens on the port: yes"
 
 step "4 backup (old release still checked out)"
-install -d -m 700 "$BACKUPS" || die "no backup directory"
-BACKUP=$BACKUPS/gate-$(date +%Y%m%dT%H%M)-before-$(short "$NEW").db
-[ ! -e "$BACKUP" ] || die "$(basename "$BACKUP") exists: wait a minute and rerun"
-sqlite3 "$GLOVEBOX_DB" ".timeout 10000" ".backup '$BACKUP'" || die "backup failed"
-chmod 600 "$BACKUP" || die "backup failed"
-echo "$OLD" > "$BACKUP.commit"
+if [ $RESUMING = 1 ]; then
+  # the backup of the deployment that stopped: the live file may be migrated since, so its counts and
+  # schema are the backup's, which is what the old release had
+  [ -f "$BACKUP" ] || die "the backup of the unfinished deployment, $(basename "$BACKUP"), is gone"
+  CL=$(counts "$BACKUP")
+  S0=$(schema "$BACKUP")
+else
+  install -d -m 700 "$BACKUPS" || die "no backup directory"
+  # one that is there (an earlier try of the same second) is never overwritten
+  BACKUP=$BACKUPS/gate-$(date +%Y%m%dT%H%M%S)-before-$(short "$NEW")
+  n=1; stem=$BACKUP; BACKUP=$stem.db
+  while [ -e "$BACKUP" ]; do n=$((n + 1)); BACKUP=$stem-$n.db; done
+  sqlite3 "$GLOVEBOX_DB" ".timeout 10000" ".backup '$BACKUP'" || die "backup failed"
+  chmod 600 "$BACKUP" || die "backup failed"
+  echo "$OLD" > "$BACKUP.commit"
+  CL=$(counts "$GLOVEBOX_DB")
+  S0=$(schema "$GLOVEBOX_DB")
+fi
 IC=$(sqlite3 "$BACKUP" "pragma integrity_check")
 CB=$(counts "$BACKUP")
-CL=$(counts "$GLOVEBOX_DB")
-S0=$(schema "$GLOVEBOX_DB")
 MODE_OK=NO; [ "$(mode_of "$BACKUP")" = "-rw-------" ] && MODE_OK=yes
 echo "backup: mode 600: $MODE_OK, integrity $IC, counts labels/accounts/tokens $CB, equal to the live ones: $([ "$CB" = "$CL" ] && echo yes || echo NO)"
 [ $MODE_OK = yes ] || die "backup mode is not 600"
@@ -226,6 +285,7 @@ echo "backup: mode 600: $MODE_OK, integrity $IC, counts labels/accounts/tokens $
 [ -n "$S0" ] || die "the live database's schema could not be read"
 [ "$(cat "$BACKUP.commit")" = "$OLD" ] || die "backup commit file does not hold the deployed commit"
 note "backup $(basename "$BACKUP")"
+mark building
 
 # --- build, render, start, check, roll back --------------------------------------------------
 
@@ -247,18 +307,24 @@ fill() { # $1 template, $2 output, then the sed expressions
 
 render() { # only the templates that changed, and only for what is installed; the old plists stay beside
   local f cfg
+  # a resumed deployment may have rendered before: the copy beside is then the old plist, kept
   if [ $GATE_TPL = 1 ]; then
     f=$LA/$GATE.plist
-    cp -p "$f" "$f.before-deploy" || return 1
-    RENDERED_GATE=1
+    if [ $RENDERED_GATE = 0 ]; then
+      cp -p "$f" "$f.before-deploy" || return 1
+      RENDERED_GATE=1; mark building
+    fi
     fill "$R/deploy/launchd/$GATE.plist" "$f" -e "s|@REPO@|$R|g" -e "s|@HOME@|$HOME|g" -e "s|@SECRETS@|$ENVFILE|g" || return 1
   fi
   if [ $SYNC_INSTALLED = 1 ] && [ $SYNC_TPL = 1 ]; then
     f=$LA/$SYNC.plist
-    cfg=$(/usr/bin/python3 -c "$PLIST_ARG" "$f") && [ -n "$cfg" ] || return 1
+    if [ $RENDERED_SYNC = 1 ]; then cfg=$(/usr/bin/python3 -c "$PLIST_ARG" "$f.before-deploy"); else cfg=$(/usr/bin/python3 -c "$PLIST_ARG" "$f"); fi
+    [ -n "$cfg" ] || return 1
     case "$cfg" in *[\&\|\<]*) return 1 ;; esac
-    cp -p "$f" "$f.before-deploy" || return 1
-    RENDERED_SYNC=1
+    if [ $RENDERED_SYNC = 0 ]; then
+      cp -p "$f" "$f.before-deploy" || return 1
+      RENDERED_SYNC=1; mark building
+    fi
     fill "$R/deploy/launchd/$SYNC.plist" "$f" -e "s|@REPO@|$R|g" -e "s|@HOME@|$HOME|g" -e "s|@CONFIG@|$cfg|g" || return 1
   fi
 }
@@ -272,11 +338,12 @@ start_gate() {
 }
 
 check() { # a temporary token: issued, used, revoked; its value is never shown
-  local acct tok rc
+  local acct tok rc label
   acct=$(gb account list | head -1 | cut -f1)
   [ -n "$acct" ] || { echo "no account to issue a check token for"; return 1; }
-  CHECK_LABEL=deploy-check-$(date +%H%M%S)-$$
-  tok=$(gb token issue --account "$acct" --operation list_accounts --label "$CHECK_LABEL" 2>/dev/null)
+  label=deploy-check-$(date +%H%M%S)-$$-$RANDOM
+  PENDING="$PENDING $label"; PENDING=${PENDING# }
+  tok=$(gb token issue --account "$acct" --operation list_accounts --label "$label" 2>/dev/null)
   if [ -z "$tok" ]; then
     revoke_check_token
     echo "could not issue a check token"
@@ -293,16 +360,19 @@ rollback() { # the order of "Rolling back" in docs/environments.md
   step "ROLLBACK to $(short "$OLD")"
   note "rollback to $(short "$OLD") begins"
   SERVICES_DOWN=1
+  mark rollback
+  # a check token of the new release that is still active is revoked now, by the release that
+  # issued it, in the file it is in; whatever remains is tried again after the rollback and at exit
+  revoke_check_token || true
   stop_services || die "shutdown is not confirmed; nothing was rolled back"
   echo "services stopped: yes"
   build "$OLD" || die "the old release did not build; the database is untouched and the services stay stopped"
   echo "old commit checked out and virtualenv rebuilt: yes"
   if [ $RENDERED_GATE = 1 ]; then cp -p "$LA/$GATE.plist.before-deploy" "$LA/$GATE.plist" || die "the old gate plist could not be put back"; fi
   if [ $RENDERED_SYNC = 1 ]; then cp -p "$LA/$SYNC.plist.before-deploy" "$LA/$SYNC.plist" || die "the old sync plist could not be put back"; fi
-  # the backup goes back only if the schema is not the old one's, or the counts said the data is not
-  # what it was before the release started (the check of step 6)
-  if [ "$(schema "$GLOVEBOX_DB")" != "$S0" ] || [ $DATA_CHANGED = 1 ]; then
-    echo "the database was migrated or changed: restoring the backup (the migrated file is kept beside it)"
+  # the backup goes back only if the schema is not the old one's
+  if [ "$(schema "$GLOVEBOX_DB")" != "$S0" ]; then
+    echo "the database was migrated: restoring the backup (the migrated file is kept beside it)"
     [ "$(sqlite3 "$BACKUP" "pragma integrity_check")" = ok ] && [ "$(counts "$BACKUP")" = "$CB" ] \
       || die "the backup no longer verifies; nothing was restored"
     mv "$GLOVEBOX_DB" "$GLOVEBOX_DB.migrated" || die "the migrated file could not be put aside"
@@ -313,6 +383,10 @@ rollback() { # the order of "Rolling back" in docs/environments.md
     [ "$(counts "$GLOVEBOX_DB")" = "$CB" ] || die "the restored counts are not the backup's: the gate is not started; the migrated file is $GLOVEBOX_DB.migrated"
     echo "restored counts equal to the backup's: yes"
     echo "note: labels, tokens or handles written since the backup are not in it"
+    if [ -n "$PENDING" ]; then
+      echo "WARNING: a check token is still active in $(basename "$GLOVEBOX_DB").migrated (labels: $PENDING): delete that file"
+      PENDING=
+    fi
     note "database restored from $(basename "$BACKUP")"
   else
     echo "the database was not migrated: it stays as it is"
@@ -324,6 +398,7 @@ rollback() { # the order of "Rolling back" in docs/environments.md
       if launchctl bootstrap "$D" "$LA/$SYNC.plist"; then echo "sync agent loaded again"; else echo "the sync agent did not load: bootstrap it by hand"; fi
     fi
     note "rolled back to $(short "$OLD"), check pass"
+    rm -f "$MARK"
   else
     echo "OLD RELEASE CHECK FAILED: stop here and investigate (the sync agent stays unloaded)"
     note "rolled back to $(short "$OLD"), check FAILED"
@@ -358,22 +433,41 @@ S1=$(schema "$GLOVEBOX_DB")
 echo "database migrated by this release: $([ "$S1" != "$S0" ] && echo yes || echo no)"
 CN=$(counts "$GLOVEBOX_DB")
 echo "counts labels/accounts/tokens equal to before: $([ "$CN" = "$CB" ] && echo yes || echo NO)"
-[ "$CN" = "$CB" ] || { DATA_CHANGED=1; failed "the counts are not what they were before the release"; }
+if [ "$CN" != "$CB" ]; then
+  # the rollback restores the backup only after a schema change; counts that differ with the same
+  # schema are not that, so nothing is replaced: the operator looks at the live file first
+  [ "$S1" != "$S0" ] || die "the counts are not what they were before the release, and the schema is the same, so nothing is restored: the gate runs the new release on the live database; look at it (backup $(basename "$BACKUP") is untouched)"
+  failed "the counts are not what they were before the release"
+fi
 if check; then
   echo "check: pass"; note "check pass"
 else
   failed "check failed"
 fi
 SERVICES_DOWN=0
+rm -f "$MARK"
 
 step "7 the sync agent"
+SYNC_SETTLED=1
 if [ $SYNC_INSTALLED = 1 ] && [ $SYNC_WAS_LOADED = 1 ]; then
   N0=$(runs)
-  launchctl bootstrap "$D" "$LA/$SYNC.plist" || die "sync agent bootstrap failed (the gate is fine)"
+  launchctl bootstrap "$D" "$LA/$SYNC.plist" || die "sync agent bootstrap failed (the gate is fine): bootstrap it by hand, launchctl bootstrap $D $LA/$SYNC.plist"
   echo "loaded; waiting for its first run (up to 3 min)"
   for i in $(seq 1 36); do sleep 5; [ "$(runs)" -gt "$N0" ] && ! running $SYNC && break; done
-  [ "$(runs)" -gt "$N0" ] && echo "first run seen: yes" || echo "first run seen: NO (look at the log of the agent)"
-  tail -n 12 "$SYNC_LOG" 2>/dev/null | grep -E "scheduled run at|state:|stopped|left as they are|could not be read|denied|longer than"
+  # The run says when it began, first, and its state last: a start with no state is not an outcome.
+  BLOCK=$(awk -v n=$((N0 + 1)) '/scheduled run at/ {c++} c == n' "$SYNC_LOG" 2>/dev/null)
+  RUN_STATE=$(printf '%s\n' "$BLOCK" | sed -n 's/^state: //p' | tail -n 1)
+  printf '%s\n' "$BLOCK" | grep -E "scheduled run at|state:|stopped|left as they are|could not be read|denied|longer than"
+  if [ "$(runs)" -le "$N0" ]; then
+    SYNC_OUTCOME="NOT SEEN: no scheduled run began (look at the log of the agent)"; SYNC_SETTLED=0
+  elif running $SYNC; then
+    SYNC_OUTCOME="UNFINISHED: the run began and is still running"; SYNC_SETTLED=0
+  elif [ -z "$RUN_STATE" ]; then
+    SYNC_OUTCOME="UNKNOWN: the run began and ended without a state (look at the log of the agent)"; SYNC_SETTLED=0
+  else
+    SYNC_OUTCOME="finished, state $RUN_STATE"
+  fi
+  echo "first run: $SYNC_OUTCOME"
   SYNC_CFG=$(/usr/bin/python3 -c "$PLIST_ARG" "$LA/$SYNC.plist") && gb contacts status --config "$SYNC_CFG" | head -1
   echo "interpreter path unchanged: $([ "$(readlink -f "$R/.venv/bin/python")" = "$P0" ] && echo yes || echo NO)"
 elif [ $SYNC_INSTALLED = 1 ]; then
@@ -382,5 +476,11 @@ else
   echo "not installed"
 fi
 
-note "deploy done at $(short HEAD)"
-echo; echo "deployed $(short HEAD). Backup: $(basename "$BACKUP") (delete by hand once you no longer want to go back)."
+if [ $SYNC_SETTLED = 1 ]; then
+  note "deploy done at $(short HEAD)${SYNC_OUTCOME:+; sync first run $SYNC_OUTCOME}"
+  echo; echo "deployed $(short HEAD). Backup: $(basename "$BACKUP") (delete by hand once you no longer want to go back)."
+else
+  note "deployed $(short HEAD); sync first run $SYNC_OUTCOME"
+  echo; echo "deployed $(short HEAD), gate checked, BUT the sync agent's first run is not known to have finished: $SYNC_OUTCOME. Backup: $(basename "$BACKUP")."
+  exit 3
+fi

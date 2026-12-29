@@ -141,11 +141,20 @@ def launchctl(args: list[str]) -> int:
 
 
 def first_run() -> None:
-    state = flag("sync_state") or "ok"
+    """The log of a scheduled run: it says when it began, first (the marker), and `state:` last.
+    `sync_run` is `unfinished` (the marker, and the run goes on for ever), `no_outcome` (the
+    marker and a fixed line of a run the limit ended, never a state) or, by default, whole."""
+    mode = flag("sync_run") or "whole"
     log_file = HOME / "Library" / "Logs" / "glovebox" / "contacts-sync.log"
     log_file.parent.mkdir(parents=True, exist_ok=True)
     with log_file.open("a", encoding="utf-8") as handle:
-        handle.write(f"contacts sync: scheduled run at 2026-12-29T10:00\nstate: {state}\n")
+        handle.write("contacts sync: scheduled run at 2026-12-29T10:00\n")
+        if mode == "no_outcome":
+            handle.write("glovebox: the Contacts sync ran longer than 5 minutes and was stopped\n")
+        elif mode == "whole":
+            handle.write(f"state: {flag('sync_state') or 'ok'}\n")
+    if mode == "unfinished":
+        (STATE / "running" / "glovebox.prod.contacts-sync").write_text("forever", encoding="utf-8")
 
 
 def lsof(args: list[str]) -> int:
@@ -308,6 +317,13 @@ def glovebox(args: list[str]) -> int:
     elif args[:2] == ["token", "list"]:
         if flag("token_list_fails") is not None:
             return 1
+        failing = flag("token_list_fails_first")  # a transient failure: the first N listings
+        if failing is not None:
+            seen = STATE / "token_lists"
+            count = int(seen.read_text(encoding="utf-8")) + 1 if seen.exists() else 1
+            seen.write_text(str(count), encoding="utf-8")
+            if count <= int(failing):
+                return 1
         for ident, label, revoked in connection.execute("select id, label, revoked from tokens"):
             state = f"revoked {revoked}" if revoked else "active"
             print(f"{ident}\t{state}\tnow\tall\tlist_accounts\t{label}")
