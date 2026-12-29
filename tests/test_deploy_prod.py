@@ -978,9 +978,11 @@ def test_a_sync_agent_that_does_not_load_after_a_good_check_leaves_the_gate_alon
     run = world.run()
 
     assert run.code == 1
-    assert "sync agent bootstrap failed (the gate is fine)" in run.out
+    assert "the sync agent is not confirmed loaded again (the gate is fine)" in run.out
+    assert "gate loaded: yes; sync agent loaded: no" in run.out
     assert "check: pass" in run.out
     assert world.head() == world.shas["new"]
+    assert world.unfinished.exists()  # a failed reload is not a finished deployment (GLB-4.09)
 
 
 def test_a_gate_that_never_listens_is_a_failed_start(world: DeployWorld) -> None:
@@ -1523,3 +1525,245 @@ def test_a_migrated_file_of_an_earlier_rollback_is_not_overwritten(world: Deploy
     assert "of an earlier rollback is still there" in run.out
     assert kept.read_text() == "an earlier rollback's file"
     assert "release_table" in world.tables()  # nothing was restored
+
+
+# --- the sync agent's reload is part of a finished deploy or rollback (GLB-4.09) ----------------
+#
+# If the sync agent was loaded when the deployment began, `unfinished` stays until launchd lists it
+# again, on a deploy and on a rollback, and neither a retry nor `--resume` reports success before.
+
+SYNC_LOG = Path("Library") / "Logs" / "glovebox" / "contacts-sync.log"
+KINDS = pytest.mark.parametrize("kind", ["deploy", "rollback"])
+SIGNALS = pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGKILL])
+# per kind: the phase the mark names, and the release that is checked out when the run stops
+PHASE = {"deploy": "reload", "rollback": "rollback-reload"}
+CHECKED_OUT = {"deploy": "new", "rollback": "old"}
+
+
+def prepare(world: DeployWorld, kind: str) -> str:
+    """What `kind` needs: a rollback is of a release whose check fails. Returns the answers."""
+    if kind == "deploy":
+        return "y\n"
+    world.publish("broken", {}, broken=True, ci=GOOD)
+    return "y\ny\n"
+
+
+def reload_that_fails(world: DeployWorld, kind: str, fault: str) -> Run:
+    """A deploy or rollback whose sync agent reload goes wrong the way `fault` says."""
+    answers = prepare(world, kind)
+    world.flag(fault)
+    run = world.run(answers=answers)
+    world.unflag(fault)
+    return run
+
+
+def interrupted_reload(world: DeployWorld, kind: str, sig: signal.Signals) -> str:
+    """A deploy or rollback signalled (the process group) while `launchctl bootstrap` of the sync
+    agent has not answered; returns what it printed."""
+    answers = prepare(world, kind)
+    world.flag("bootstrap_hangs_sync")
+    process = world.start(answers=answers)
+    started = world.state / "bootstrap_started"
+    for _ in range(300):
+        if started.exists():
+            break
+        time.sleep(0.1)
+    assert started.exists()
+    os.killpg(process.pid, sig)
+    out, _ = process.communicate(timeout=60)
+    world.unflag("bootstrap_hangs_sync")
+    return out
+
+
+def assert_still_unfinished(world: DeployWorld, kind: str, run: Run) -> None:
+    """The obligation is on disk and nothing the run said or logged reads as a finished one."""
+    assert f"phase={PHASE[kind]}\n" in world.unfinished.read_text()
+    assert "sync_was_loaded=1\n" in world.unfinished.read_text()
+    assert not (world.state / "loaded" / SYNC).exists()
+    assert world.head() == world.shas[CHECKED_OUT[kind]]
+    assert "deploy done" not in run.log
+    assert "already deployed" not in run.out
+    assert "sync agent loaded again" not in run.out
+    assert "first run" not in run.out
+
+
+@KINDS
+@pytest.mark.parametrize("fault", ["bootstrap_fails_sync", "bootstrap_unlisted_sync"])
+def test_a_reload_that_fails_or_is_not_listed_leaves_the_deployment_unfinished(
+    world: DeployWorld, kind: str, fault: str
+) -> None:
+    run = reload_that_fails(world, kind, fault)
+
+    assert run.code == 1
+    assert_still_unfinished(world, kind, run)
+    assert "not confirmed loaded" in run.out.lower()
+
+
+@KINDS
+@SIGNALS
+def test_an_interrupted_reload_leaves_the_deployment_unfinished(
+    world: DeployWorld, kind: str, sig: signal.Signals
+) -> None:
+    out = interrupted_reload(world, kind, sig)
+
+    assert_still_unfinished(world, kind, world.result(1, out))
+
+
+@KINDS
+@pytest.mark.parametrize("how", ["fails", "interrupted"])
+def test_a_retry_without_resume_is_refused_and_touches_no_service(
+    world: DeployWorld, kind: str, how: str
+) -> None:
+    if how == "fails":
+        reload_that_fails(world, kind, "bootstrap_fails_sync")
+    else:
+        interrupted_reload(world, kind, signal.SIGKILL)
+    before = world.unfinished.read_text()
+    seen = len(world.result(0, "").calls)
+
+    retry = world.run()
+
+    assert retry.code == 1
+    assert "--resume" in retry.out and "sync agent" in retry.out
+    assert "nothing to do" not in retry.out
+    assert not [call for call in retry.calls[seen:] if "bootstrap" in call or "bootout" in call]
+    assert world.unfinished.read_text() == before
+    assert not (world.state / "loaded" / SYNC).exists()
+
+
+@KINDS
+def test_resume_while_the_reload_still_fails_reports_no_success_and_keeps_the_obligation(
+    world: DeployWorld, kind: str
+) -> None:
+    reload_that_fails(world, kind, "bootstrap_fails_sync")
+    world.flag("bootstrap_fails_sync")
+
+    for _ in range(2):
+        run = world.run("--resume")
+        assert run.code == 1
+        assert_still_unfinished(world, kind, run)
+    world.unflag("bootstrap_fails_sync")
+
+    last = world.run("--resume")  # the obligation survived both: this one meets it
+
+    assert f"started sync at {world.short(CHECKED_OUT[kind])}" in last.calls
+    assert (world.state / "loaded" / SYNC).exists()
+    assert not world.unfinished.exists()
+
+
+@KINDS
+@pytest.mark.parametrize("how", ["fails", "interrupted"])
+def test_resume_loads_the_agent_and_only_then_finishes(
+    world: DeployWorld, kind: str, how: str
+) -> None:
+    if how == "fails":
+        reload_that_fails(world, kind, "bootstrap_fails_sync")
+    else:
+        interrupted_reload(world, kind, signal.SIGTERM)
+
+    run = world.run("--resume")
+
+    assert (world.state / "loaded" / SYNC).exists()
+    assert not world.unfinished.exists()
+    assert world.active_check_tokens() == []
+    if kind == "deploy":
+        assert run.code == 0, run.out
+        assert "first run: finished, state ok" in run.out
+        assert f"deploy done at {world.short('new')}" in run.log
+        assert world.run().out.count("already deployed - nothing to do") == 1
+    else:
+        assert run.code == 1, run.out  # a rolled-back release is never a deployed one
+        assert "sync agent loaded again" in run.out
+        assert "NOT deployed" in run.out
+        assert f"rolled back to {world.short('old')}, check pass" in run.log
+        assert world.head() == world.shas["old"]
+
+
+@KINDS
+def test_an_agent_that_is_loaded_by_the_time_of_the_resume_is_confirmed_not_loaded_again(
+    world: DeployWorld, kind: str
+) -> None:
+    log_file = world.home / SYNC_LOG
+    log_file.parent.mkdir(parents=True)
+    log_file.write_text("contacts sync: scheduled run at 2026-12-28T09:00\nstate: ok\n")
+    interrupted_reload(world, kind, signal.SIGKILL)
+    (world.state / "loaded" / SYNC).touch()  # it loaded, and ran, before the kill landed
+    with log_file.open("a") as handle:
+        handle.write("contacts sync: scheduled run at 2026-12-29T10:00\nstate: held\n")
+    seen = len(world.result(0, "").calls)
+
+    run = world.run("--resume")
+
+    assert not [call for call in run.calls[seen:] if "bootstrap" in call]
+    assert not world.unfinished.exists()
+    if kind == "deploy":
+        assert run.code == 0, run.out
+        assert "first run: finished, state held" in run.out  # the first run after the bootstrap
+
+
+@KINDS
+def test_resume_does_not_finish_while_the_gate_is_not_listening(
+    world: DeployWorld, kind: str
+) -> None:
+    reload_that_fails(world, kind, "bootstrap_fails_sync")
+    (world.state / "listening").unlink()
+
+    run = world.run("--resume")
+
+    assert run.code == 1
+    assert "not listening" in run.out
+    assert world.unfinished.exists()
+    assert not (world.state / "loaded" / SYNC).exists()
+
+
+@KINDS
+def test_resume_does_not_finish_while_a_check_token_is_not_confirmed_revoked(
+    world: DeployWorld, kind: str
+) -> None:
+    reload_that_fails(world, kind, "bootstrap_fails_sync")
+    label = plant_a_token_to_revoke(world)
+    world.flag("token_list_fails")
+
+    run = world.run("--resume")
+
+    assert run.code == 1
+    assert f"labels: {label}" in run.out
+    assert world.unfinished.exists()
+    assert not (world.state / "loaded" / SYNC).exists()
+
+
+@KINDS
+def test_resume_of_a_reload_takes_no_other_target(world: DeployWorld, kind: str) -> None:
+    reload_that_fails(world, kind, "bootstrap_fails_sync")
+
+    run = world.run("--resume", world.shas["old"])
+
+    assert run.code == 1
+    assert "no other target" in run.out
+    assert world.unfinished.exists()
+    assert not (world.state / "loaded" / SYNC).exists()
+
+
+@KINDS
+def test_a_normal_run_confirms_the_reload_and_leaves_nothing_behind(
+    world: DeployWorld, kind: str
+) -> None:
+    run = world.run(answers=prepare(world, kind))
+
+    assert run.code == (0 if kind == "deploy" else 1), run.out
+    assert (world.state / "loaded" / SYNC).exists()
+    assert not world.unfinished.exists()
+
+
+def test_an_agent_that_was_not_loaded_leaves_no_obligation_after_a_rollback(
+    tmp_path: Path,
+) -> None:
+    world = DeployWorld(tmp_path, sync="unloaded")
+    world.publish("broken", {}, broken=True, ci=GOOD)
+
+    run = world.run(answers="y\ny\n")
+
+    assert run.code == 1
+    assert not world.unfinished.exists()
+    assert not (world.state / "loaded" / SYNC).exists()
+    assert not run.called("started sync")
