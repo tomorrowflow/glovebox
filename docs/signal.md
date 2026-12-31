@@ -53,6 +53,12 @@ The bridge answers the gate with a status the gate already maps (ticket 08), nev
 
 **What the tests cannot show.** The stand-in for `signal-cli` imitates the probe's answer and the words of a loss; the shape of a real `listDevices` result and error, and the words a removed device produces, are checked only by acceptance step 8. If the real error does not contain a marker, the account reads `stale` (never `current`) and the markers in `SESSION_LOST_MARKERS` need extending to get `blocked`. A message whose sender is neither a number nor an ID, and the operator's own messages (sync messages from other devices), are not items, as with iMessage.
 
+## The notice of arrivals (GLB-5.03)
+
+The gate classifies a message when it arrives, not when an agent next reads (`docs/inference.md`, "Classify on arrival, not on read"), and for Signal the bridge is what knows: it counts the notifications `signal-cli` delivers over its JSON-RPC output, a message from someone else, one of the operator's own from another device, or one the history could not keep (which the document says as a gap), and never a receipt, a typing notice or a call. The gate holds one long request open, `GET /arrivals?after=N&wait=S`, with the bearer token it reads the document with; the bridge answers with `{"arrivals": COUNT}` as soon as its count is not `N` (or after `S` seconds, at most 25), the gate then reads the document as a read does and a worker classifies what is new. The first request has no `after` and is answered at once; a bridge that restarted and counts from the start again differs from the gate's `N` and is news too.
+
+It is the same kind of request as the document's: GET only, the same token (401 without it), a malformed `after` or `wait` is 400, any other method 405, and nothing it does changes the history. It carries a count and no message, sender or time. A bridge that has no such path (an older one, the throwaway stack's stand-in) or cannot be reached is asked again every `GLOVEBOX_ARRIVAL_POLL_SECONDS` instead, and a refresh says what is wrong with it (`stale` or `blocked`) as ever. Tests: `tests/test_signal_notice.py`, and `tests/test_arrival_gate.py` end to end over the real bridge.
+
 ## Local history, and who can read it
 
 The bridge's data directory (default `~/.local/share/glovebox-signal`, `--data-dir`) is created mode `0700` and refused if it is open to group or others. Two things live there:

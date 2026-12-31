@@ -5,7 +5,9 @@ the maintained `signal-cli` (JSON-RPC mode, linked to the operator's account), k
 received messages, and the text of those the operator wrote on their other devices, for the
 30-day window in a local history and serves them to the gate as the messenger document of
 `glovebox.sources.parse_conversations`. It holds the raw text and a
-session that could send (ADR 0004, 0005): agents never reach it, the gate asks it with GET only,
+session that could send (ADR 0004, 0005): agents never reach it, the gate asks it with GET only
+(of the document, and of a notice that a message arrived, so that it reads when there is
+something to read),
 and the bridge itself writes exactly one kind of request to `signal-cli`, the read-only
 `listDevices` query that proves the session is still linked (`PROBE_METHOD`); it sends no
 message, reaction, receipt or deletion and changes nothing on Signal's side.

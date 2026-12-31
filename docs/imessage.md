@@ -50,6 +50,8 @@ Every account entry reports `read_only_enforcement`. For iMessage it is **`gatew
 
 If a bridge is used instead of the local file (the stand-in does this), the gate makes one request, `GET` of the configured location, and no other method; a test records every request the stand-in receives and asserts that.
 
+**A new message is noticed without a read (GLB-5.03).** The gate looks at the size and modification time of `chat.db` and its write-ahead log `chat.db-wal` every second, without opening either, and refreshes the account once they have been still for a second, so that what arrives is classified before anyone asks (`docs/inference.md`, "Classify on arrival, not on read"). Looking at a file's size is not a read of the database, and the refresh is the one a read makes, with the same read-only connection. Over HTTP the account is refreshed at `GLOVEBOX_ARRIVAL_POLL_SECONDS`.
+
 ## A separate bridge, if one is ever needed
 
 None is needed today. If the gate is ever moved off the Mac, a bridge on the Mac would serve the messenger document over HTTP (the stand-in's shape: `account`, and `conversations` with `messages`) and the gate would read it as an `imessage` account with an `http(s)` source:

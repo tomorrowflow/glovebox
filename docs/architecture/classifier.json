@@ -11,7 +11,8 @@
     {"id": "store", "label": "SQLite store", "sub": "cache: keyed text digest + config digest", "row": 2, "col": 1},
     {"id": "quarantine", "label": "QuarantinedClassifier", "sub": "classification.py, validate()", "focal": true, "row": 1, "col": 2},
     {"id": "stub", "label": "Stub classifier", "sub": "stub.py, no tools, no credentials", "row": 0, "col": 3},
-    {"id": "validator", "label": "Output validator", "sub": "output.py release()", "row": 2, "col": 3}
+    {"id": "validator", "label": "Output validator", "sub": "output.py release()", "row": 2, "col": 3},
+    {"id": "arrival", "label": "ArrivalWatcher", "sub": "arrival.py, one watch for each account", "row": 2, "col": 0}
   ],
   "edges": [
     {"from": "config", "to": "quarantine", "label": "topic list, deadline range", "kind": "primary"},
@@ -21,7 +22,8 @@
     {"from": "worker", "to": "store", "label": "commit each result"},
     {"from": "quarantine", "to": "stub", "label": "text + topics only", "kind": "primary"},
     {"from": "stub", "to": "quarantine", "label": "raw output, untrusted"},
-    {"from": "tool", "to": "validator", "label": "validated fields only"}
+    {"from": "tool", "to": "validator", "label": "validated fields only"},
+    {"from": "arrival", "to": "tool", "label": "a read's refresh, no read"}
   ],
   "evidence": [
     {"id": "config", "file": "src/glovebox/classifier_config.py", "line": 66, "note": "Read once at startup from the operator's JSON file; topic names and descriptions stay here and are never served."},
@@ -38,6 +40,8 @@
     {"id": "worker>store", "file": "src/glovebox/background.py", "line": 169},
     {"id": "quarantine>stub", "file": "src/glovebox/classification.py", "line": 147, "note": "The interface takes the text, the topic list and the reference time; a messenger item's request for values also takes the earlier messages of its own thread, and nothing else."},
     {"id": "stub>quarantine", "file": "src/glovebox/classification.py", "line": 155},
-    {"id": "tool>validator", "file": "src/glovebox/tool.py", "line": 375}
+    {"id": "tool>validator", "file": "src/glovebox/tool.py", "line": 375},
+    {"id": "arrival", "file": "src/glovebox/arrival.py", "line": 260, "note": "One watch and one thread for each mail and messenger account: the size and time of a local store's files, the Signal bridge's notice, IMAP IDLE or a poll. It classifies nothing and reads no message; it only asks the gate to refresh the account (GLB-5.03)."},
+    {"id": "arrival>tool", "file": "src/glovebox/tool.py", "line": 354, "note": "Under the same lock as a read, through the same MailboxRefresh, which wakes the same worker; skipped if a read has refreshed the account since the signal."}
   ]
 }
