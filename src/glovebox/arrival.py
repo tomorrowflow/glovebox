@@ -6,7 +6,8 @@ A read refreshes the accounts it selects and wakes the background classifier (AD
 unclassified, and the first questions of the next read (what is urgent, what waits for a reply)
 were answered from the few items that had been. This module is the other trigger: one watch for
 each account says that something may have arrived, and the watcher then makes the same refresh a
-read makes, through the same lock, which stores what the source gave and wakes the same worker.
+read makes, which stores what the source gave and wakes the same worker. The source is read
+with no lock held, so that a slow one holds up no read; the lock is taken to store.
 Nothing here reads a message, keeps one or classifies one.
 
 A watch is only a signal, and a signal that is wrong costs one refresh, so each is the cheapest
@@ -168,10 +169,11 @@ class BridgeNotice:
                 count = self._ask()
             except _NoNotice:
                 return not stop.wait(self._timing.poll)
-            if self._after is None:
+            first = self._after is None
+            if first or count != self._after:
                 self._after = count
-            elif count != self._after:
-                self._after = count
+                # A count taken only now, because `begin` could not, may hold a message that
+                # came after the refresh that caught up: that is an arrival too.
                 return True
         return False
 
@@ -227,11 +229,19 @@ class ImapIdle:
             if not self._supported:
                 return not stop.wait(self._timing.poll)
             try:
-                arrived = self._session(timedelta(seconds=self._timing.idle), stop)
+                if self._seen is None:
+                    # `begin` could not take the baseline. One taken only now may include a
+                    # message that came after the refresh that caught up, so it is an arrival,
+                    # said at once and not after a whole session of waiting.
+                    self._session(timedelta(0), stop)
+                    if self._seen is not None:
+                        return True
+                    if not self._supported:
+                        continue
+                if self._session(timedelta(seconds=self._timing.idle), stop):
+                    return True
             except imapmail.MailboxError:
                 return not stop.wait(self._timing.poll)
-            if arrived:
-                return True
         return False
 
     def _session(self, limit: timedelta, stop: threading.Event) -> bool:
@@ -268,9 +278,15 @@ def _watch_of(account: Account, timing: Timing) -> Watch:
     return Polling(timing.poll)
 
 
+_Source = tuple[str, str, Path | None, tuple[int, int, int, int] | None]
+
+
 @dataclass
 class _Following:
     account: Account
+    # What the account's watch depends on, as it was before the watch was made (`_source_of`).
+    # It is kept so that a change is a difference from this, never from another look just now.
+    source: _Source
     stop: threading.Event
     thread: threading.Thread
 
@@ -344,16 +360,19 @@ class ArrivalWatcher:
         }
         for handle, following in list(self._following.items()):
             account = wanted.get(handle)
-            if account is None or _source_of(account) != _source_of(following.account):
+            if account is None or _source_of(account) != following.source:
                 following.stop.set()
                 del self._following[handle]
         for handle, account in wanted.items():
             if handle not in self._following and not self._stopped.is_set():
+                # Taken before the watch reads the credentials: a file rewritten in between is
+                # followed anew once more, and one rewritten after is a difference from this.
+                source = _source_of(account)
                 stop = threading.Event()
                 thread = threading.Thread(
                     target=self._follow, args=(account, stop), name="arrival-account", daemon=True
                 )
-                self._following[handle] = _Following(account, stop, thread)
+                self._following[handle] = _Following(account, source, stop, thread)
                 thread.start()
 
     def _follow(self, account: Account, stop: threading.Event) -> None:
@@ -386,10 +405,11 @@ class ArrivalWatcher:
 CREDENTIAL_WATCH_KINDS = frozenset({"signal", *IMAP_MAIL_KINDS})
 
 
-def _source_of(account: Account) -> tuple[str, str, Path | None, tuple[int, int] | None]:
+def _source_of(account: Account) -> _Source:
     """What an account's watch depends on: when it changes, the account is followed anew. A
-    watch that holds a login or a token also depends on its file, so that a password the operator
-    changed is not tried on every poll with the old one."""
+    watch that holds a login or a token also depends on its file, by its identity, size and
+    times, so that a password the operator changed, in place or by a new file put in its
+    place, is not tried on every poll with the old one."""
     stamp = None
     if account.kind in CREDENTIAL_WATCH_KINDS and account.credentials is not None:
         try:
@@ -397,5 +417,5 @@ def _source_of(account: Account) -> tuple[str, str, Path | None, tuple[int, int]
         except OSError:
             pass
         else:
-            stamp = (status.st_mtime_ns, status.st_size)
+            stamp = (status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
     return account.kind, account.source, account.credentials, stamp

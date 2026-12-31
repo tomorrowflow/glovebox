@@ -34,14 +34,14 @@
     {"id": "stub", "file": "src/glovebox/stub.py", "line": 44, "note": "Deterministic stand-in for a model; real inference is a later ticket."},
     {"id": "validator", "file": "src/glovebox/output.py", "line": 183, "note": "The one exit; its schema has no free string, so nothing of the raw output can leave."},
     {"id": "config>quarantine", "file": "src/glovebox/server.py", "line": 51},
-    {"id": "tool>store", "file": "src/glovebox/refresh.py", "line": 130},
-    {"id": "tool>worker", "file": "src/glovebox/refresh.py", "line": 96},
+    {"id": "tool>store", "file": "src/glovebox/refresh.py", "line": 180},
+    {"id": "tool>worker", "file": "src/glovebox/refresh.py", "line": 143},
     {"id": "worker>quarantine", "file": "src/glovebox/background.py", "line": 168, "note": "Holds no lock while the model answers."},
     {"id": "worker>store", "file": "src/glovebox/background.py", "line": 169},
     {"id": "quarantine>stub", "file": "src/glovebox/classification.py", "line": 147, "note": "The interface takes the text, the topic list and the reference time; a messenger item's request for values also takes the earlier messages of its own thread, and nothing else."},
     {"id": "stub>quarantine", "file": "src/glovebox/classification.py", "line": 155},
-    {"id": "tool>validator", "file": "src/glovebox/tool.py", "line": 437},
-    {"id": "arrival", "file": "src/glovebox/arrival.py", "line": 278, "note": "One watch and one thread for each mail and messenger account: the size and time of a local store's files, the Signal bridge's notice, IMAP IDLE or a poll. It classifies nothing and reads no message; it only asks the gate to refresh the account (GLB-5.03)."},
-    {"id": "arrival>tool", "file": "src/glovebox/tool.py", "line": 354, "note": "Under the same lock as a read, through the same MailboxRefresh, which wakes the same worker; skipped if a read has refreshed the account since the signal."}
+    {"id": "tool>validator", "file": "src/glovebox/tool.py", "line": 453},
+    {"id": "arrival", "file": "src/glovebox/arrival.py", "line": 294, "note": "One watch and one thread for each mail and messenger account: the size and time of a local store's files, the Signal bridge's notice, IMAP IDLE or a poll. It classifies nothing and reads no message; it only asks the gate to refresh the account (GLB-5.03)."},
+    {"id": "arrival>tool", "file": "src/glovebox/tool.py", "line": 360, "note": "Through the same MailboxRefresh as a read, which wakes the same worker. The source is read with no lock held; the gate's lock is taken only to store. Skipped if a read has refreshed the account since the signal."}
   ]
 }

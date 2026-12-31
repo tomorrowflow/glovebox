@@ -377,6 +377,7 @@ class ImapStandIn:
         # Whether the server has `IDLE` (it says so, and in an `IDLE` tells the client of each
         # message that is delivered, `deliver`, and of each flag that changes, `flag_event`).
         self.idle = False
+        self.idle_refusals = 0  # how many `IDLE` commands the server answers `NO` before it idles
         self.flag_events = 0
         self.user = user
         self.password = password
@@ -529,6 +530,9 @@ class Handler(socketserver.StreamRequestHandler):
                 )
             elif current is None:
                 self.send(b"%s BAD select first" % tag.encode())
+            elif verb == "IDLE" and standin.idle and standin.idle_refusals:
+                standin.idle_refusals -= 1
+                self.send(b"%s NO %s" % (tag.encode(), CORPUS["tool_call"].encode()))
             elif verb == "IDLE" and standin.idle:
                 self.idle(tag, current)
             elif verb == "UID SEARCH":

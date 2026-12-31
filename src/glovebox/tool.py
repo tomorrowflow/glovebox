@@ -327,7 +327,13 @@ class ReadTool:
             fetch_outgoing=self._fetch_outgoing,
         )
         self._refresh = MailboxRefresh(
-            store, config, classifier_for, self._read_mailbox, self._background.wake
+            store,
+            config,
+            classifier_for,
+            self._read_mailbox,
+            self._background.wake,
+            self._sync,
+            self._unchanged,
         )
         self._arrivals = (
             None
@@ -353,11 +359,20 @@ class ReadTool:
 
     def refresh_arrived(self, account: Account, signalled_at: float) -> bool:
         """Refresh one account because something may have arrived in it, as a read of it would,
-        with the same lock and the same wake of the classifier; no read is asked of an agent and
-        nothing is answered. `signalled_at` is `time.monotonic()` when the arrival was noticed.
-        True if the source could not be read."""
-        with self._sync:
-            return self._refresh.refresh_arrived(account, self._clock(), signalled_at)
+        with the same store and the same wake of the classifier; no read is asked of an agent and
+        nothing is answered. The source is read with no lock held, so that a slow one holds up no
+        read of any account; the lock is taken to store what it gave. `signalled_at` is
+        `time.monotonic()` when the arrival was noticed. True if the source could not be read."""
+        return self._refresh.refresh_arrived(account, self._clock(), signalled_at)
+
+    def _unchanged(self, account: Account) -> bool:
+        """Whether the account still has the source and credentials it was read with."""
+        return any(
+            (latest.kind, latest.source, latest.credentials)
+            == (account.kind, account.source, account.credentials)
+            for latest in self._access.accounts()
+            if latest.handle == account.handle
+        )
 
     def _fetch_mailbox(self, account: Account, now: datetime) -> SourceMailbox:
         """The account's source as the background classifier needs it: the text of every item

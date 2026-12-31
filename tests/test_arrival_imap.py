@@ -131,7 +131,9 @@ def test_the_watch_says_so_when_a_message_is_delivered_and_not_for_a_flag() -> N
     with imap_serving([a_mail(1)]) as standin:
         standin.idle = True
         timing = Timing(poll=0.05, idle=0.4, settle=0.01)
-        waiting = Waiting(ImapIdle(imapmail.location_of(standin.url), login(), timing))
+        watch = ImapIdle(imapmail.location_of(standin.url), login(), timing)
+        watch.begin()
+        waiting = Waiting(watch)
         try:
             time.sleep(0.2)
             standin.flag_event()
@@ -173,10 +175,31 @@ def test_a_message_that_comes_between_begin_and_the_first_wait_is_an_arrival() -
             waiting.close()
 
 
+def test_a_baseline_taken_only_after_begin_was_refused_is_an_arrival_and_not_a_baseline() -> None:
+    with imap_serving([a_mail(1)]) as standin:
+        standin.idle = True
+        standin.idle_refusals = 1  # the session of `begin` is refused
+        watch = ImapIdle(
+            imapmail.location_of(standin.url), login(), Timing(poll=0.05, idle=0.4, settle=0.01)
+        )
+        watch.begin()
+        waiting = Waiting(watch)
+        try:
+            # The next session learns where the inbox is, which may be past what the refresh that
+            # caught up has read: so it says so, once.
+            until(lambda: waiting.said == [True], "the recovered baseline to be an arrival")
+            time.sleep(0.6)
+            assert waiting.said == [True]
+        finally:
+            waiting.close()
+
+
 def test_a_session_ends_within_a_second_of_the_stop_and_does_not_outlive_it() -> None:
     with imap_serving([a_mail(1)]) as standin:
         standin.idle = True
         watch = ImapIdle(imapmail.location_of(standin.url), login(), Timing(poll=0.05, idle=600))
+        watch.begin()
+        standin.commands.clear()
         waiting = Waiting(watch)
         until(lambda: standin.commands.count("IDLE") == 1, "the session to be idling")
         began = time.monotonic()

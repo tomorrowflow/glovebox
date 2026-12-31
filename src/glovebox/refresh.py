@@ -13,7 +13,9 @@ import logging
 import math
 import time
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
+from typing import Any
 
 from glovebox.access import Account
 from glovebox.classification import PENDING, UNAVAILABLE, QuarantinedClassifier
@@ -52,7 +54,11 @@ def read_accounts[T](
 
 
 class MailboxRefresh:
-    """Stores what the sources of a read's mailbox accounts gave, complete or partial."""
+    """Stores what the sources of a read's mailbox accounts gave, complete or partial.
+
+    A read calls `refresh` with the gate's lock (`sync`) held, for the whole of it. An arrival
+    calls `refresh_arrived` with no lock held: the source is read without one, so that a slow
+    source holds up nobody, and only what it gave is stored, under `sync`."""
 
     def __init__(
         self,
@@ -61,18 +67,25 @@ class MailboxRefresh:
         classifier_for: Callable[[str], QuarantinedClassifier],
         fetch: Callable[[Account, datetime], SourceMailbox],
         wake: Callable[[], None],
+        sync: AbstractContextManager[Any],
+        unchanged: Callable[[Account], bool],
     ) -> None:
+        """`unchanged` says whether the account still has the source and credentials it was read
+        with, for what an arrival read with no lock held and is about to store."""
         self._store = store
         self._config = config
         self._classifier_for = classifier_for
         self._fetch = fetch
         self._wake = wake
-        # When the last complete read of each account began, by handle (`time.monotonic()`).
-        # Call `refresh` and `refresh_arrived` with the gate's lock held: this is its state.
+        self._sync = sync
+        self._unchanged = unchanged
+        # When the last complete read of each account began, by handle (`time.monotonic()`);
+        # written and read with `sync` held.
         self._complete_since: dict[str, float] = {}
 
     def refresh(self, accounts: Sequence[Account], now: datetime) -> bool:
-        """Read the accounts' sources and store what they gave. True if any could not be read.
+        """Read the accounts' sources and store what they gave, with `sync` held by the caller.
+        True if any could not be read.
 
         A source that failed part way has its partial fetch stored as it fails. The complete
         fetches are stored once every account has been tried, and the worker is woken after
@@ -83,9 +96,43 @@ class MailboxRefresh:
 
         def read(account: Account) -> SourceMailbox:
             began[account.handle] = time.monotonic()
-            return self._read(account, now)
+            return self._read(account, now, nullcontext(), lambda _: True)
 
         fetched, failed = read_accounts(accounts, read)
+        return self._commit(fetched, failed, began, now)
+
+    def refresh_arrived(self, account: Account, now: datetime, signalled_at: float) -> bool:
+        """The refresh of one account that a signal of arrival asks for (`glovebox.arrival`;
+        `signalled_at` is `time.monotonic()` when it was noticed), made with `sync` not held.
+        True if the source could not be read.
+
+        It is the read's refresh, with the source read before the lock is taken. It is not made
+        if a read has made a complete one that began since the signal, which has what the signal
+        came for, and what it read is not stored if such a read began while it was reading
+        (that one's is newer, and a complete read replaces the window), or if the account has
+        another source meanwhile."""
+        with self._sync:
+            if self._complete_since.get(account.handle, -math.inf) >= signalled_at:
+                return False
+        began = {account.handle: time.monotonic()}
+        fetched, failed = read_accounts(
+            [account], lambda a: self._read(a, now, self._sync, self._unchanged)
+        )
+        with self._sync:
+            if self._complete_since.get(account.handle, -math.inf) > began[account.handle]:
+                return False
+            if not self._unchanged(account):
+                return False
+            return self._commit(fetched, failed, began, now)
+
+    def _commit(
+        self,
+        fetched: Sequence[tuple[Account, SourceMailbox]],
+        failed: Sequence[tuple[Account, SyncStatus]],
+        began: dict[str, float],
+        now: datetime,
+    ) -> bool:
+        """Store the complete fetches, wake the worker if items wait, record the failures."""
         waiting = sum(
             self._store_mailbox(account, mailbox, now, complete=True)
             for account, mailbox in fetched
@@ -98,21 +145,24 @@ class MailboxRefresh:
             self._store.mark_unsynced(account.handle, account.kind, status)
         return bool(failed)
 
-    def refresh_arrived(self, account: Account, now: datetime, signalled_at: float) -> bool:
-        """The refresh of one account that a signal of arrival asks for (`glovebox.arrival`;
-        `signalled_at` is `time.monotonic()` when it was noticed): the same as a read's, unless
-        a read has made a complete one that began since, which has what the signal came for.
-        True if the source could not be read."""
-        if self._complete_since.get(account.handle, -math.inf) >= signalled_at:
-            return False
-        return self.refresh([account], now)
-
-    def _read(self, account: Account, now: datetime) -> SourceMailbox:
+    def _read(
+        self,
+        account: Account,
+        now: datetime,
+        sync: AbstractContextManager[Any],
+        current: Callable[[Account], bool],
+    ) -> SourceMailbox:
+        """One fetch of the account; what a source that failed part way gave is stored under
+        `sync` (already held by a read, so a no-op there) if `current` still says it is the
+        account's source."""
         try:
             return self._fetch(account, now)
         except SourceIncomplete as incomplete:
-            if self._store_mailbox(account, incomplete.mailbox, now, complete=False):
-                self._wake()
+            with sync:
+                if current(account) and self._store_mailbox(
+                    account, incomplete.mailbox, now, complete=False
+                ):
+                    self._wake()
             raise
 
     def _store_mailbox(

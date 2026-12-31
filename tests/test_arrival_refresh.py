@@ -4,8 +4,9 @@ In process, over the real store and the real `MailboxRefresh`, with a source tha
 what an arrival stores and wakes, and when it leaves the work to a read that has just made it.
 """
 
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -37,25 +38,45 @@ class World:
         self.reads = 0
         self.woken = 0
         self.broken = False
+        self.lock = threading.Lock()  # the gate's lock: a read holds it for its whole refresh
+        self.moved = False  # the account has another source than the one that was read
+        self.locked_while_reading: list[bool] = []
+        self.while_reading: Callable[[], None] | None = None
         # A backend that answers: items wait as `pending` for the worker, as they do in the gate.
         classifier = QuarantinedClassifier(
             _Answers(), self.config.topics, self.config.deadline_range
         )
         self.refresh = MailboxRefresh(
-            self.store, self.config, lambda _name: classifier, self._fetch, self._wake
+            self.store,
+            self.config,
+            lambda _name: classifier,
+            self._fetch,
+            self._wake,
+            self.lock,
+            lambda _account: not self.moved,
         )
 
     def _fetch(self, account: Account, now: datetime) -> SourceMailbox:
         self.reads += 1
+        self.locked_while_reading.append(self.lock.locked())
+        # What the source holds when the read of it begins, whatever happens while it answers.
+        holds = list(self.messages)
+        if self.while_reading is not None:
+            self.while_reading()
         if self.broken:
             raise SourceError
         return SourceMailbox(
             "alice",
             [
                 SourceItem(name, "bob", "t1", NOW, "unknown", False, text=f"text of {name}")
-                for name in self.messages
+                for name in holds
             ],
         )
+
+    def read_as_an_agent_does(self) -> bool:
+        """A read of the account: the gate's lock held for the whole refresh."""
+        with self.lock:
+            return self.refresh.refresh([self.account], NOW)
 
     def _wake(self) -> None:
         self.woken += 1
@@ -128,3 +149,118 @@ def test_an_arrival_that_cannot_read_the_source_marks_the_account_unsynced(world
     [state] = world.store.account_sync([world.account.handle])
     assert state["status"] == "stale"
     assert world.woken == 0
+
+
+# --- the source is read with no lock held ---------------------------------------------------
+
+
+def test_an_arrival_reads_the_source_without_the_lock_and_stores_under_it(world: World) -> None:
+    world.messages = ["m1"]
+
+    world.refresh.refresh_arrived(world.account, NOW, time.monotonic())
+
+    assert world.locked_while_reading == [False]
+    assert world.stored() == 1 and not world.lock.locked()
+
+
+def test_a_read_of_the_gate_is_not_held_up_by_a_source_an_arrival_is_reading(world: World) -> None:
+    world.messages = ["m1"]
+    reading, may_answer = threading.Event(), threading.Event()
+    answered: list[bool] = []
+
+    def slow() -> None:
+        if not reading.is_set():
+            reading.set()
+            may_answer.wait(10)
+
+    world.while_reading = slow
+    arrival = threading.Thread(
+        target=lambda: answered.append(
+            world.refresh.refresh_arrived(world.account, NOW, time.monotonic())
+        )
+    )
+    arrival.start()
+    assert reading.wait(5)
+    try:
+        # Any other call that needs the lock goes through while the source is slow.
+        assert world.lock.acquire(timeout=1)
+        world.lock.release()
+    finally:
+        may_answer.set()
+        arrival.join(timeout=5)
+
+    assert answered == [False] and world.stored() == 1
+
+
+def test_what_an_arrival_read_is_dropped_if_a_read_began_after_it_and_has_more(
+    world: World,
+) -> None:
+    world.messages = ["m1"]
+    reading, may_answer = threading.Event(), threading.Event()
+    seen_by_the_arrival = []
+
+    def slow() -> None:
+        # Only the arrival's own read waits; the read that comes in the middle does not.
+        if not reading.is_set():
+            reading.set()
+            may_answer.wait(10)
+            seen_by_the_arrival.append(True)
+
+    world.while_reading = slow
+    arrival = threading.Thread(
+        target=lambda: world.refresh.refresh_arrived(world.account, NOW, time.monotonic())
+    )
+    arrival.start()
+    assert reading.wait(5)
+    world.messages = ["m1", "m2"]  # arrives after the arrival's read began
+    assert world.read_as_an_agent_does() is False
+    may_answer.set()
+    arrival.join(timeout=5)
+
+    # The older snapshot of the arrival would have replaced the window and dropped `m2`.
+    assert seen_by_the_arrival == [True]
+    assert world.stored() == 2
+
+
+def test_an_arrival_that_failed_while_a_newer_read_succeeded_does_not_mark_the_account_stale(
+    world: World,
+) -> None:
+    world.messages = ["m1"]
+    reading, may_answer = threading.Event(), threading.Event()
+
+    def slow_and_broken() -> None:
+        if not reading.is_set():
+            reading.set()
+            may_answer.wait(10)
+            world.broken = True  # the arrival's read fails, as the read after it does not
+
+    world.while_reading = slow_and_broken
+    outcome: list[bool] = []
+    arrival = threading.Thread(
+        target=lambda: outcome.append(
+            world.refresh.refresh_arrived(world.account, NOW, time.monotonic())
+        )
+    )
+    arrival.start()
+    assert reading.wait(5)
+    assert world.read_as_an_agent_does() is False
+    may_answer.set()
+    arrival.join(timeout=5)
+    world.broken = False
+
+    assert outcome == [False]
+    [state] = world.store.account_sync([world.account.handle])
+    assert state["status"] == "current"
+
+
+def test_what_an_arrival_read_of_an_account_that_has_moved_on_is_not_stored(world: World) -> None:
+    world.messages = ["m1"]
+
+    def moved_meanwhile() -> None:
+        world.moved = True
+
+    world.while_reading = moved_meanwhile
+    failed = world.refresh.refresh_arrived(world.account, NOW, time.monotonic())
+
+    assert failed is False
+    assert world.stored() == 0 and world.woken == 0

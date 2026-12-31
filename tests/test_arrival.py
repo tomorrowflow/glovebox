@@ -237,10 +237,12 @@ def notices(**options: object) -> Iterator[Notices]:
 
 def test_the_bridge_notice_is_an_arrival_when_the_counter_moves_and_not_before() -> None:
     with notices() as bridge:
-        waiting = Waiting(BridgeNotice(bridge.url, Secret("t"), FAST))
+        watch = BridgeNotice(bridge.url, Secret("t"), FAST)
+        watch.begin()  # where the watch starts, before the refresh that catches up
+        waiting = Waiting(watch)
         try:
             until(lambda: len(bridge.asked) >= 2, "the first long poll")
-            assert waiting.said == []  # the first answer is where the watch starts, not news
+            assert waiting.said == []  # nothing came since the start
             bridge.arrive()
             until(lambda: waiting.said == [True], "the arrival")
             bridge.arrive()
@@ -252,6 +254,22 @@ def test_the_bridge_notice_is_an_arrival_when_the_counter_moves_and_not_before()
     assert bridge.asked[0] == (None, "0")
     assert bridge.asked[1][0] == "0"
     assert {path.split("?")[0] for path in bridge.paths} == {"/arrivals"}
+
+
+def test_a_count_taken_only_after_begin_failed_is_an_arrival_and_not_a_baseline() -> None:
+    with notices() as bridge:
+        bridge.refuse = True  # down when the watch begins
+        watch = BridgeNotice(bridge.url, None, FAST)
+        watch.begin()
+        bridge.refuse = False  # and back after the refresh that caught up
+        waiting = Waiting(watch)
+        try:
+            # The first count it gets may hold a message the catch-up did not read.
+            until(lambda: waiting.said == [True], "the count to be taken as an arrival")
+            time.sleep(0.2)
+            assert waiting.said == [True]  # and only that once
+        finally:
+            waiting.close()
 
 
 def test_a_message_that_comes_between_begin_and_the_first_wait_is_an_arrival() -> None:
@@ -506,20 +524,64 @@ def test_the_watch_takes_its_baseline_before_the_first_refresh_and_not_after(
         watcher.stop()
 
 
-def test_a_credentials_file_that_was_rewritten_makes_the_account_followed_anew(
-    tmp_path: Path,
+@contextmanager
+def made_watches(accounts: list[Account], refreshes: Refreshes) -> Iterator[list[str]]:
+    """Follow the accounts with a watch that does nothing, and say which watches were made."""
+    made: list[str] = []
+
+    def make(found: Account, timing: Timing) -> Watch:
+        made.append(found.handle)
+        return Marked([])
+
+    current = list(accounts)
+    watcher = ArrivalWatcher(lambda: list(current), refreshes, FAST, make)
+    watcher.start()
+    try:
+        yield made
+    finally:
+        watcher.stop()
+
+
+@pytest.mark.parametrize("change", ["in place", "new file in its place", "same size"])
+def test_a_credentials_file_that_was_rewritten_replaces_the_watch_made_before_it(
+    tmp_path: Path, change: str
 ) -> None:
     refreshes = Refreshes()
     login = tmp_path / "login"
     login.write_text("user\nold password\n")
     login.chmod(0o600)
     mail = account("imap", "imap://127.0.0.1:9", credentials=login)
-    with watching([mail], refreshes):
-        until(lambda: len(refreshes.calls) >= 1, "the catch-up")
-        began = len(refreshes.calls)
-        login.write_text("user\nthe new password\n")
-        # Followed anew: a catch-up of its own, which a poll alone would only make a poll later.
-        until(lambda: len(refreshes.calls) >= began + 1, "a refresh after the rewrite")
+    with made_watches([mail], refreshes) as made:
+        until(lambda: made == ["h1"], "the first watch")
+        time.sleep(0.15)  # several looks at the file, none of which changes anything
+        assert made == ["h1"]
+        if change == "in place":
+            login.write_text("user\nthe new password, longer\n")
+        elif change == "same size":
+            login.write_text("user\nnew password!!!\n")
+        else:
+            replacement = tmp_path / "login.new"
+            replacement.write_text("user\nthe new password\n")
+            replacement.chmod(0o600)
+            replacement.replace(login)
+        # Compared with how the file was when the first watch began, not with another look now.
+        until(lambda: made == ["h1", "h1"], "the watch to be replaced")
+        time.sleep(0.15)
+        assert made == ["h1", "h1"]  # and the new one is left alone
+
+
+def test_a_credentials_file_that_is_not_the_watchs_does_not_replace_it(tmp_path: Path) -> None:
+    refreshes = Refreshes()
+    login = tmp_path / "login"
+    login.write_text("a token")
+    login.chmod(0o600)
+    # An Office 365 login is rewritten by MSAL as tokens are refreshed; its watch holds none.
+    mail = account("o365_mail", "https://graph.example/v1.0", credentials=login)
+    with made_watches([mail], refreshes) as made:
+        until(lambda: made == ["h1"], "the first watch")
+        login.write_text("a refreshed token")
+        time.sleep(0.2)
+        assert made == ["h1"]
 
 
 def test_an_account_added_changed_or_removed_while_running_is_followed(tmp_path: Path) -> None:
