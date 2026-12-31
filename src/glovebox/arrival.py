@@ -37,7 +37,6 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Protocol
-from urllib.parse import urlsplit
 
 from glovebox import imapmail
 from glovebox.access import Account
@@ -50,7 +49,6 @@ from glovebox.sources import (
     NOTICE_PATH,
     NoRedirects,
     arrival_files,
-    bearer_may_travel,
     bridge_problem,
 )
 
@@ -236,14 +234,10 @@ def _watch_of(account: Account, timing: Timing) -> Watch:
         return Files(files, timing)
     if kind == "signal":
         bearer = None if account.credentials is None else read_credentials(account.credentials)
-        if bridge_problem(source, bearer is not None) is not None or (
-            bearer is not None and not bearer_may_travel(source)
-        ):
+        if bridge_problem(source, bearer is not None) is not None:
             return Polling(timing.poll)
         return BridgeNotice(source, bearer, timing)
     if kind in IMAP_MAIL_KINDS and account.credentials is not None:
-        if imapmail.location_problem(source) is not None or urlsplit(source).hostname is None:
-            return Polling(timing.poll)
         login = imapmail.login_of(read_credentials(account.credentials))
         if login is not None:
             return ImapIdle(imapmail.location_of(source), login, timing)
