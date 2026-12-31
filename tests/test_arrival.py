@@ -25,6 +25,7 @@ from glovebox.arrival import (
     Files,
     Polling,
     Timing,
+    Watch,
     watch_for,
 )
 from glovebox.credentials import Secret
@@ -46,7 +47,7 @@ def account(kind: str, source: str, handle: str = "h1", credentials: Path | None
 class Waiting:
     """`watch.wait(stop)` on a thread, so that a test can ask what it has said so far."""
 
-    def __init__(self, watch: Polling | Files | BridgeNotice) -> None:
+    def __init__(self, watch: Watch) -> None:
         self.stop = threading.Event()
         self.said: list[bool] = []
         self._watch = watch

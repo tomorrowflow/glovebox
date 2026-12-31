@@ -37,12 +37,15 @@ from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import IO, Final, Literal
+from urllib.parse import parse_qs, urlsplit
 
 from glovebox.credentials import CredentialsError, read_credentials
 from glovebox.sources import (
     FROM_ME,
     MAX_DOCUMENT_BYTES,
+    MAX_NOTICE_WAIT_SECONDS,
     MAX_TEXT_CHARS,
+    NOTICE_PATH,
     OUTGOING_GAPS,
     OUTGOING_INCLUDED,
     is_loopback,
@@ -592,6 +595,27 @@ class Bridge:
         self._beat: datetime | None = None  # when the bridge last noted that it was listening
         self._beat_lock = threading.Lock()
         self._uncounted = 0  # notifications the history could not count, owed to its next count
+        # How many notifications of a message there have been since this process began, for the
+        # gate to be told of the next one (`arrivals`).
+        self._arrivals = 0
+        self._arrived = threading.Condition()
+
+    def arrivals(self, after: int | None, wait: float) -> int:
+        """The count of message notifications `signal-cli` has delivered since the bridge began,
+        answered at once if `after` is None, or once it differs from `after` or `wait` seconds
+        (at most `MAX_NOTICE_WAIT_SECONDS`) have passed. A count that is lower than `after` is a
+        bridge that restarted, which the gate takes as news. The count says nothing of what
+        arrived: the gate reads the document for that."""
+        with self._arrived:
+            if after is not None:
+                limit = max(0.0, min(wait, float(MAX_NOTICE_WAIT_SECONDS)))
+                self._arrived.wait_for(lambda: self._arrivals != after, limit)
+            return self._arrivals
+
+    def _announce(self) -> None:
+        with self._arrived:
+            self._arrivals += 1
+            self._arrived.notify_all()
 
     def prune(self) -> None:
         self._history.prune(self._clock())
@@ -679,6 +703,10 @@ class Bridge:
                 stored = False
                 self._missed_messages(add=True)
             self._count_heard(params, event, stored)
+            if event is not None or not stored:
+                # A message, or one the history could not keep (which the document says as a
+                # gap): the gate is to read again. A receipt or a typing notice is neither.
+                self._announce()
 
     def _count_heard(self, params: object, event: Event | None, stored: bool) -> None:
         """Count a notification by kind, whether or not the history took it. A count that cannot
@@ -886,7 +914,8 @@ class Bridge:
 
 
 def make_server(bridge: Bridge, token: str, host: str, port: int) -> ThreadingHTTPServer:
-    """The HTTP side: GET of `/` with the bearer token, nothing else."""
+    """The HTTP side: GET with the bearer token of `/`, the document, and of `/arrivals`, the
+    notice that tells the gate when to read it (GLB-5.03); nothing else."""
 
     class Handler(BaseHTTPRequestHandler):
         def _reply(self, status: int, body: bytes = b"") -> None:
@@ -898,12 +927,26 @@ def make_server(bridge: Bridge, token: str, host: str, port: int) -> ThreadingHT
 
         def do_GET(self) -> None:
             presented = self.headers.get("Authorization", "")
+            target = urlsplit(self.path)
             if not hmac.compare_digest(presented.encode(), f"Bearer {token}".encode()):
                 self._reply(401)
-            elif self.path != "/":
-                self._reply(404)
-            else:
+            elif self.path == "/":
                 self._reply(*bridge.answer())
+            elif target.path == NOTICE_PATH:
+                self._notice(parse_qs(target.query))
+            else:
+                self._reply(404)
+
+        def _notice(self, query: Mapping[str, list[str]]) -> None:
+            """`?after=N&wait=S`: the count of arrivals, held back until it is not N."""
+            try:
+                after = int(query["after"][0]) if "after" in query else None
+                wait = float(query["wait"][0]) if "wait" in query else 0.0
+            except ValueError:
+                self._reply(400)
+                return
+            count = bridge.arrivals(after, wait)
+            self._reply(200, json.dumps({"arrivals": count}).encode())
 
         def _refuse(self) -> None:
             self._reply(405)

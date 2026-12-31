@@ -46,6 +46,8 @@ from glovebox.sources import (
     CALENDAR_KINDS,
     FETCH_TIMEOUT_SECONDS,
     IMAP_MAIL_KINDS,
+    MAX_NOTICE_WAIT_SECONDS,
+    NOTICE_PATH,
     NoRedirects,
     arrival_files,
     bearer_may_travel,
@@ -53,10 +55,6 @@ from glovebox.sources import (
 )
 
 logger = logging.getLogger(__name__)
-
-# The path of the bridge's notice, and the longest it holds a request open (its own cap).
-NOTICE_PATH = "/arrivals"
-MAX_NOTICE_WAIT_SECONDS = 25
 
 
 @dataclass(frozen=True)

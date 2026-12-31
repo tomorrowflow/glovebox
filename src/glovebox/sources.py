@@ -337,6 +337,13 @@ def bearer_may_travel(location: str) -> bool:
     return urlsplit(location).scheme == "https" or is_loopback(location)
 
 
+# The Signal bridge's notice of arrivals (GLB-5.03, `glovebox.arrival`): a GET of this path with
+# `after=N&wait=S` is answered with the bridge's count of arrivals once it differs from N, or
+# after at most `S` seconds, and never more than this many.
+NOTICE_PATH: Final = "/arrivals"
+MAX_NOTICE_WAIT_SECONDS: Final = 25
+
+
 def bridge_problem(location: str, has_credentials: bool) -> str | None:
     """Why a bridge at this http(s) location may not be used, in fixed text, or None.
 
