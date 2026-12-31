@@ -351,12 +351,13 @@ class ReadTool:
             self._arrivals.stop()
         self._background.stop()
 
-    def refresh_arrived(self, account: Account, signalled_at: float) -> None:
+    def refresh_arrived(self, account: Account, signalled_at: float) -> bool:
         """Refresh one account because something may have arrived in it, as a read of it would,
         with the same lock and the same wake of the classifier; no read is asked of an agent and
-        nothing is answered. `signalled_at` is `time.monotonic()` when the arrival was noticed."""
+        nothing is answered. `signalled_at` is `time.monotonic()` when the arrival was noticed.
+        True if the source could not be read."""
         with self._sync:
-            self._refresh.refresh_arrived(account, self._clock(), signalled_at)
+            return self._refresh.refresh_arrived(account, self._clock(), signalled_at)
 
     def _fetch_mailbox(self, account: Account, now: datetime) -> SourceMailbox:
         """The account's source as the background classifier needs it: the text of every item

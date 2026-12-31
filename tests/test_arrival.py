@@ -254,6 +254,18 @@ def test_the_bridge_notice_is_an_arrival_when_the_counter_moves_and_not_before()
     assert {path.split("?")[0] for path in bridge.paths} == {"/arrivals"}
 
 
+def test_a_message_that_comes_between_begin_and_the_first_wait_is_an_arrival() -> None:
+    with notices() as bridge:
+        watch = BridgeNotice(bridge.url, None, FAST)
+        watch.begin()  # before the refresh that catches up
+        bridge.arrive()  # while it runs
+        waiting = Waiting(watch)
+        try:
+            until(lambda: waiting.said == [True], "the arrival to be noticed")
+        finally:
+            waiting.close()
+
+
 def test_the_bridge_notice_sends_the_token_to_the_bridge_and_to_nobody_else() -> None:
     with notices() as bridge:
         waiting = Waiting(BridgeNotice(bridge.url, Secret("bridge-token"), FAST))
@@ -349,15 +361,17 @@ class Refreshes:
     def __init__(self) -> None:
         self.calls: list[tuple[str, float]] = []
         self.lock = threading.Lock()
-        self.fail = False
+        self.fail = False  # raises
+        self.unreadable = False  # answers that the source could not be read
         self.duration = 0.0
 
-    def __call__(self, found: Account, signalled_at: float) -> None:
+    def __call__(self, found: Account, signalled_at: float) -> bool:
         with self.lock:
             self.calls.append((found.handle, signalled_at))
         time.sleep(self.duration)
         if self.fail:
             raise RuntimeError("the source said: private text")
+        return self.unreadable
 
     def handles(self) -> list[str]:
         with self.lock:
@@ -437,11 +451,75 @@ def test_a_refresh_that_fails_does_not_stop_the_watch_and_says_nothing_about_the
     store = tmp_path / "chat.db"
     store.write_bytes(b"")
     with watching([account("imessage", str(store))], refreshes):
-        until(lambda: len(refreshes.calls) == 1, "the catch-up")
-        store.write_bytes(b"new")
-        until(lambda: len(refreshes.calls) == 2, "a second try after the failure")
+        # The store never changes: what failed is asked for again after the poll interval.
+        until(lambda: len(refreshes.calls) >= 3, "the catch-up and two more tries")
     assert "private text" not in caplog.text
     assert "RuntimeError" in caplog.text
+
+
+def test_a_source_that_could_not_be_read_is_asked_again_and_then_left_to_its_watch(
+    tmp_path: Path,
+) -> None:
+    refreshes = Refreshes()
+    refreshes.unreadable = True
+    store = tmp_path / "chat.db"
+    store.write_bytes(b"")
+    with watching([account("imessage", str(store))], refreshes):
+        until(lambda: len(refreshes.calls) >= 3, "the catch-up and two more tries")
+        refreshes.unreadable = False
+        time.sleep(0.2)  # the next try works, and no more follow it
+        settled = len(refreshes.calls)
+        time.sleep(0.4)
+        assert len(refreshes.calls) == settled  # a quiet store is not asked again
+
+
+class Marked:
+    """A watch that says when it was told to begin, against the refreshes."""
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def begin(self) -> None:
+        self._events.append("begin")
+
+    def wait(self, stop: threading.Event) -> bool:
+        stop.wait(10)
+        return False
+
+
+def test_the_watch_takes_its_baseline_before_the_first_refresh_and_not_after(
+    tmp_path: Path,
+) -> None:
+    events: list[str] = []
+
+    def refresh(found: Account, signalled_at: float) -> bool:
+        events.append("refresh")
+        return False
+
+    watcher = ArrivalWatcher(
+        lambda: [account("signal", "http://127.0.0.1:9")], refresh, FAST, lambda *_: Marked(events)
+    )
+    watcher.start()
+    try:
+        until(lambda: events == ["begin", "refresh"], "the begin and the refresh")
+    finally:
+        watcher.stop()
+
+
+def test_a_credentials_file_that_was_rewritten_makes_the_account_followed_anew(
+    tmp_path: Path,
+) -> None:
+    refreshes = Refreshes()
+    login = tmp_path / "login"
+    login.write_text("user\nold password\n")
+    login.chmod(0o600)
+    mail = account("imap", "imap://127.0.0.1:9", credentials=login)
+    with watching([mail], refreshes):
+        until(lambda: len(refreshes.calls) >= 1, "the catch-up")
+        began = len(refreshes.calls)
+        login.write_text("user\nthe new password\n")
+        # Followed anew: a catch-up of its own, which a poll alone would only make a poll later.
+        until(lambda: len(refreshes.calls) >= began + 1, "a refresh after the rewrite")
 
 
 def test_an_account_added_changed_or_removed_while_running_is_followed(tmp_path: Path) -> None:

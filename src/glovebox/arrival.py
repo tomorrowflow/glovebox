@@ -70,6 +70,11 @@ class Timing:
 
 
 class Watch(Protocol):
+    def begin(self) -> None:
+        """Take the point to compare with, before the refresh that catches up, so that what
+        arrives while it runs is noticed by `wait`. Never raises."""
+        ...
+
     def wait(self, stop: threading.Event) -> bool:
         """Block until something may have arrived (True) or `stop` is set (False). A watch
         that cannot tell says True once in `poll` seconds, and never raises."""
@@ -81,6 +86,9 @@ class Polling:
 
     def __init__(self, interval: float) -> None:
         self._interval = interval
+
+    def begin(self) -> None:
+        """Nothing to compare with."""
 
     def wait(self, stop: threading.Event) -> bool:
         return not stop.wait(self._interval)
@@ -95,6 +103,9 @@ class Files:
     def __init__(self, paths: Sequence[Path], timing: Timing) -> None:
         self.paths = list(paths)
         self._timing = timing
+        self._seen = self._signature()
+
+    def begin(self) -> None:
         self._seen = self._signature()
 
     def _signature(self) -> tuple[tuple[int, int] | None, ...]:
@@ -145,6 +156,12 @@ class BridgeNotice:
         self._timing = timing
         self._after: int | None = None
 
+    def begin(self) -> None:
+        try:
+            self._after = self._ask()
+        except _NoNotice:
+            pass  # the first `wait` starts it, or polls
+
     def wait(self, stop: threading.Event) -> bool:
         while not stop.is_set():
             try:
@@ -191,31 +208,38 @@ class ImapIdle:
         location: imapmail.Location,
         login: imapmail.Login,
         timing: Timing,
-        idle: Callable[..., imapmail.Idled] = imapmail.idle_inbox,
     ) -> None:
         self._location = location
         self._login = login
         self._timing = timing
-        self._idle = idle
         self._seen: int | None = None
+        self._supported = True  # until a server has said it has no IDLE, which it keeps saying
+
+    def begin(self) -> None:
+        """A session that waits for nothing learns where the inbox is."""
+        try:
+            self._session(timedelta(0), threading.Event())
+        except imapmail.MailboxError:
+            pass  # the first `wait` starts it, or polls
 
     def wait(self, stop: threading.Event) -> bool:
         while not stop.is_set():
+            if not self._supported:
+                return not stop.wait(self._timing.poll)
             try:
-                idled = self._idle(
-                    self._location,
-                    self._login,
-                    self._seen,
-                    timedelta(seconds=self._timing.idle),
-                )
+                arrived = self._session(timedelta(seconds=self._timing.idle), stop)
             except imapmail.MailboxError:
                 return not stop.wait(self._timing.poll)
-            if not idled.supported:
-                return not stop.wait(self._timing.poll)
-            self._seen = idled.next_uid
-            if idled.arrived:
+            if arrived:
                 return True
         return False
+
+    def _session(self, limit: timedelta, stop: threading.Event) -> bool:
+        idled = imapmail.idle_inbox(self._location, self._login, self._seen, limit, stop)
+        self._supported = idled.supported
+        if idled.supported:
+            self._seen = idled.next_uid
+        return idled.arrived
 
 
 def watch_for(account: Account, timing: Timing) -> Watch:
@@ -258,14 +282,15 @@ class ArrivalWatcher:
     when it is first followed, for what came while nothing was watching.
 
     `refresh(account, signalled_at)` is the gate's refresh of the account (`signalled_at` is
-    `time.monotonic()` at the signal). It runs on the account's thread and the watch goes on if
-    it raises; only the exception's type is logged, since its message may hold a message's text.
+    `time.monotonic()` at the signal), True if the source could not be read, which is tried
+    again after `poll` seconds, as is one that raises: only the exception's type is logged, since
+    its message may hold a message's text. It runs on the account's thread.
     """
 
     def __init__(
         self,
         accounts: Callable[[], Sequence[Account]],
-        refresh: Callable[[Account, float], None],
+        refresh: Callable[[Account, float], bool],
         timing: Timing,
         make_watch: Callable[[Account, Timing], Watch] = watch_for,
     ) -> None:
@@ -284,12 +309,15 @@ class ArrivalWatcher:
         """Stop following. Threads never keep the process alive; one blocked in a request to a
         bridge is left to end with it."""
         self._stopped.set()
+        end = time.monotonic() + 2.0
+        # The watcher's own thread first: it is what starts the others, and once it is done none
+        # is added to the ones stopped here.
+        self._thread.join(max(0.0, end - time.monotonic()))
         following = list(self._following.values())
         for each in following:
             each.stop.set()
-        end = time.monotonic() + 2.0
-        for thread in [self._thread, *(each.thread for each in following)]:
-            thread.join(max(0.0, end - time.monotonic()))
+        for each in following:
+            each.thread.join(max(0.0, end - time.monotonic()))
 
     def running(self) -> bool:
         """Whether any thread of the watcher is still alive."""
@@ -330,23 +358,44 @@ class ArrivalWatcher:
 
     def _follow(self, account: Account, stop: threading.Event) -> None:
         watch = self._make_watch(account, self._timing)
+        try:
+            watch.begin()
+        except Exception as error:
+            logger.error("arrival watch failed: %s", type(error).__name__)
         arrived = True  # the first refresh is for what came while nothing watched
         while not stop.is_set():
+            failed = False
             if arrived:
                 signalled_at = time.monotonic()
                 if stop.wait(self._timing.settle):
                     return
                 try:
-                    self._refresh(account, signalled_at)
+                    failed = self._refresh(account, signalled_at)
                 except Exception as error:
                     logger.error("arrival refresh failed: %s", type(error).__name__)
+                    failed = True
             try:
-                arrived = watch.wait(stop)
+                # What could not be read is asked for again, whatever the watch has to say.
+                arrived = not stop.wait(self._timing.poll) if failed else watch.wait(stop)
             except Exception as error:
                 logger.error("arrival watch failed: %s", type(error).__name__)
                 arrived = not stop.wait(self._timing.poll)
 
 
-def _source_of(account: Account) -> tuple[str, str, Path | None]:
-    """What an account's watch depends on: when it changes, the account is followed anew."""
-    return account.kind, account.source, account.credentials
+# The kinds whose watch holds the account's credentials (a login or a bridge token).
+CREDENTIAL_WATCH_KINDS = frozenset({"signal", *IMAP_MAIL_KINDS})
+
+
+def _source_of(account: Account) -> tuple[str, str, Path | None, tuple[int, int] | None]:
+    """What an account's watch depends on: when it changes, the account is followed anew. A
+    watch that holds a login or a token also depends on its file, so that a password the operator
+    changed is not tried on every poll with the old one."""
+    stamp = None
+    if account.kind in CREDENTIAL_WATCH_KINDS and account.credentials is not None:
+        try:
+            status = account.credentials.stat()
+        except OSError:
+            pass
+        else:
+            stamp = (status.st_mtime_ns, status.st_size)
+    return account.kind, account.source, account.credentials, stamp

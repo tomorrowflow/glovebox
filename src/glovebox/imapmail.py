@@ -32,7 +32,8 @@ first, `BODY.PEEK`, under the same cap and the same time limit, and a read cut o
 it fetched). A message whose text cannot be read, or has none, is handed over with no text.
 
 Only these IMAP commands past login are ever sent: `CAPABILITY` and `LIST` (to find the Sent
-folder), `EXAMINE`, `UID SEARCH`, `UID FETCH` with peeking items, and `LOGOUT`. That is
+folder), `EXAMINE`, `UID SEARCH`, `UID FETCH` with peeking items, `IDLE` and its `DONE` (only
+while the gate waits for mail to arrive, `idle_inbox`, which fetches nothing), and `LOGOUT`. That is
 gateway-enforced read-only: an IMAP login can also write, mailbox.org documents no read-only
 credential for it (docs/mailbox-org-mail.md) and neither does iCloud (docs/imap.md), so the
 protection is that the gate has no code path that sends anything else (ADR 0003).
@@ -662,12 +663,19 @@ class Idled:
 
 # What an IDLE session's budget has beyond its wait: the login and the end of the session.
 IDLE_MARGIN = timedelta(seconds=30)
+# How long a session waits for the server before it looks at whether it is to stop.
+IDLE_SLICE_SECONDS = 1.0
 
 
 def idle_inbox(
-    location: Location, login: Login, seen: int | None, limit: timedelta = timedelta(minutes=25)
+    location: Location,
+    login: Login,
+    seen: int | None,
+    limit: timedelta,
+    stop: threading.Event | None = None,
 ) -> Idled:
-    """Wait for new mail in the examined inbox: one connection, `IDLE` for at most `limit`.
+    """Wait for new mail in the examined inbox: one connection, `IDLE` for at most `limit`, or
+    until `stop` is set (looked at every second).
 
     Read-only like every other read (`EXAMINE`, never `SELECT`); `IDLE`, `DONE` and a second
     `EXAMINE` to learn `UIDNEXT` are all it adds. A session that begins with an inbox whose
@@ -680,13 +688,18 @@ def idle_inbox(
     budget = Budget(limit + IDLE_MARGIN)
     try:
         with budget:
-            return _idle(location, login, seen, limit, budget)
+            return _idle(location, login, seen, limit, budget, stop or threading.Event())
     except Exception as failure:
         raise _outage(failure, budget, _Kept()) from None
 
 
 def _idle(
-    location: Location, login: Login, seen: int | None, limit: timedelta, budget: Budget
+    location: Location,
+    login: Login,
+    seen: int | None,
+    limit: timedelta,
+    budget: Budget,
+    stop: threading.Event,
 ) -> Idled:
     context = ssl.create_default_context() if location.tls else None
     with MailClient(location, context, budget) as client:
@@ -697,14 +710,22 @@ def _idle(
         if seen is not None and upcoming != seen:
             return Idled(supported=True, arrived=True, next_uid=upcoming)
         client.idle()
+        heard: list[Any] = []
         try:
-            heard = client.idle_check(timeout=limit.total_seconds())
+            end = time.monotonic() + limit.total_seconds()
+            while not stop.is_set() and not _exists(heard) and end > time.monotonic():
+                heard += client.idle_check(timeout=min(IDLE_SLICE_SECONDS, end - time.monotonic()))
         finally:
             _, closing = client.idle_done()
-        arrived = any(len(line) > 1 and line[1] == b"EXISTS" for line in [*heard, *closing])
+        arrived = _exists([*heard, *closing])
         if arrived:
             upcoming = _upcoming(client.select_folder(FOLDER, readonly=True))
         return Idled(supported=True, arrived=arrived, next_uid=upcoming)
+
+
+def _exists(responses: Sequence[Any]) -> bool:
+    """Whether the server said a message came (`* N EXISTS`)."""
+    return any(len(line) > 1 and line[1] == b"EXISTS" for line in responses)
 
 
 def _upcoming(folder: dict[bytes, Any]) -> int | None:

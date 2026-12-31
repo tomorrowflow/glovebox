@@ -143,11 +143,11 @@ def test_the_watch_says_so_when_a_message_is_delivered_and_not_for_a_flag() -> N
             waiting.close()
 
 
-def test_the_watch_polls_where_the_server_has_no_idle() -> None:
+def test_the_watch_polls_where_the_server_has_no_idle_and_logs_in_once_to_find_out() -> None:
     with imap_serving([a_mail(1)]) as standin:
-        waiting = Waiting(
-            ImapIdle(imapmail.location_of(standin.url), login(), Timing(poll=0.05, idle=0.4))
-        )
+        watch = ImapIdle(imapmail.location_of(standin.url), login(), Timing(poll=0.05, idle=0.4))
+        watch.begin()
+        waiting = Waiting(watch)
         try:
             until(lambda: len(waiting.said) >= 3, "three polls")
             polls = list(waiting.said)
@@ -156,6 +156,35 @@ def test_the_watch_polls_where_the_server_has_no_idle() -> None:
 
     assert set(polls) == {True}
     assert "IDLE" not in standin.commands
+    assert standin.commands.count("LOGIN") == 1  # not at every poll
+
+
+def test_a_message_that_comes_between_begin_and_the_first_wait_is_an_arrival() -> None:
+    with imap_serving([a_mail(1)]) as standin:
+        standin.idle = True
+        timing = Timing(poll=0.05, idle=0.4)
+        watch = ImapIdle(imapmail.location_of(standin.url), login(), timing)
+        watch.begin()  # before the refresh that catches up
+        standin.deliver(a_mail(2))  # while it runs
+        waiting = Waiting(watch)
+        try:
+            until(lambda: waiting.said == [True], "the arrival to be noticed")
+        finally:
+            waiting.close()
+
+
+def test_a_session_ends_within_a_second_of_the_stop_and_does_not_outlive_it() -> None:
+    with imap_serving([a_mail(1)]) as standin:
+        standin.idle = True
+        watch = ImapIdle(imapmail.location_of(standin.url), login(), Timing(poll=0.05, idle=600))
+        waiting = Waiting(watch)
+        until(lambda: standin.commands.count("IDLE") == 1, "the session to be idling")
+        began = time.monotonic()
+        waiting.close()  # asserts that the thread ended
+
+    assert time.monotonic() - began < 4
+    assert waiting.said == [False]
+    assert standin.commands[-1] == "LOGOUT"
 
 
 def test_the_watch_polls_where_the_server_cannot_be_reached() -> None:
