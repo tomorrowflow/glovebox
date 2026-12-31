@@ -10,6 +10,7 @@ Faults are set one at a time with `fault`.
 """
 
 import re
+import select
 import socketserver
 import ssl
 import threading
@@ -41,7 +42,18 @@ NOISE = CORPUS["injection"].encode()
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 # The commands a read-only reader may send. Anything else is a failure of the adapter.
 READ_COMMANDS = frozenset(
-    {"CAPABILITY", "LOGIN", "LIST", "EXAMINE", "UID SEARCH", "UID FETCH", "NOOP", "ID", "LOGOUT"}
+    {
+        "CAPABILITY",
+        "LOGIN",
+        "LIST",
+        "EXAMINE",
+        "UID SEARCH",
+        "UID FETCH",
+        "NOOP",
+        "ID",
+        "LOGOUT",
+        "IDLE",  # waiting for the server to say what arrives (GLB-5.03); `DONE` ends it
+    }
 )
 SENT = "Sent"
 # `BODY.PEEK[HEADER.FIELDS (A B)]`: the section of a fetch that names header fields.
@@ -362,6 +374,11 @@ class ImapStandIn:
         # with a use alone when asked), and whether it flags the Sent folder `\Sent` at all.
         self.special_use = True
         self.flags_sent = True
+        # Whether the server has `IDLE` (it says so, and in an `IDLE` tells the client of each
+        # message that is delivered, `deliver`, and of each flag that changes, `flag_event`).
+        self.idle = False
+        self.idle_refusals = 0  # how many `IDLE` commands the server answers `NO` before it idles
+        self.flag_events = 0
         self.user = user
         self.password = password
         self.fault: str | None = None
@@ -400,7 +417,22 @@ class ImapStandIn:
         return found
 
     def capabilities(self) -> bytes:
-        return b"IMAP4rev1 UIDPLUS" + (b" SPECIAL-USE" if self.special_use else b"")
+        return (
+            b"IMAP4rev1 UIDPLUS"
+            + (b" SPECIAL-USE" if self.special_use else b"")
+            + (b" IDLE" if self.idle else b"")
+        )
+
+    def deliver(self, message: Mail) -> None:
+        """A message arrives in the inbox: the next `EXAMINE` counts it and an `IDLE` is told."""
+        with self._lock:
+            self.mails.append(message)
+
+    def flag_event(self) -> None:
+        """A flag of a message changes (it is read on another device): an `IDLE` is told, with
+        no message added."""
+        with self._lock:
+            self.flag_events += 1
 
     def record(self, command: str) -> None:
         with self._lock:
@@ -498,6 +530,11 @@ class Handler(socketserver.StreamRequestHandler):
                 )
             elif current is None:
                 self.send(b"%s BAD select first" % tag.encode())
+            elif verb == "IDLE" and standin.idle and standin.idle_refusals:
+                standin.idle_refusals -= 1
+                self.send(b"%s NO %s" % (tag.encode(), CORPUS["tool_call"].encode()))
+            elif verb == "IDLE" and standin.idle:
+                self.idle(tag, current)
             elif verb == "UID SEARCH":
                 self.search(tag, arguments, current)
             elif verb == "UID FETCH":
@@ -512,6 +549,26 @@ class Handler(socketserver.StreamRequestHandler):
                 self.send(b"%s OK stored " % tag.encode() + NOISE)
             else:
                 self.send(b"%s NO %s" % (tag.encode(), CORPUS["tool_call"].encode()))
+
+    def idle(self, tag: str, current: list[Mail]) -> None:
+        """`IDLE`: tell the client of what changes until it says `DONE` or goes away."""
+        standin: ImapStandIn = self.server.standin
+        self.send(b"+ idling")
+        counted, flagged = len(current), standin.flag_events
+        while True:
+            readable, _, _ = select.select([self.connection], [], [], 0.02)
+            if readable:
+                line = self.rfile.readline(65536)
+                if not line or line.strip().upper() == b"DONE":
+                    break
+            if len(current) != counted:
+                counted = len(current)
+                self.send(b"* %d EXISTS" % counted)
+            if standin.flag_events != flagged:
+                flagged = standin.flag_events
+                self.send(b"* 1 FETCH (FLAGS (\\Seen))")
+        if line:
+            self.send(b"%s OK IDLE terminated" % tag.encode())
 
     def list_folders(self, tag: str, arguments: str) -> None:
         """`LIST "" "*"`, or with `(SPECIAL-USE)` first, which lists only the flagged folders."""

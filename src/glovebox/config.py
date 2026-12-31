@@ -15,6 +15,9 @@ MAX_SILENCE_DIGITS = 6  # up to 999999 hours, far beyond any window
 DEFAULT_MAX_SILENCE = timedelta(hours=72)
 READ_DEADLINE_VAR = "GLOVEBOX_MAILBOX_READ_DEADLINE_SECONDS"
 MAX_READ_DEADLINE_SECONDS = 3600
+ARRIVAL_POLL_VAR = "GLOVEBOX_ARRIVAL_POLL_SECONDS"
+MAX_ARRIVAL_POLL_SECONDS = 3600
+DEFAULT_ARRIVAL_POLL = timedelta(seconds=120)
 # One Host header value, spelled out: a DNS name or an IPv4 address, or a bracketed IPv6
 # address, then optionally a port. No wildcard is expressible.
 HOST_PATTERN = re.compile(
@@ -55,6 +58,11 @@ class Settings:
     # is not done by then is an outage that keeps what it fetched: a large inbox is read over
     # several calls.
     mailbox_read_deadline: timedelta = DEFAULT_READ_DEADLINE
+    # How often an account whose source cannot say when a message arrives (a mail server
+    # without IDLE, an Office 365 inbox, a bridge or stand-in without a notice) is refreshed
+    # with no agent read, so that what arrives is classified at once (GLB-5.03). None turns the
+    # watching of every source off: accounts are then refreshed only by a read.
+    arrival_poll: timedelta | None = DEFAULT_ARRIVAL_POLL
 
     def clock(self) -> Callable[[], datetime]:
         fixed = self.fixed_now
@@ -76,7 +84,27 @@ class Settings:
                 env.get(WHATSAPP_MAX_SILENCE_VAR), WHATSAPP_MAX_SILENCE_VAR
             ),
             mailbox_read_deadline=parse_read_deadline(env.get(READ_DEADLINE_VAR)),
+            arrival_poll=parse_arrival_poll(env.get(ARRIVAL_POLL_VAR)),
         )
+
+
+def parse_arrival_poll(value: str | None) -> timedelta | None:
+    """The interval of the refresh of a source that cannot say when something arrives, in whole
+    seconds; unset is the default and 0 turns the watching of arrivals off."""
+    if value is None or not value.strip():
+        return DEFAULT_ARRIVAL_POLL
+    text = value.strip()
+    digits = len(str(MAX_ARRIVAL_POLL_SECONDS))
+    if not (text.isascii() and text.isdigit() and len(text) <= digits):
+        seconds = -1
+    else:
+        seconds = int(text)
+    if not 0 <= seconds <= MAX_ARRIVAL_POLL_SECONDS:
+        raise ConfigError(
+            f"{ARRIVAL_POLL_VAR} must be a whole number of seconds, "
+            f"1 to {MAX_ARRIVAL_POLL_SECONDS}, or 0 to turn the watching of arrivals off"
+        )
+    return timedelta(seconds=seconds) if seconds else None
 
 
 def parse_read_deadline(value: str | None) -> timedelta:

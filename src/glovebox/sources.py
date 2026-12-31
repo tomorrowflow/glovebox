@@ -337,6 +337,13 @@ def bearer_may_travel(location: str) -> bool:
     return urlsplit(location).scheme == "https" or is_loopback(location)
 
 
+# The Signal bridge's notice of arrivals (GLB-5.03, `glovebox.arrival`): a GET of this path with
+# `after=N&wait=S` is answered with the bridge's count of arrivals once it differs from N, or
+# after at most `S` seconds, and never more than this many.
+NOTICE_PATH: Final = "/arrivals"
+MAX_NOTICE_WAIT_SECONDS: Final = 25
+
+
 def bridge_problem(location: str, has_credentials: bool) -> str | None:
     """Why a bridge at this http(s) location may not be used, in fixed text, or None.
 
@@ -888,6 +895,29 @@ FIXTURE_SOURCES: dict[str, type[FixtureSource]] = {
 }
 # Kinds that send their credentials, as a bearer token, to the HTTP source they read.
 BEARER_KINDS: frozenset[str] = frozenset({"imessage", "signal", "whatsapp"})
+
+
+def arrival_files(kind: str, location: str) -> list[Path] | None:
+    """The files that change when a message arrives in a messenger's own local store, or None
+    where the source is not one (a bridge, a stand-in, a mail account).
+
+    They are only looked at for their size and time, never opened (ADR 0003, 0004): the store
+    itself, its write-ahead log (a commit reaches the log before the store, and a running
+    Messages or wacli leaves it there for long), and, for WhatsApp, the marker of a revoked
+    session, which turns the account `blocked` without a message.
+    """
+    if urlsplit(location).scheme in HTTP_SCHEMES:
+        return None
+    path = Path(location)
+    if kind == "imessage":
+        return [path, path.with_name(f"{path.name}-wal")]
+    if kind == "whatsapp":
+        histories = [layout.history_file for layout in (whatsappdb.WACLI, whatsappdb.WHATSAPP_MCP)]
+        names = [name for history in histories for name in (history, f"{history}-wal")]
+        if whatsappdb.WACLI.revoked_marker is not None:
+            names.append(whatsappdb.WACLI.revoked_marker)
+        return [path / name for name in names]
+    return None
 
 
 def open_source(
