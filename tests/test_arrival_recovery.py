@@ -1,21 +1,20 @@
 """An arrival is not lost to a notice that was down at the start, and an unrelated read does not
-wait for a slow source an arrival is refreshing (GLB-5.03, review rework).
+wait for a slow source (GLB-5.03).
 
 Through a real gate, with no MCP call until the end where a test says so:
 
 - The Signal bridge's notice, and an IMAP server's `IDLE`, fail once while the watch takes the
   point it compares with. A message then arrives after the refresh that catches up has read the
   source and before the watch is back: the watch must say so, and the message is classified.
-- A source that answers slowly is being refreshed for an arrival; a read of another account is
-  answered at once.
+- A source that answers slowly is being read, for an arrival's refresh and then by the worker
+  that refresh wakes; a read of another account is answered at once.
 """
 
 import json
 import threading
-import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,14 +23,16 @@ import anyio
 import pytest
 
 from tests.client import ACCOUNTS_TOOL, COUNT_TOOL, agent_client
-from tests.conftest import GateStarter
-from tests.imap_standin import imap_serving
+from tests.conftest import GateStarter, RunningGate
+from tests.hostile import assert_no_corpus
+from tests.imap_standin import ImapStandIn, imap_serving
 from tests.test_arrival_gate import (
     PATIENCE,
     a_mail,
     assert_only_reads,
     classified,
     no_read_was_made,
+    stored,
     until,
 )
 from tests.test_classifier import GOOD, Setup, call
@@ -156,6 +157,8 @@ async def test_a_mail_arrival_after_the_catch_up_is_classified_if_idle_was_refus
             standin.deliver(a_mail(2, "the second body"))
             until(lambda: classified(gate.db) == 2, "the message after the catch-up")
             no_read_was_made(gate)
+            # The server's refusal carries attacker-writable text: none of it reaches the log.
+            assert_no_corpus({"log": gate.log.read_text(errors="replace")})
         standin.released.set()
     assert_only_reads(standin)
 
@@ -170,10 +173,15 @@ def no_classifier(tmp_path: Path) -> dict[str, str]:
     return {"GLOVEBOX_CLASSIFIER_CONFIG": str(config)}
 
 
-@pytest.mark.anyio
-async def test_a_read_of_another_account_does_not_wait_for_a_slow_source_an_arrival_refreshes(
-    start_gate: GateStarter, tmp_path: Path
-) -> None:
+async def read_of_the_quick_account_while_the_other_is_slow(
+    start_gate: GateStarter,
+    tmp_path: Path,
+    env: dict[str, str],
+    slow_part_is_under_way: Callable[[ImapStandIn, RunningGate], bool],
+) -> tuple[dict[str, object], float]:
+    """A gate with a slow IMAP account (every fetch takes six seconds) and a quick one, started
+    with no read. Once `slow_part_is_under_way` says the gate is in the slow source's fetch, the
+    quick account is read: what it answered, and how many seconds that took."""
     quick = write_fixture(
         tmp_path / "quick.json",
         {
@@ -196,18 +204,50 @@ async def test_a_read_of_another_account_does_not_wait_for_a_slow_source_an_arri
         with start_gate(
             accounts={ACCOUNT: standin.url, "quick": quick},
             kinds={ACCOUNT: "imap"},
-            extra_env={**no_classifier(tmp_path), "GLOVEBOX_ARRIVAL_POLL_SECONDS": "1"},
+            extra_env={**env, "GLOVEBOX_ARRIVAL_POLL_SECONDS": "1"},
         ) as gate:
             async with agent_client(gate) as client:
                 accounts = (await call(client, ACCOUNTS_TOOL))["accounts"]
                 handle = next(a["account_handle"] for a in accounts if a["source_kind"] != "imap")
-                # The arrival's refresh of the slow account is under way: it is in its fetch.
-                until(lambda: bool(standin.requests), "the slow refresh to be in its fetch")
+                until(lambda: slow_part_is_under_way(standin, gate), "the slow fetch to begin")
                 began = anyio.current_time()
                 counted = await call(client, COUNT_TOOL, account_handle=handle)
                 elapsed = anyio.current_time() - began
             standin.released.set()
+    return counted, elapsed
+
+
+@pytest.mark.anyio
+async def test_a_read_of_another_account_does_not_wait_for_a_slow_source_an_arrival_refreshes(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    counted, elapsed = await read_of_the_quick_account_while_the_other_is_slow(
+        start_gate,
+        tmp_path,
+        no_classifier(tmp_path),
+        # The arrival's refresh of the slow account is under way: it is in its first fetch.
+        lambda standin, gate: bool(standin.requests),
+    )
 
     assert counted["error"] == "none" and counted["count"] == "1"
     assert elapsed < 3.0, f"the read waited {elapsed:.1f} s for another account's source"
-    assert time.monotonic() > 0
+
+
+@pytest.mark.anyio
+async def test_a_read_of_another_account_does_not_wait_for_the_worker_an_arrival_woke(
+    start_gate: GateStarter, tmp_path: Path
+) -> None:
+    setup = Setup(tmp_path)
+    setup.rule("body", GOOD)
+
+    def worker_is_fetching_the_text(standin: ImapStandIn, gate: RunningGate) -> bool:
+        # The refresh stored the slow account's item beside the quick account's (it made two
+        # fetches); the worker, woken by it, makes more.
+        return stored(gate.db) == 2 and len(standin.requests) > 2
+
+    counted, elapsed = await read_of_the_quick_account_while_the_other_is_slow(
+        start_gate, tmp_path, setup.env(), worker_is_fetching_the_text
+    )
+
+    assert counted["error"] == "none" and counted["count"] == "1"
+    assert elapsed < 3.0, f"the read waited {elapsed:.1f} s for the worker's read of a source"

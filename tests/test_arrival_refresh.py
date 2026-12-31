@@ -17,7 +17,7 @@ from glovebox.classification import QuarantinedClassifier, Reference, Topic
 from glovebox.classifier_config import ClassifierConfig, parse_classifier_config
 from glovebox.query import Filters
 from glovebox.refresh import MailboxRefresh
-from glovebox.sources import SourceError, SourceItem, SourceMailbox
+from glovebox.sources import ReadStatus, SourceError, SourceIncomplete, SourceItem, SourceMailbox
 from glovebox.store import Store
 from tests.test_classifier import TOPICS
 
@@ -38,6 +38,8 @@ class World:
         self.reads = 0
         self.woken = 0
         self.broken = False
+        self.partial = False  # the source fails part way and hands over what it had
+        self.read_status: ReadStatus = "unknown"  # of every item, as the source holds them
         self.lock = threading.Lock()  # the gate's lock: a read holds it for its whole refresh
         self.moved = False  # the account has another source than the one that was read
         self.locked_while_reading: list[bool] = []
@@ -60,18 +62,21 @@ class World:
         self.reads += 1
         self.locked_while_reading.append(self.lock.locked())
         # What the source holds when the read of it begins, whatever happens while it answers.
-        holds = list(self.messages)
+        holds, status = list(self.messages), self.read_status
         if self.while_reading is not None:
             self.while_reading()
         if self.broken:
             raise SourceError
-        return SourceMailbox(
+        mailbox = SourceMailbox(
             "alice",
             [
-                SourceItem(name, "bob", "t1", NOW, "unknown", False, text=f"text of {name}")
+                SourceItem(name, "bob", "t1", NOW, status, False, text=f"text of {name}")
                 for name in holds
             ],
         )
+        if self.partial:
+            raise SourceIncomplete(mailbox)
+        return mailbox
 
     def read_as_an_agent_does(self) -> bool:
         """A read of the account: the gate's lock held for the whole refresh."""
@@ -249,6 +254,50 @@ def test_an_arrival_that_failed_while_a_newer_read_succeeded_does_not_mark_the_a
     world.broken = False
 
     assert outcome == [False]
+    [state] = world.store.account_sync([world.account.handle])
+    assert state["status"] == "current"
+
+
+def test_what_a_source_gave_before_it_failed_is_kept_by_an_arrival_and_the_worker_woken(
+    world: World,
+) -> None:
+    world.messages = ["m1", "m2"]
+    world.partial = True
+
+    failed = world.refresh.refresh_arrived(world.account, NOW, time.monotonic())
+
+    assert failed is True  # the account is unsynced: the next try continues
+    assert (world.stored(), world.woken) == (2, 1)
+
+
+def test_what_a_failing_source_gave_an_arrival_is_not_kept_over_a_newer_complete_read(
+    world: World,
+) -> None:
+    world.messages = ["m1"]
+    world.read_status = "unread"  # as the source held `m1` when the arrival began reading
+    reading, may_answer = threading.Event(), threading.Event()
+
+    def slow_and_partial() -> None:
+        if not reading.is_set():
+            reading.set()
+            may_answer.wait(10)
+            world.partial = True  # the arrival's read is the one that fails part way
+
+    world.while_reading = slow_and_partial
+    arrival = threading.Thread(
+        target=lambda: world.refresh.refresh_arrived(world.account, NOW, time.monotonic())
+    )
+    arrival.start()
+    assert reading.wait(5)
+    world.read_status = "read"  # the operator read `m1` meanwhile, and a read saw it so
+    assert world.read_as_an_agent_does() is False  # complete, and newer than the arrival's read
+    may_answer.set()
+    arrival.join(timeout=5)
+    world.partial = False
+
+    # What the read stored stands: the older partial snapshot did not put `unread` back.
+    [row] = world.store.list_items([world.account.handle], NOW, Filters(), "received_asc", 50, 0)
+    assert row["read_status"] == "read"
     [state] = world.store.account_sync([world.account.handle])
     assert state["status"] == "current"
 

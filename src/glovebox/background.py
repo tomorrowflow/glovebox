@@ -98,13 +98,14 @@ class BackgroundClassifier:
         fetch_outgoing: Callable[[Account, datetime], SourceMailbox] | None = None,
     ) -> None:
         """`sync` is the lock that serializes the reads, each of which stores all its accounts
-        under it. The worker holds it to read a source and to choose its next item, never
-        while the model answers. `fetch` reads an account's source and is called with it held;
-        `fetch_outgoing` reads it for the text of the messages of the operator that wait, where
-        that is another read than the items' (a mailbox's Sent folder), and is `fetch` if none
-        is given. It is called with no lock held, for a source that is slow must not hold up a
-        read, so it may run beside one: what it reads is used only if the account still has the
-        source and the configuration it was read for."""
+        under it. The worker holds it to choose its next item and to check an account is still
+        what was read, never while the model answers or a source does. `fetch` reads an account's
+        source for the text of the items that wait; `fetch_outgoing` reads it for the text of the
+        messages of the operator that wait, where that is another read than the items' (a
+        mailbox's Sent folder), and is `fetch` if none is given. Both are called with no lock
+        held, for a source that is slow must not hold up a read, so they may run beside one: what
+        they read is used only if the account still has the source and the configuration it was
+        read for."""
         self._store = store
         self._access = access
         self._clock = clock
@@ -422,12 +423,18 @@ class BackgroundClassifier:
         self, account: Account, fetch: Callable[[Account, datetime], SourceMailbox]
     ) -> PreparedMailbox | None:
         """One read of the account's source by `fetch`, ready for the store; None if it cannot
-        be read. The lock is held while the source is read, so that no read stores under it."""
-        with self._sync:
-            now = self._clock()
-            mailbox = self._fetched(account, fetch, now)
+        be read, or the account has another source than the one that was read.
+
+        The source is read with no lock held: a slow one (an arrival wakes the worker for it,
+        with no read to wait on it) must not hold up the read of another account. What it gave
+        is used only if the account is still what it was read for."""
+        now = self._clock()
+        mailbox = self._fetched(account, fetch, now)
         if mailbox is None:
             return None
+        with self._sync:
+            if not self._current(account, self._config.commitment_digest(account.name)):
+                return None
         return self._store.prepare_mailbox(account.handle, mailbox, now)
 
     def _fetched(

@@ -115,13 +115,17 @@ class MailboxRefresh:
             if self._complete_since.get(account.handle, -math.inf) >= signalled_at:
                 return False
         began = {account.handle: time.monotonic()}
-        fetched, failed = read_accounts(
-            [account], lambda a: self._read(a, now, self._sync, self._unchanged)
-        )
+
+        def newest(read: Account) -> bool:
+            """Whether what this arrival read is still the latest word on the account (called
+            with `sync` held): no read of it began since, and it has the same source."""
+            return self._complete_since.get(read.handle, -math.inf) <= began[
+                read.handle
+            ] and self._unchanged(read)
+
+        fetched, failed = read_accounts([account], lambda a: self._read(a, now, self._sync, newest))
         with self._sync:
-            if self._complete_since.get(account.handle, -math.inf) > began[account.handle]:
-                return False
-            if not self._unchanged(account):
+            if not newest(account):
                 return False
             return self._commit(fetched, failed, began, now)
 
@@ -153,8 +157,8 @@ class MailboxRefresh:
         current: Callable[[Account], bool],
     ) -> SourceMailbox:
         """One fetch of the account; what a source that failed part way gave is stored under
-        `sync` (already held by a read, so a no-op there) if `current` still says it is the
-        account's source."""
+        `sync` (already held by a read, so a no-op there) if `current` still says what was read
+        is the latest word on the account."""
         try:
             return self._fetch(account, now)
         except SourceIncomplete as incomplete:

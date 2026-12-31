@@ -228,20 +228,20 @@ class ImapIdle:
             if not self._supported:
                 return not stop.wait(self._timing.poll)
             try:
-                if self._seen is None:
-                    # `begin` could not take the baseline. One taken only now may include a
-                    # message that came after the refresh that caught up, so it is an arrival,
-                    # said at once and not after a whole session of waiting.
-                    self._session(timedelta(0), stop)
-                    if self._seen is not None:
-                        return True
-                    if not self._supported:
-                        continue
-                if self._session(timedelta(seconds=self._timing.idle), stop):
+                if self._seen is None and self._take_baseline(stop):
+                    return True
+                if self._supported and self._session(timedelta(seconds=self._timing.idle), stop):
                     return True
             except imapmail.MailboxError:
                 return not stop.wait(self._timing.poll)
         return False
+
+    def _take_baseline(self, stop: threading.Event) -> bool:
+        """Take the baseline `begin` could not, with a session that waits for nothing. True if
+        there is one now: it may include a message that came after the refresh that caught up,
+        so it is an arrival, said at once and not after a whole session of waiting."""
+        self._session(timedelta(0), stop)
+        return self._seen is not None
 
     def _session(self, limit: timedelta, stop: threading.Event) -> bool:
         idled = imapmail.idle_inbox(self._location, self._login, self._seen, limit, stop)
