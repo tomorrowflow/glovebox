@@ -169,11 +169,10 @@ class BridgeNotice:
                 count = self._ask()
             except _NoNotice:
                 return not stop.wait(self._timing.poll)
-            first = self._after is None
-            if first or count != self._after:
+            if self._after is None or count != self._after:
+                # With no count yet (`begin` could not take it), the first one may hold a
+                # message that came after the refresh that caught up: it is an arrival too.
                 self._after = count
-                # A count taken only now, because `begin` could not, may hold a message that
-                # came after the refresh that caught up: that is an arrival too.
                 return True
         return False
 
