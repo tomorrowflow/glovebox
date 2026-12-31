@@ -10,6 +10,8 @@ into an account's sync status, is shared with the calendar read.
 """
 
 import logging
+import math
+import time
 from collections.abc import Callable, Sequence
 from datetime import datetime
 
@@ -65,6 +67,9 @@ class MailboxRefresh:
         self._classifier_for = classifier_for
         self._fetch = fetch
         self._wake = wake
+        # When the last complete read of each account began, by handle (`time.monotonic()`).
+        # Call `refresh` and `refresh_arrived` with the gate's lock held: this is its state.
+        self._complete_since: dict[str, float] = {}
 
     def refresh(self, accounts: Sequence[Account], now: datetime) -> bool:
         """Read the accounts' sources and store what they gave. True if any could not be read.
@@ -74,16 +79,33 @@ class MailboxRefresh:
         them, so that the newest item of all the accounts is the first one it classifies. The
         failed accounts are recorded as unsynced.
         """
-        fetched, failed = read_accounts(accounts, lambda account: self._read(account, now))
+        began: dict[str, float] = {}
+
+        def read(account: Account) -> SourceMailbox:
+            began[account.handle] = time.monotonic()
+            return self._read(account, now)
+
+        fetched, failed = read_accounts(accounts, read)
         waiting = sum(
             self._store_mailbox(account, mailbox, now, complete=True)
             for account, mailbox in fetched
         )
+        for account, _ in fetched:
+            self._complete_since[account.handle] = began[account.handle]
         if waiting:
             self._wake()
         for account, status in failed:
             self._store.mark_unsynced(account.handle, account.kind, status)
         return bool(failed)
+
+    def refresh_arrived(self, account: Account, now: datetime, signalled_at: float) -> bool:
+        """The refresh of one account that a signal of arrival asks for (`glovebox.arrival`;
+        `signalled_at` is `time.monotonic()` when it was noticed): the same as a read's, unless
+        a read has made a complete one that began since, which has what the signal came for.
+        True if the source could not be read."""
+        if self._complete_since.get(account.handle, -math.inf) >= signalled_at:
+            return False
+        return self.refresh([account], now)
 
     def _read(self, account: Account, now: datetime) -> SourceMailbox:
         try:

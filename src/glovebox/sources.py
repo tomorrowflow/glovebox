@@ -890,6 +890,29 @@ FIXTURE_SOURCES: dict[str, type[FixtureSource]] = {
 BEARER_KINDS: frozenset[str] = frozenset({"imessage", "signal", "whatsapp"})
 
 
+def arrival_files(kind: str, location: str) -> list[Path] | None:
+    """The files that change when a message arrives in a messenger's own local store, or None
+    where the source is not one (a bridge, a stand-in, a mail account).
+
+    They are only looked at for their size and time, never opened (ADR 0003, 0004): the store
+    itself, its write-ahead log (a commit reaches the log before the store, and a running
+    Messages or wacli leaves it there for long), and, for WhatsApp, the marker of a revoked
+    session, which turns the account `blocked` without a message.
+    """
+    if urlsplit(location).scheme in HTTP_SCHEMES:
+        return None
+    path = Path(location)
+    if kind == "imessage":
+        return [path, path.with_name(f"{path.name}-wal")]
+    if kind == "whatsapp":
+        histories = [layout.history_file for layout in (whatsappdb.WACLI, whatsappdb.WHATSAPP_MCP)]
+        names = [name for history in histories for name in (history, f"{history}-wal")]
+        if whatsappdb.WACLI.revoked_marker is not None:
+            names.append(whatsappdb.WACLI.revoked_marker)
+        return [path / name for name in names]
+    return None
+
+
 def open_source(
     kind: str,
     location: str,

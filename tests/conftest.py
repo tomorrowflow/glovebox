@@ -111,6 +111,10 @@ def clean_environment(db: Path, **extra: str) -> dict[str, str]:
     env.update(
         GLOVEBOX_DB=str(db), GLOVEBOX_FIXED_NOW=NOW, GLOVEBOX_STANDIN_INFERENCE_LOCAL=NO_RUNTIME
     )
+    # A gate refreshes its accounts on arrival (GLB-5.03); a test that counts what its source is
+    # asked, or when, would otherwise see reads it did not make. `tests/test_arrival_gate.py` and
+    # the tests of the watches turn it on.
+    env.update(GLOVEBOX_ARRIVAL_POLL_SECONDS="0")
     env.update(extra)
     return env
 

@@ -26,6 +26,7 @@ from glovebox.access import (
     Account,
     Grant,
 )
+from glovebox.arrival import ArrivalWatcher, Timing
 from glovebox.availability import look_ahead_range, overlapping, windows
 from glovebox.background import BackgroundClassifier
 from glovebox.calendars import open_calendar
@@ -301,7 +302,11 @@ class ReadTool:
         imessage_max_silence: timedelta | None = None,
         mailbox_read_deadline: timedelta = DEFAULT_READ_DEADLINE,
         whatsapp_max_silence: timedelta | None = None,
+        arrival_poll: timedelta | None = None,
     ) -> None:
+        """`arrival_poll` turns on the refresh of accounts on arrival (`glovebox.arrival`):
+        how often a source that cannot say when a message comes is asked. None leaves the
+        refresh to reads."""
         self._imessage_max_silence = imessage_max_silence
         self._whatsapp_max_silence = whatsapp_max_silence
         self._mailbox_read_deadline = mailbox_read_deadline
@@ -324,13 +329,34 @@ class ReadTool:
         self._refresh = MailboxRefresh(
             store, config, classifier_for, self._read_mailbox, self._background.wake
         )
+        self._arrivals = (
+            None
+            if arrival_poll is None
+            else ArrivalWatcher(
+                access.accounts,
+                self.refresh_arrived,
+                Timing(poll=arrival_poll.total_seconds()),
+            )
+        )
 
     def start_background(self) -> None:
-        """Start the classifier that works on the items a read left `pending`."""
+        """Start the classifier that works on the items a read left `pending`, and the watch
+        for arrivals that leaves items for it with no read."""
         self._background.start()
+        if self._arrivals is not None:
+            self._arrivals.start()
 
     def stop_background(self) -> None:
+        if self._arrivals is not None:
+            self._arrivals.stop()
         self._background.stop()
+
+    def refresh_arrived(self, account: Account, signalled_at: float) -> None:
+        """Refresh one account because something may have arrived in it, as a read of it would,
+        with the same lock and the same wake of the classifier; no read is asked of an agent and
+        nothing is answered. `signalled_at` is `time.monotonic()` when the arrival was noticed."""
+        with self._sync:
+            self._refresh.refresh_arrived(account, self._clock(), signalled_at)
 
     def _fetch_mailbox(self, account: Account, now: datetime) -> SourceMailbox:
         """The account's source as the background classifier needs it: the text of every item
