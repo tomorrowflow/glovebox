@@ -38,6 +38,7 @@ Contacts on the Mac mini is the source of contact labels (GLB-3.00, decided 2026
 | to release a hold (removals the sync would not apply) | you, on the terminal | `glovebox label import --config ...` (`--fewer-cards` after a read with markedly fewer cards) |
 | to keep a label whose card is gone | you | `glovebox label add --contact ... --label ...` |
 | to adopt a person, label somebody the sync never labels | you, on the terminal | `glovebox label suggest --config ...` or `label add` |
+| a person I added to Contacts by hand | you, on the terminal | `label suggest --config ...` or `label add` |
 | to give a labeled number a card | you, answered `y` | `glovebox label import` (the `new card` line) |
 | to make your own adopted cards writable by the sync | you, once | `glovebox contacts handover --config ...` |
 | to stop the sync on purpose, and the way back | you | `launchctl bootout ...`, then `glovebox contacts status --unscheduled` ("The scheduled sync") |
@@ -66,6 +67,16 @@ The first run on your book is the operator's acceptance step, and it was made at
 - `label import` and the sync print `N cards read` for the unified book (a non-test config): a person whose cards were linked as one counts once, across containers, so this number is lower than the other two wherever cards are linked.
 
 What this note cannot say, because no node can read the mini's containers, is whether a second container there holds exactly one card: that is the one yes or no the operator's run asks. Until it is answered, the one-card difference is explained by the mechanism and not yet confirmed as its cause. If the sum of the containers' cards in `contacts check` equals the handover's number, the two agree and nothing is missing (`docs/environments.md`, "Handing the adopted cards over", step B2 asks you to report that). If they still differ, report both sums: then it is a card made or deleted between the two commands, or something this note does not know, and it is a finding. Nothing was written by either command to cause it.
+
+### What the group `Glovebox` is, and is not
+
+An empty group `Glovebox` does not mean that nothing is read or labeled.
+
+- **It is not the scope of the read.** Every run of the sync reads the whole book, every card of every container.
+- **It is not the scope of the labels.** The sync labels only **adopted** cards (a card with an identity that has a label in the gate), wherever they are and whether or not they are in the group.
+- **It is the cards Glovebox made and the candidates you confirmed.** A card a terminal command made lands there, and so does a candidate card you named and moved there ("The Contacts sync writes to Contacts" below). It can be empty, for instance when Glovebox has made no card and no candidate is waiting, and that is normal.
+- **A person you add by hand is not adopted.** A card you made in Contacts by hand, in or out of the group, is not labeled and not adopted by itself. Adopt the person on the terminal with `glovebox label suggest --config ...` or `glovebox label add`; from then on the sync keeps the label in step with the card.
+- **The identity on a card is no longer a candidate.** A candidate is a number or address on no card, so once a card holds it the sync offers no candidate card for it.
 
 ### Reading Contacts
 
